@@ -1,11 +1,11 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.12.1 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.12.2 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_L2PT`, `FEAT_EEE`, and the rest; `FEAT_TLS12` is deleted). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04 20:07 PT (America/Los_Angeles).
+Last updated 2026-12-04 20:12 PT (America/Los_Angeles).
 
 v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
 urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
@@ -292,7 +292,7 @@ block is TX or host-direction by convention.
 | 0x06 | PSW packet switch (11 Section 12) | 0x0601-0x06FF | 0x0601-0x0604 RX, 0x06A1-0x06A9 TX assigned (moved from 0x022x / 0x02Ax) |
 | 0x07 | Wi-Fi link module (`FEAT_WIFI`) | 0x0701-0x07FF | reserved |
 | 0x08-0x0F | future hardware blocks | - | reserved |
-| 0x10 | NET (20 Section 16.1) | 0x1001-0x10FF | 0x1001-0x1016 assigned (NET-local 0x01-0x16 + 0x1000) |
+| 0x10 | NET (20 Section 16.1) | 0x1001-0x10FF | 0x1001-0x1019 assigned (NET-local 0x01-0x19 + 0x1000) |
 | 0x11 | XPT (21 Section 17.1) | 0x1101-0x11FF | 0x1101-0x1114 assigned (XPT-local 0x01-0x14 + 0x1100) |
 | 0x12 | TLS (30) | 0x1201-0x12FF | 0x1201-0x1203 assigned below |
 | 0x13 | SCE (43) | 0x1301-0x13FF | 0x1301 assigned |
@@ -302,7 +302,10 @@ block is TX or host-direction by convention.
 
 Assigned values not already tabled in their owner files: 0x1201 `TLS_REC_AFTER_FATAL` (record discarded after a fatal alert),
 0x1202 `TLS_REC_CLOSED` (record for a closed or freed session), 0x1203 `TLS_EARLY_DATA_REJECTED` (reserved; always 0 in
-v1 because 0-RTT is not implemented, TLS EN-TLS-070/226); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048).
+v1 because 0-RTT is not implemented, TLS EN-TLS-070/226); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048); 0x1017 `FRAG_ORPHAN` (fragment held for a
+reassembly that never completed or whose flow could not be decided), 0x1018 `HOSTFWD_FAIL` (host copy of fragments could not be
+queued on IF-30 `to_host`), 0x1019 `L2_MISROUTE` (frame reached NET that steering should have sent elsewhere) (L3 20 v0.7,
+added in IFC v0.12.2).
 
 **Mapping of existing local codes.** Hardware codes keep their values (they already use this format), except the MAC 11
 packet-path codes, which move from block 0x02 to block 0x06 with the same low byte: 0x0221-0x0224 become 0x0601-0x0604 and
@@ -326,12 +329,12 @@ REG.
 | 18 | NET_NOT_LOCAL | 0x1003 |
 | 19 | NET_PROTO | 0x1005 |
 | 20 | NET_REASM_TIMEOUT | 0x100A |
-| 21 | NET_REASM_LIMIT | 0x1009, 0x100B, 0x100C |
+| 21 | NET_REASM_LIMIT | 0x1009, 0x100B, 0x100C, 0x1017 |
 | 22 | NET_NO_ROUTE | 0x1010 |
 | 23 | NET_NEIGH_HOLDQ | 0x100E, 0x100F |
 | 24 | NET_ICMP_RATELIMIT | 0x1011 |
-| 25 | NET_POLICY | 0x1004, 0x1008, 0x100D, 0x1012, 0x1016 |
-| 26* | NET_NOBUF | 0x1013, 0x1014 |
+| 25 | NET_POLICY | 0x1004, 0x1008, 0x100D, 0x1012, 0x1016, 0x1019 |
+| 26* | NET_NOBUF | 0x1013, 0x1014, 0x1018 |
 | 32 | XPT_OOW | 0x1103-0x1108, 0x1114 |
 | 33 | XPT_CSUM | 0x1101 |
 | 34 | XPT_NO_CONN | 0x1102, 0x1113 |
@@ -1033,7 +1036,7 @@ interface pkt_net version 0.1 {
   channel rx : PSW -> NET stream RxFrameDesc { credits ready; error RxFrameDesc.status; }
   channel tx : NET -> PSW stream TxFrameDesc { credits per-queue (N_TXQ, baseline 2: data, ctrl); error tx_done.status; }
   channel tx_done : PSW -> NET event TxDone coalesce;          // only if TxFrameDesc.want_done
-  channel to_host : NET -> PSW stream HostDeliverDesc;         // FEAT_SHARED_MAC only: reassembled datagrams for host ports (MAC 11 Section 12.5)
+  channel to_host : NET -> PSW stream HostDeliverDesc;         // FEAT_SHARED_MAC only: physical copies of the original fragments of datagrams for host ports, never reassembled data (EN-MAC-290, SEC; MAC 11 Section 12.5)
   event link_event(u8 link_id, LinkEvt e);                     // forwarded from IF-29 (NET restarts DAD/RS/DHCP, EN-L3-005)
   op filter_set(in FilterEntry e) -> (Status st);              // device-path unicast/multicast membership; NET refcounts (EN-L3-004)
   op filter_clr(in FilterEntry e) -> (Status st);

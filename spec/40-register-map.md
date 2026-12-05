@@ -1,9 +1,9 @@
 # 40 - Register Map and Command/Completion Protocol (REG)
 
-| Module | REG | Version | 0.5 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
+| Module | REG | Version | 0.6 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
 
 File spec/40-register-map.md. Requirement IDs `EN-REG-NNN`, open issues `OI-REG-NN`. Reports to Project Lead.
-Aligned with ARCH (00) v0.11, IFC (01) v0.11, HIF (12) v0.4 and MAC (11) v0.5 (ARCH v0.11 renames the packet-switch block PSW; PKT stays the module ID of 44). Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
+Aligned with ARCH (00) v0.12, IFC (01) v0.12, HIF (12) v0.4, MAC (11) v0.5, SEC (31) v0.3.3, TLS (30) v0.3.3 and VER (50) v0.8 (ARCH v0.11 renames the packet-switch block PSW; PKT stays the module ID of 44). Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
 driver, the device emulator (DEMU) and the RTL register block. Last updated 2026-12-04.
 
 Change log: v0.2 (2026-12-04) adopts the binding document conventions (header, `[MUST]` requirement markup, no ID reuse),
@@ -32,7 +32,16 @@ steering modes (ARCH 5.6) with new L2_ADMIN parameters 11-19, the 48-byte rule r
 offload capability and enable bits for `FEAT_TSO`/`FEAT_RSS`/`FEAT_LRO` (Table 4.13, OI-VER-31); `CAP_FEAT` bits 15-22
 (`FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`, `FEAT_WIFI`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PQ_SIG`); `FEAT_TLS12` is
 deleted in ARCH (bit 3 stays 0); drop reasons 52-62 for the host path; read side effects stated per register (TF-REG-05).
-EN-REG-146 to EN-REG-153 are new; every requirement now carries a `*Verify:*` line (VER 50 Section 16.2).
+EN-REG-146 to EN-REG-154 are new; every requirement now carries a `*Verify:*` line (VER 50 Section 16.2).
+v0.6 (2026-12-04): upstream batch folded in. ARCH/IFC v0.11 and v0.12: `CAP_FEAT` bits 0-25 recorded (bit 23 `FEAT_EXT_PSK` on, bit 24
+`FEAT_PTP` reserved 0, bit 25 `FEAT_SHARED_MAC` off by default), `CAP0.PSK` mirrors `FEAT_EXT_PSK`; drop summary rows 6, 26, 39 and 51-55
+per IFC Section 3.12 (the v0.5 rows 52-62 are replaced); IF-13 v0.2 two-instance routing by opcode range (Section 1.2, closes OI-REG-08);
+READY sub-states accepted (OI-REG-04 closed); per-link records extended with the external-PHY identifier and status registers (PDL-10) and the
+link-independent opcodes 0x34-0x37 (`LINK_GET`, `LINK_SET`, `PHY_MDIO`, `PHY_CTRL`); pool names `PKT_RX`/`PKT_TX`. SEC v0.3.3: SHARED mode is
+available only with `FEAT_SHARED_MAC`, link-down changes, unmatched traffic DROP, sticky `ADMIN_LOCK.SHARED_MAC_OFF` (EN-SEC-238, 240, 243); egress
+drops complete with the single status class `PERMISSION` (EN-SEC-232, closes OI-PKT-05 from the REG side); ownership opcode gates and hybrid
+token lengths (EN-SEC-230, 231: OI-REG-25 and OI-REG-26 closed, `KEEP_DATA` reserved, CLAIM only in `OWNER_STATE` = UNLOCKED, `SEC_TM_ENTER`
+also needs lifecycle TEST, `SEC_TM_EXIT` unprivileged and never blocked). EN-REG-155 to EN-REG-167 are new (Protocol Stack handoff OI-L3-25: one SHARED_MAC parameter, SHARED_IP, SHARED_ADDR_MASTER, SHARED_ECHO as L2_ADMIN parameters 21-23, `L2_PORT_RESERVE` opcode 0x99, `NUM_RULES` = `N_STEER` >= 32, `ALLOW_DEV_TO_HOST` reserved); OI-REG-04, 08, 17, 20, 25, 26 and 27 closed.
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY
 are used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-REG-NNN`. Byte = 8 bits; **registers and all
@@ -87,16 +96,15 @@ ARCH's "socket data rings" (5.2/5.3) are realized in this draft as SEND/RECV com
 referenced by the SQE (Section 10.4). This keeps one command model for PCIe and SPI (ARCH D-08). OI-REG-02 asks HIF to
 confirm or to propose dedicated per-socket data rings.
 
-### 1.2 Command routing inside the device (assumption A-REG-04)
+### 1.2 Command routing inside the device
 
-IFC IF-13 `hif_sce` delivers host SQ entries (`HostCmd` = REG-defined SQE + qid) to SCE, and IF-15 `mgt_cmd`
-carries mailbox commands from REG to MGT. Management opcodes (Table 9.3 ranges 0x00-0x3F, 0xC0-0xEF) may also
-arrive on the admin SQ. This draft assumes HIF steers each fetched SQE by opcode range: socket and data-path opcodes
-(0x40-0xBF) to SCE over IF-13 `cmd`; management, credential, firmware and debug opcodes to REG, which dispatches
-them to MGT over IF-15 exactly as for the mailbox and returns the completion through HIF to the CQ. IFC v0.8 lists
-only SCE as the IF-13 consumer, so this needs either a second IF-13 consumer (REG) or a new interface (OI-REG-08,
-Systems Architect and Hardware Engineer). Management events (Section 12) reach the host the same way: MGT raises
-IF-15 `async_event`, REG formats the event CQE and HIF posts it to the selected event CQ.
+IFC IF-13 `hif_sce` v0.2 has two instances (EN-REG-161): instance 0 connects HIF to SCE (socket I/O queues and the socket and
+data-path opcodes of the admin queue), instance 1 connects HIF to REG and MGT (management, credential, firmware, debug,
+link and L2 command opcodes of the admin queue, with completions and async events returning to host CQs). HIF steers each fetched SQE by opcode range
+(Table 9.3): 0x40-0x8F and 0xA0-0xBF to instance 0; 0x00-0x3F, 0x90-0x9F and 0xC0-0xFF to instance 1. REG dispatches instance-1
+commands to MGT over IF-15 exactly as for the mailbox (which always goes to REG and MGT) and returns the completion through HIF. Management events (Section 12)
+reach the host the same way: MGT raises IF-15 `async_event`, REG formats the event CQE and HIF posts it to the selected event CQ.
+The L2 packet queues are not IF-13; they are HIF queues described in Section 4.6.4 that reach the packet switch over IF-25.
 
 Capacity parameters used throughout REG, API, MGT and SCE: `N_SOCKETS` (host-visible socket handles, default 8) and
 `N_TLS_SESSIONS` (concurrent TLS sessions, default 4). Both are build-time parameters (charter Document conventions,
@@ -372,7 +380,7 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | 0x618 | HEALTH_STATUS | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | Rising edge of any bit sets INT_STATUS.HEALTH | Live health conditions. |
 | 0x61C | TEMPERATURE | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | Die temperature. |
 | 0x620 | SEC_STATUS | 1 | 0 | 32 | RO | FW | ALL | - | None | SEC lifecycle state and lock status (SEC 31 Section 9, EN-ARCH-014). |
-| 0x624 | ADMIN_LOCK | 1 | 0 | 32 | W1S | 0x00000000 | ALL | - | Setting a bit is irreversible until R3 or POR; locked privilege classes are rejected with PERMISSION | Host privilege locks (SEC 31 EN-SEC-039, EN-SEC-084). |
+| 0x624 | ADMIN_LOCK | 1 | 0 | 32 | W1S | FW | ALL | - | Setting a bit is irreversible until R3 or POR, except SHARED_MAC_OFF, which is persistent (EN-REG-155); locked privilege classes are rejected with PERMISSION | Host privilege locks (SEC 31 EN-SEC-039, EN-SEC-084, EN-SEC-243). |
 | 0x700 | L2_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | RX_EN / TX_EN 0->1 start the enabled queues, 1->0 stop them; writes ignored while L2_STATUS.AVAILABLE = 0 | Driver control of the host path: enables and all-multicast (Section 4.6). |
 | 0x704 | L2_STATUS | 1 | 0 | 32 | fields | 0x00000040 | ALL | FEAT_L2PT | CFG_CHANGED is W1C | Host path status, including the privileged-state visibility bits of SEC EN-SEC-218 and the steering mode. |
 | 0x708 | L2_MAC_LO | 1 | 0 | 32 | RO | FW | ALL | FEAT_L2PT | None | Host-path source MAC octets 0-3 (octet 0 in bits 7:0): `MAC_host` in SEPARATE mode, `MAC_dev` in SHARED mode. |
@@ -412,6 +420,8 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | 0xC0C | LINK_MTU | 4 | 32 | 32 | RO | FW | ALL | - | None | Link n at 0xC0C + 32n. Largest L3 payload the link carries, bytes. |
 | 0xC10 | LINK_MAC_LO | 4 | 32 | 32 | RO | FW | ALL | - | None | Link n at 0xC10 + 32n. Station address `MAC_dev` octets 0-3. |
 | 0xC14 | LINK_MAC_HI | 4 | 32 | 32 | RO | FW | ALL | - | None | Link n at 0xC14 + 32n. Station address octets 4-5 in bits 15:0. |
+| 0xC18 | LINK_PHY_ID | 4 | 32 | 32 | RO | 0x00000000 | ALL | - | None | Link n at 0xC18 + 32n. External PHY identifier read after `PHY_RST_N` release (IEEE 802.3 clause 22 registers 2-3, or the clause 45 equivalent); 0 until `ID_VALID` (PDL-10, IFC IF-02 `phy_id`). |
+| 0xC1C | LINK_PHY_STATUS | 4 | 32 | 32 | fields | 0x00000000 | ALL | - | PHY_IRQ and MDIO_TIMEOUT are W1C | Link n at 0xC1C + 32n. External PHY and MDIO state. |
 | 0x1200 | L2_TX_DB | 16 | 8 | 32 | DB | 0x00000000 | ALL | FEAT_L2PT | Write publishes the new TX descriptor ring tail (frames posted); read returns L2_TXQ_HEAD | TX queue n at 0x1200 + 8n. |
 | 0x1204 | L2_RX_DB | 16 | 8 | 32 | DB | 0x00000000 | ALL | FEAT_L2PT | Write publishes the new RX descriptor ring tail (empty buffers posted); read returns L2_RXQ_HEAD | RX queue n at 0x1204 + 8n. |
 | 0x1300 | L2_TXC_DB | 16 | 8 | 32 | DB | 0x00000000 | ALL | FEAT_L2PT | Write publishes the new TX completion ring head (completions consumed); read returns the last value written | TX queue n at 0x1300 + 8n. |
@@ -464,7 +474,7 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | CAP0 | 11 | MSIX | RO | IMPL | MSI-X supported (PCIe). |
 | CAP0 | 12 | DUAL_BANK_FW | RO | IMPL | A/B firmware slots (MGT 42 Section 10). |
 | CAP0 | 13 | CRASHDUMP | RO | IMPL | Crash dump capture supported. |
-| CAP0 | 14 | PSK | RO | IMPL | External PSK credentials supported. |
+| CAP0 | 14 | PSK | RO | IMPL | Mirrors `CAP_FEAT.FEAT_EXT_PSK` (external PSK credentials). |
 | CAP0 | 15 | EARLY_DATA | RO | 0 | Reserved: TLS 0-RTT is not in v1 (TLS 30 EN-TLS-070); reads 0. |
 | CAP0 | 16 | DHCPV6 | RO | IMPL | Mirrors `CAP_FEAT.FEAT_DHCP6` (DHCPv6 client; on in v1, EN-ARCH-026). |
 | CAP0 | 17 | SNTP | RO | IMPL | Mirrors `CAP_FEAT.FEAT_SNTP` (on-device SNTP client; off in v1). |
@@ -518,6 +528,9 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | CAP_FEAT | 20 | FEAT_NTS | RO | IMPL | `FEAT_NTS` built. |
 | CAP_FEAT | 21 | FEAT_ROUGHTIME | RO | IMPL | `FEAT_ROUGHTIME` built. |
 | CAP_FEAT | 22 | FEAT_PQ_SIG | RO | IMPL | `FEAT_PQ_SIG` built. |
+| CAP_FEAT | 23 | FEAT_EXT_PSK | RO | IMPL | `FEAT_EXT_PSK` built (on in v1); `CAP0.PSK` mirrors it. |
+| CAP_FEAT | 24 | FEAT_PTP | RO | 0 | `FEAT_PTP` (IEEE 1588 / 802.1AS): reserved, not in v1; reads 0 (timestamp hooks exist without the tag). |
+| CAP_FEAT | 25 | FEAT_SHARED_MAC | RO | IMPL | `FEAT_SHARED_MAC` built (off by default): L2_ADMIN parameter SHARED_MAC may be set to 1 (SHARED, `L2_STATUS.MODE` 2) (Section 4.6). |
 | CAP_BUILD | 7:0 | N_INT_CONN | RO | IMPL | `N_INT_CONN`: internal connections for DHCP/DNS (ARCH 7.5). |
 | CAP_BUILD | 15:8 | N_HQ | RO | IMPL | `N_HQ`: I/O queue pairs for the active host interface (ARCH 7.5). |
 | CAP_BUILD | 19:16 | CELL_SIZE_LOG2 | RO | IMPL | `CELL_SIZE` = 2^CELL_SIZE_LOG2 bytes. |
@@ -630,12 +643,20 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | ADMIN_LOCK | 1 | FW_LOCK | W1S | 0 | 1 = FW_ADMIN opcodes (column P = F in Table 9.3) rejected until R3. |
 | ADMIN_LOCK | 2 | CFG_LOCK | W1S | 0 | 1 = CONFIG_SET, CONFIG_SAVE, CONFIG_DEFAULTS rejected until R3. |
 | ADMIN_LOCK | 3 | L2_LOCK | W1S | 0 | 1 = L2_ADMIN opcodes (column P = L2 in Table 9.3) rejected until R3 (SEC EN-SEC-217). |
+| ADMIN_LOCK | 4 | SHARED_MAC_OFF | W1S | FW | 1 = SHARED steering mode is forced off and cannot be enabled (L2_ADMIN parameter SHARED_MAC = 1 is rejected with `PERMISSION`, RESULT1 = 2). Persistent: it survives R1, R2, R3, POR and clearing of the other bits, and is cleared only by a successful `SEC_OWNER_UNLOCK` or `SEC_OWNER_CLAIM` (SEC EN-SEC-243). Reads 0 in a build without `FEAT_SHARED_MAC`. |
 | CAP_LINK | 3:0 | N_LINKS | RO | IMPL | Number of link instances (1..4; default 1). |
 | CAP_LINK | 15:8 | LINK_TYPES | RO | IMPL | Bit t = at least one link of type t is present (0 Ethernet, 1 IEEE 802.11). |
 | LINK_INFO[n] | 7:0 | TYPE | RO | FW | Link type: 0 Ethernet, 1 IEEE 802.11, others reserved. |
 | LINK_INFO[n] | 8 | LINK_UP | RO | 0 | Link is up (Ethernet: carrier; 802.11: associated). |
 | LINK_INFO[n] | 9 | ENABLED | RO | 0 | Link is administratively enabled (MGT link enable). |
 | LINK_INFO[n] | 10 | PWR_SAVE | RO | 0 | Link power-save is active. |
+| LINK_PHY_STATUS[n] | 0 | PHY_PRESENT | RO | 0 | A PHY answered on the MDIO bus after reset release. |
+| LINK_PHY_STATUS[n] | 1 | ID_VALID | RO | 0 | `LINK_PHY_ID` holds a valid identifier. |
+| LINK_PHY_STATUS[n] | 2 | MDIO_TIMEOUT | W1C | 0 | An MDIO operation or the identifier read timed out (`ST_TIMEOUT`). |
+| LINK_PHY_STATUS[n] | 3 | PHY_IRQ | W1C | 0 | `PHY_INT_N` asserted since the last clear (latched; the link-management service also reports link changes through `LINK_INFO` and an event). |
+| LINK_PHY_STATUS[n] | 4 | PHY_RESET | RO | 0 | `PHY_RST_N` is currently asserted. |
+| LINK_PHY_STATUS[n] | 15:8 | IF_MODE | RO | 0 | Attach mode code latched from the straps or OTP override (PHY 10 `IF_MODE` enumeration; ARCH OI-ARCH-18). |
+| LINK_PHY_STATUS[n] | 23:16 | MDIO_ADDR | RO | 0 | MDIO port address of the PHY. |
 | L2_CTRL | 0 | RX_EN | RW | 0 | Enable reception on the host path. |
 | L2_CTRL | 1 | TX_EN | RW | 0 | Enable transmission from the host path. |
 | L2_CTRL | 2 | ALLMULTI | RW | 0 | 1 = every multicast frame the classifier assigns to the host path is delivered; 0 = only groups in L2_MC_HASH. |
@@ -647,7 +668,7 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | L2_STATUS | 5 | CFG_CHANGED | W1C | 0 | An L2_ADMIN command or MGT changed the mode, `MAC_host`, L2_MTU, AVAILABLE, PROMISC or the rule/list tables since the last clear. |
 | L2_STATUS | 6 | SAFE_DEFAULT | RO | 1 | Classifier and egress filter are in the safe default of SEC EN-SEC-217 (no admin rules, list entries or ALLOW flags). |
 | L2_STATUS | 7 | L2_LOCKED | RO | 0 | Mirrors ADMIN_LOCK.L2_LOCK. |
-| L2_STATUS | 8 | ALLOW_ANY | RO | 0 | One of ALLOW_DEV_MAC, ALLOW_DEV_IP, ALLOW_HOST_TO_DEV, ALLOW_DEV_TO_HOST is set or a SPOOF_ENABLE bit is cleared (L2_ADMIN parameters 4-6, 17, 19). |
+| L2_STATUS | 8 | ALLOW_ANY | RO | 0 | One of ALLOW_DEV_MAC, ALLOW_DEV_IP, ALLOW_HOST_TO_DEV is set or a SPOOF_ENABLE bit is cleared (L2_ADMIN parameters 4-6, 17). |
 | L2_STATUS | 10:9 | MODE | RO | 0 | Steering mode: 0 OFF (path disabled), 1 SEPARATE, 2 SHARED (L2_ADMIN parameter 11). |
 | L2_STATUS | 12:11 | BCAST_POLICY | RO | 0 | Other-broadcast policy: 0 BOTH, 1 DEV_ONLY, 2 HOST_ONLY (L2_ADMIN parameter 12). |
 | L2_MTU | 15:0 | MTU | RO | FW | L2 MTU (maximum L3 payload) in bytes. |
@@ -669,10 +690,11 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | L2_RING_CAP | 7:0 | NUM_TXQ | RO | IMPL | Host TX queues (1..16). |
 | L2_RING_CAP | 15:8 | NUM_RXQ | RO | IMPL | Host RX queues (1..16). |
 | L2_RING_CAP | 19:16 | MAX_ENTRIES_LOG2 | RO | IMPL | Maximum ring entries = 2^MAX_ENTRIES_LOG2 (6..12; HIF 12: 64..4096). |
-| L2_RING_CAP | 31:24 | NUM_RULES | RO | IMPL | Host classifier rule slots (>= 8). |
+| L2_RING_CAP | 31:24 | NUM_RULES | RO | IMPL | `N_STEER`: total steering entries in the packet switch, shared by the device stack and the host rules (floor 32 in v1; 64 recommended with more than one LIF or link; MAC EN-MAC-285, L3 20 Section 17.2). |
 | L2_LIMITS | 7:0 | MAX_TX_SG | RO | IMPL | Maximum descriptors per TX frame: 16, or 64 with `FEAT_TSO` (HIF 12 Section 11.2). |
 | L2_LIMITS | 15:8 | MIN_RX_BUF_64 | RO | IMPL | Minimum RX buffer size in units of 64 bytes (32 = 2048 bytes, HIF 12 Section 11.2). |
 | L2_LIMITS | 23:16 | RSS_IND_SIZE | RO | IMPL | RSS indirection entries (128 with `FEAT_RSS`, else 0). |
+| L2_LIMITS | 31:24 | HOST_RES_MAX | RO | IMPL | Host port reservations kept (`L3.HOST_RES_MAX`, default 64). |
 | L2_EPH_SHARED | 15:0 | LO | RO | FW | First port of the device ephemeral range (SHARED mode). |
 | L2_EPH_SHARED | 31:16 | HI | RO | FW | Last port of the device ephemeral range (SHARED mode). |
 | L2_INT_TXQ | 15:0 | TXQ | W1C | 0 | Bit q: TX queue q completions pending (moderated). |
@@ -741,7 +763,7 @@ Table 4.5 - Reset cause codes (`RESET_STATUS.LAST_CAUSE`)
 - **EN-REG-030** [MUST] When the host watchdog is enabled (TIMEOUT != 0), the device MUST perform ACTION if no write to `HOST_HEARTBEAT` or `HOST_WDT_CTRL` occurs for TIMEOUT x 100 ms (tolerance +10 %, -0 %). *Verify:* T at HDRV: enable the watchdog with TIMEOUT 5 and stop heartbeats; ACTION occurs at 500 ms +10 % / -0 %, a write before expiry re-arms it.
 - **EN-REG-031** [MUST] The device MUST capture only the **first** fatal error in `FATAL_CODE`/`FATAL_INFO*` until the host clears them; later fatal errors MUST be logged (MGT 42 Section 6) but MUST NOT overwrite the capture. *Verify:* T at FI: inject two fatal errors; `FATAL_CODE`/`FATAL_INFO*` hold the first until cleared, the second appears in the log only.
 
-- **EN-REG-032** [MUST] Once an `ADMIN_LOCK` bit is set it MUST stay set until R3 or POR, and every command in the locked privilege class (Table 9.3 column P) MUST complete with `PERMISSION` from any submission source, without side effect. *Verify:* T at HDRV (SEC): set each `ADMIN_LOCK` bit; clear attempts fail, every command of the locked class completes with `PERMISSION` from mailbox and SQ, held until R3.
+- **EN-REG-032** [MUST] Once an `ADMIN_LOCK` bit other than `SHARED_MAC_OFF` is set it MUST stay set until R3 or POR, and every command in the locked privilege class (Table 9.3 column P) MUST complete with `PERMISSION` from any submission source, without side effect. *Verify:* T at HDRV (SEC): set each `ADMIN_LOCK` bit; clear attempts fail, every command of the locked class completes with `PERMISSION` from mailbox and SQ, held until R3.
 - **EN-REG-033** [MUST] `SEC_STATUS.LIFECYCLE` MUST reflect the SEC lifecycle state from STATE = BOOT onward and MUST be readable in FAULT. *Verify:* T at HDRV: read `SEC_STATUS.LIFECYCLE` in BOOT, READY and FAULT while the lifecycle changes.
 
 ### 4.5 Build configuration, drop counters and error injection
@@ -754,14 +776,14 @@ responds: tags in `CAP_FEAT` (bit n = tag n in the order of the ARCH Section 2 t
 `N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, the handshake limit and `CELL_SIZE` as u32s (EN-REG-091). Protocol and implementation capabilities that are not product feature tags stay in `CAP0`.
 
 - **EN-REG-116** [DELETED] Superseded by EN-REG-131 (Scott added the L2 packet path, `FEAT_L2PT`, to v1).
-- **EN-REG-131** [MUST] `CAP_FEAT` bit n MUST read 1 if and only if the feature tag assigned to bit n is built into the device; the bit of a tag reserved for a later version (`FEAT_ZCOPY`, `FEAT_WIFI` in v1), the retired `FEAT_TLS12` bit 3 and unassigned bits MUST read 0, and `CAP0.SNTP` / `CAP0.DHCPV6` MUST equal `CAP_FEAT.FEAT_SNTP` / `CAP_FEAT.FEAT_DHCP6`. *Verify:* compare with the build manifest (VER EN-VER-060).
+- **EN-REG-131** [MUST] `CAP_FEAT` bit n MUST read 1 if and only if the feature tag assigned to bit n is built into the device; the bit of a tag reserved for a later version (`FEAT_ZCOPY`, `FEAT_WIFI`, `FEAT_PTP` in v1), the retired `FEAT_TLS12` bit 3 and unassigned bits MUST read 0, and `CAP0.SNTP`, `CAP0.DHCPV6` and `CAP0.PSK` MUST equal `CAP_FEAT.FEAT_SNTP`, `CAP_FEAT.FEAT_DHCP6` and `CAP_FEAT.FEAT_EXT_PSK`. *Verify:* compare with the build manifest (VER EN-VER-060).
 - **EN-REG-117** [MUST] `CAP2.MAX_SOCKETS`, `CAP2.MAX_TLS_SESSIONS`, every `CAP_BUILD` field and `CAP6.PKT_MEM_KIB` MUST equal the build-time values of `N_SOCKETS`, `N_TLS_SESSIONS`, `N_INT_CONN`, `N_HQ`, `CELL_SIZE`, `N_AEAD_LANES`, `TLS_MAX_HANDSHAKES` and `PKT_MEM_SIZE` of the running build, and the device MUST enforce exactly those limits (for example the (`N_SOCKETS` + 1)th concurrent SOCK_OPEN fails with `SOCKET_LIMIT`). *Verify:* DEMU and P-SIL limit tests parameterized from the registers.
 - **EN-REG-118** [MUST] `CAP_FEAT` and `CAP_BUILD` MUST be readable with their defined values from the moment the host bus responds after any reset, including during BOOT and FAULT. *Verify:* T at HDRV: read `CAP_FEAT` and `CAP_BUILD` after POR, R1, R2, R3, in BOOT and in FAULT; values equal the build manifest.
 
 **Drop counters (VER DFT-02 / DFT-08, OI-VER-05).** ARCH EN-ARCH-018 requires a counter per drop point with a reason
 code, readable through IF-18. REG exposes one uniform set of host-readable counters indexed by the drop-reason code of
 Table 4.7, so a test reads every drop reason with plain register reads in any lifecycle state (EN-ARCH-021). REG
-obtains each value from the owning block's IF-18 counters; the per-block counters and the mapping to these codes are
+obtains each value from the owning block's IF-18 counters (IFC Section 3.12 maps every DropCode to one row); the per-block counters and the mapping to these codes are
 owned by those blocks (OI-REG-18). MGT 42 counter group DROP returns the same values over a command.
 
 Table 4.7 - Drop reason codes (`DROP_CNT[r]`)
@@ -774,6 +796,7 @@ Table 4.7 - Drop reason codes (`DROP_CNT[r]`)
 | 3 | MAC_FILTER | MAC RX: destination address or VLAN filter miss | MAC |
 | 4 | MAC_NOBUF | MAC RX: RX_INGRESS pool exhausted | MAC |
 | 5 | MAC_PHY_ERR | MAC RX: frame with PHY receive error | MAC |
+| 6 | MAC_TX | MAC TX: frame dropped before the wire (DropCodes 0x0281-0x0286, 0x0104) | MAC |
 | 16 | NET_HDR | NET RX: invalid IPv4/IPv6 header (version, length, options) | NET |
 | 17 | NET_CSUM | NET RX: IPv4 header checksum error | NET |
 | 18 | NET_NOT_LOCAL | NET RX: destination is not a local or joined multicast address | NET |
@@ -784,6 +807,7 @@ Table 4.7 - Drop reason codes (`DROP_CNT[r]`)
 | 23 | NET_NEIGH_HOLDQ | NET: neighbor hold-queue overflow | NET |
 | 24 | NET_ICMP_RATELIMIT | NET TX: ICMP error suppressed by rate limit | NET |
 | 25 | NET_POLICY | NET RX: policy drop (martian source, overlapping fragment, RA guard) | NET |
+| 26 | NET_NOBUF | NET: no packet buffer available (DropCodes 0x1013, 0x1014) | NET |
 | 32 | XPT_OOW | XPT RX: TCP segment outside the window (RFC 9293) | XPT |
 | 33 | XPT_CSUM | XPT RX: TCP or UDP checksum error | XPT |
 | 34 | XPT_NO_CONN | XPT RX: TCP segment for no connection or listener | XPT |
@@ -791,21 +815,16 @@ Table 4.7 - Drop reason codes (`DROP_CNT[r]`)
 | 36 | XPT_BAD_SEG | XPT RX: malformed TCP header or options | XPT |
 | 37 | XPT_UDP_NO_SOCKET | XPT RX: UDP datagram for an unbound port | XPT |
 | 38 | XPT_UDP_NO_CREDIT | XPT RX: UDP datagram dropped, socket receive queue full | XPT |
+| 39 | XPT_NOBUF | XPT: no packet buffer available (DropCodes 0x110D, 0x110E) | XPT |
 | 44 | TLS_DISCARD | TLS RX: record discarded after a fatal alert or for a closed session | TLS |
 | 48 | HIF_DMA | HIF: data discarded after a host DMA error | HIF |
 | 49 | PBM_POISON | Any consumer: poisoned buffer discarded (IFC EN-IFC-013) | PBM |
 | 50 | SCE_EVENT | SCE: host event dropped on event-CQ overflow (Section 12.1) | SCE |
-| 52 | PKT_TX_SPOOF_SA | Host TX egress filter: source MAC not in the allow list | PSW |
-| 53 | PKT_TX_SPOOF_VLAN | Host TX egress filter: VLAN id not allowed or untagged not allowed | PSW |
-| 54 | PKT_TX_ETYPE | Host TX egress filter: EtherType denied | PSW |
-| 55 | PKT_TX_SPOOF_ARP | Host TX egress filter: ARP or ND impersonating a device-stack address | PSW |
-| 56 | PKT_TX_SPOOF_IP | Host TX egress filter: source IP is a device-stack address | PSW |
-| 57 | PKT_TX_SPOOF_ND | Host TX egress filter: ND/RA impersonation | PSW |
-| 58 | PKT_TX_SPOOF_PORT | Host TX egress filter (SHARED): source port is device-owned | PSW |
-| 59 | PKT_TX_BAD_DESC | Host TX: malformed, oversize or disabled-offload descriptor | HIF |
-| 60 | PKT_RX_NO_BUF | Host RX: no posted buffer on the target queue, or PKT_RX pool exhausted (frame dropped and counted per queue, HIF 12) | PSW |
-| 61 | PKT_RX_STEER_DROP | Host RX: classifier DROP action or host multicast/VLAN filter miss | PSW |
-| 62 | PKT_RX_STALL | Host RX: host path stalled or queue in ERROR | HIF |
+| 51 | HIF_HOST_ERR | HIF: host-bus or transport error discards (DropCodes 0x0301-0x0307) | HIF |
+| 52 | PKT_RX_DROP | Host path RX: classifier DROP, no posted buffer, pool exhausted, frame too long (DropCodes 0x0601-0x0604, 0x0309, 0x030B) | PSW, HIF |
+| 53 | PKT_TX_SPOOF | Host path TX: egress filter drop for any reason SA, VLAN, EtherType, ARP, IP, ND, source port (DropCodes 0x06A1-0x06A7) | PSW |
+| 54 | PKT_TX_BAD | Host path TX: malformed, oversize or disabled-offload descriptor (DropCodes 0x06A8, 0x06A9, 0x030A) | PSW, HIF |
+| 55 | PBM_PLT | Packet buffer and platform discards (DropCodes 0x0403, 0x0404, 0x0501) | PBM, PLT |
 
 Codes not listed are reserved; their counters read 0.
 
@@ -843,7 +862,7 @@ Table 9.3 column `Priv`)
 
 | Class | Used by | Mechanism | Objects |
 |---|---|---|---|
-| `L2_ADMIN` (privileged) | Device-owner software: the holder of the mailbox and admin SQ (PKT 44 Section 3) | Opcodes 0x90, 0x92, 0x94, 0x96, 0x98 (Priv `L2`), blocked by `ADMIN_LOCK.L2_LOCK` | Path enable and mode, `MAC_host`, MTU, promiscuous mode, ARP/ND owner, broadcast policy, `ALLOW_*` flags, spoof-check enables, classifier rules (host port bindings), source-MAC, VLAN and EtherType lists, TX weights and token-bucket cap, `L2_SLOWPATH_PPS`, `L2_IRQ_MAX_HZ`, queue setup (ring bases, size, location, vector, buffer size, buffer regions), persistence |
+| `L2_ADMIN` (privileged) | Device-owner software: the holder of the mailbox and admin SQ (PKT 44 Section 3) | Opcodes 0x90, 0x92, 0x94, 0x96, 0x98, 0x99 (Priv `L2`), blocked by `ADMIN_LOCK.L2_LOCK` | Path enable and mode, `MAC_host`, MTU, promiscuous mode, ARP/ND owner, broadcast policy, `ALLOW_*` flags, spoof-check enables, classifier rules, host port reservations (`L2_PORT_RESERVE`), shared-IP and shared-address policy, source-MAC, VLAN and EtherType lists, TX weights and token-bucket cap, `L2_SLOWPATH_PPS`, `L2_IRQ_MAX_HZ`, queue setup (ring bases, size, location, vector, buffer size, buffer regions), persistence |
 | Read-only reflection | Anyone with register access | Registers `L2_STATUS`, `L2_MAC_LO/HI`, `L2_MTU`, `L2_OFFLOAD_CAP`, `L2_RING_CAP`, `L2_LIMITS`, `L2_EPH_SHARED`, `L2_xXQ_INFO/VECTOR/HEAD/CPL`, `LINK*` | Values set by `L2_ADMIN` commands or the device |
 | Driver | Packet driver (PKT 44) | Registers `L2_CTRL`, `L2_OFFLOAD_EN`, `L2_INT_*`, `L2_MC_HASH`, `L2_RSS_IND`, `L2_RSS_KEY`, `L2_xXQ_CTRL/STATUS/ITR`, doorbells `L2_TX_DB`, `L2_RX_DB`, `L2_TXC_DB`, `L2_RXC_DB` | Start/stop of queues that `L2_ADMIN` set up, doorbells, interrupts and moderation, offload enables, host-path multicast membership and all-multicast, RSS tables, per-queue LRO |
 
@@ -853,36 +872,40 @@ widen delivery to include device-stack frames, register memory for DMA, or relax
 #### 4.6.2 Modes, classification and egress filtering
 
 ARCH v0.11 Section 5.6 is the authority for steering behaviour; this section states what the host path observes. The
-mode is `L2_ADMIN` parameter MODE (Table 4.9), reflected in `L2_STATUS.MODE`.
+mode is `L2_ADMIN` parameter SHARED_MAC (Table 4.9; 0 SEPARATE, 1 SHARED), reflected in `L2_STATUS.MODE` (1 SEPARATE, 2 SHARED). "Interface down" in this section means that no logical interface is up (`NET_DOWN` with LIF 0xFF has completed, or `NET_UP` has not completed since the last reset); `CFG_REQUIRES_NET_DOWN` is returned otherwise. Shared-IP (parameter SHARED_IP) is an independent option that applies to either MAC mode (L3 20 Section 17.2).
 
 Table 4.8a - What the host path receives and may send, by mode (ARCH 5.6, MAC 11 Section 12.3, SEC EN-SEC-211)
 
 | Item | SEPARATE (default) | SHARED (one MAC address) |
 |---|---|---|
 | Host-path source MAC (`L2_MAC_LO/HI`) | `MAC_host` (differs from `MAC_dev`) | `MAC_dev` (station address) |
-| Unicast to the host path | Destination `MAC_host`; other destinations dropped unless promiscuous; rules (host actions TO_HOST, DROP) apply after device-stack identity | Destination `MAC_dev` frames not claimed by a device-stack TO_DEVICE entry: classifier rules, else the miss action (`MISS_ACT`, default TO_HOST) |
+| Unicast to the host path | Destination `MAC_host`; other destinations dropped unless promiscuous; rules (host actions TO_HOST, DROP) apply after device-stack identity | Only frames that match a host rule (a host-claimed port, ARP/ND for host addresses, DHCP of the host): steering is by ownership, not by destination MAC, and unmatched unicast is DROP, not miss-to-host (SEC EN-SEC-240) |
 | Device-stack frames (device IPs, flows, internal connections, DHCP of the device) | Never to the host path | Never to the host path: TO_DEVICE entries installed by NET and XPT always outrank host rules (priority 0-15 versus 16-255) |
-| ARP request / NS | Target is a device-stack address: device only; any other target: host only | To the side named by `ARP_OWNER` for the shared address; targets that are host-only addresses: host only |
+| ARP request / NS | Target is a device-stack address: device only; any other target: host only | To the side named by `SHARED_ADDR_MASTER` for the shared address; targets that are host-only addresses: host only |
 | ARP reply, NA, RA, redirect, gratuitous ARP | Unicast by destination; broadcast or multicast to both (host copy) | Same |
 | Other broadcast | Per `BCAST_POLICY` (default BOTH) | Same; a TO_DEVICE entry (for example DHCP of the device) wins |
-| DHCP | A reply that belongs to a device-stack client is DEVICE_STACK only; other broadcast UDP/68 and 546 may go to the host (SEC EN-SEC-237; classifier match by client identity or firmware slow path, fail-closed) | The device client's port 68 is a TO_DEVICE entry; owner per `ARP_OWNER` |
+| DHCP | A reply that belongs to a device-stack client is DEVICE_STACK only; other broadcast UDP/68 and 546 may go to the host (SEC EN-SEC-237; classifier match by client identity or firmware slow path, fail-closed) | The device client's port 68 is a TO_DEVICE entry; master per `SHARED_ADDR_MASTER` |
 | Multicast | Host-path membership (`L2_MC_HASH`, `L2_CTRL.ALLMULTI`) independent of the device stack's membership; a frame goes to every path whose membership matches | Same |
 | IP fragments | By destination MAC (host fragments are reassembled by the host) | All fragments to the device (NET reassembles); datagrams for host-owned ports return through the stack with `from_stack` = 1 and a rebuilt L2 header (HIF 12 Section 11.2) |
 | TX source IP | Not a device-stack address (unless `ALLOW_DEV_IP`) | Any shared address; source port MUST be a host-owned port (`SPOOF_ENABLE` bit 6) |
+
+Shared-IP under separate MACs (`SHARED_IP` = 1, `SHARED_MAC` = 0; L3 20 Section 17.4) is a third combination: unicast classification stays by destination
+MAC as in the SEPARATE column, both stacks use the same IP address(es), and NET additionally programs the TO_DEVICE entries of L3 Section 17.8 (fragments, ICMP
+echo per `SHARED_ECHO`, other ICMP, device-owned and ephemeral ports) and TO_HOST entries for host reservations (`L2_PORT_RESERVE`). On
+transmit the shared address is an allowed source IP, and the source port MUST be a host-owned port (`SPOOF_ENABLE` bit 6) exactly as in SHARED; `ALLOW_DEV_IP` does not waive that check.
+In both shared-IP combinations `SHARED_ADDR_MASTER` selects the only side that configures and defends the shared address (EN-REG-153).
 | Path to path | No internal delivery unless `ALLOW_HOST_TO_DEV` or `ALLOW_DEV_TO_HOST` | Same |
 | Promiscuous | Delivers frames not addressed to `MAC_host`, never a DEVICE_STACK frame or a frame to `MAC_dev` (SEC EN-SEC-218) | Same |
 
-SHARED is the Project Lead's configurable alternative (ARCH 5.6); SEC 31 EN-SEC-235 and OI-SEC-37 still state that shared-MAC is not in v1, which
-REG does not decide (OI-REG-29). Host-owned ports (SHARED): the host owns every port that no TO_DEVICE entry claims. The DO claims the ranges the host OS
-uses with `L2_RULE_SET` rules (TYPE ip_proto + port range, action TO_HOST) so that the source-port check
+SHARED exists only in builds with `CAP_FEAT.FEAT_SHARED_MAC` = 1 (off by default; Project Lead ruling 2026-12-04 19:59 PT; ARCH 5.6, SEC EN-SEC-238 to 244). Host-owned ports (SHARED): the host owns every port that no TO_DEVICE entry claims (and that a TO_HOST host rule claims). The DO claims the ports the host OS binds with `L2_PORT_RESERVE` (Section 10.8; NET programs the TO_HOST steering entries, IF-31, EN-L3-628) so that the source-port check
 (`SPOOF_ENABLE` bit 6) passes for them; the device ephemeral range `XPT.EPH_SHARED_LO..HI` (`L2_EPH_SHARED`) is reserved
 for device connections and the host OS is required to exclude it from its own ephemeral range (EN-REG-154; PKT 44 Section 3.2; API 41
-Section 9.9). Host rules use priority 16-255 and actions TO_HOST or DROP only; TO_DEVICE and DUP_BOTH entries belong to
+Section 9.9). Host classifier rules (`L2_RULE_SET`) are for other host classification (for example a VLAN or MAC match). Host rules use priority 16-255 and actions TO_HOST or DROP only; TO_DEVICE and DUP_BOTH entries belong to
 the device stack and cannot be installed by `L2_RULE_SET`.
 
 Egress filter (host TX): every frame passes the checks of MAC 11 Section 12.7, enabled by `SPOOF_ENABLE` (bit 0
 source MAC, 1 VLAN, 2 EtherType, 3 ARP impersonation, 4 IP source, 5 ND impersonation, 6 L4 source port) and the lists of
-Table 4.10; a failing frame is dropped, counted under its drop reason (Table 4.7, codes 52-58), completed with a
+Table 4.10; a failing frame is dropped, counted under its drop reason (Table 4.7, `DROP_CNT[53]`), completed with a
 permission status and reported on IF-19. The MAC transmit scheduler (MAC 11 Section 12.6) keeps device-stack control
 frames at strict priority within a token bucket, shares the rest by the weights `TX_W_STACK` : `TX_W_HOST` and the
 per-queue weights, and applies `TX_RATE_CAP_MBPS`.
@@ -903,16 +926,20 @@ Table 4.9 - L2_ADMIN parameters (L2_ADMIN_SET / L2_ADMIN_GET P0[15:0])
 | 8 | SLOWPATH_PPS | u32 frames/s | 10000 | `L2_SLOWPATH_PPS` (SEC EN-SEC-220 c) |
 | 9 | IRQ_MAX_HZ | u32 /s | 1000 | `L2_IRQ_MAX_HZ`, interrupts toward the control CPU (SEC EN-SEC-220 d) |
 | 10 | MTU | u32 bytes | 1500 | 576..1500, or ..9000 with `FEAT_JUMBO`; only while every queue is disabled (`L2_RING_BUSY`); reflected in `L2_MTU` |
-| 11 | MODE | 1 SEPARATE, 2 SHARED | 1 | Only while every queue is disabled (`L2_RING_BUSY`); changes `L2_MAC_LO/HI` and raises `CFG_CHANGED` |
+| 11 | SHARED_MAC | 0 SEPARATE, 1 SHARED (`L2_STATUS.MODE` 2) | 0 | The single steering-mode parameter (one parameter, not two). 1 only with `CAP_FEAT.FEAT_SHARED_MAC` = 1 (else `NOT_SUPPORTED`, the L3 `ST_UNSUPP`), `ADMIN_LOCK.SHARED_MAC_OFF` = 0 (else `PERMISSION`, RESULT1 = 2) and `L2_LOCK` = 0 (else `PERMISSION`, RESULT1 = 1); changes only while the interface is down (Section 4.6.2) (else `CFG_REQUIRES_NET_DOWN`) and every queue is disabled (`L2_RING_BUSY`); changes `L2_MAC_LO/HI` and raises `CFG_CHANGED` (class N, EN-L3-644) |
 | 12 | BCAST_POLICY | 0 BOTH, 1 DEV_ONLY, 2 HOST_ONLY | 0 | Other-broadcast steering (ARCH 5.6) |
-| 13 | ARP_OWNER | 0 device stack, 1 host | 0 | SHARED only: the side that answers ARP/NS, runs DAD/ACD and DHCP for the shared address; exactly one side does (ARCH EN-ARCH-033) |
-| 14 | MISS_ACT | 1 TO_HOST, 0 TO_DEVICE, 3 DROP | 1 | SHARED unicast frames that match no entry |
+| 13 | (reserved) | - | 0 | Formerly ARP_OWNER (ARCH 5.6). Replaced by SHARED_ADDR_MASTER (parameter 22, opposite polarity: ARP_OWNER 0 = device stack = SHARED_ADDR_MASTER 1 DEVICE) so that one parameter selects the single side that answers ARP/NS, runs DAD/ACD and DHCP/SLAAC and takes the address configuration; the id is not reused; reads 0, writes are ignored with `NOT_SUPPORTED` (OI-REG-37) |
+| 14 | MISS_ACT | 3 DROP (fixed) | 3 | Unmatched SHARED unicast frames are dropped (SEC EN-SEC-240); a write of 0 or 1 completes with `L2_RULE_CONFLICT`; ARCH 5.6 and MAC 12.3 still say TO_HOST (OI-REG-29) |
 | 15 | TX_W_STACK | 1-15 | 1 | MAC TX weight of the device stack (MAC 11 `MAC_TX_W_STACK`) |
 | 16 | TX_W_HOST | 1-15 | 1 | MAC TX weight of the host class; a pair giving the device stack less than 25 % (TX_W_HOST > 3 x TX_W_STACK) is refused with `INVALID_FIELD` (RESULT1 = 4; ARCH EN-ARCH-034) |
 | 17 | SPOOF_ENABLE | bit mask (Section 4.6.2) | 0x7F | Clearing a bit sets `L2_STATUS.ALLOW_ANY`; audited |
 | 18 | UNTAG_OK | 0/1 | 1 | Untagged host frames pass the VLAN check (MAC `MAC_PKT_CFG.UNTAG_OK`) |
-| 19 | ALLOW_DEV_TO_HOST | 0/1 | 0 | Device-stack frames for `MAC_host` are delivered to the host path (ARCH 5.6; SEC consistency: OI-REG-30) |
+| 19 | ALLOW_DEV_TO_HOST | 0 (fixed in v1) | 0 | Reserved in v1: no device-to-host hairpin (L3 20 Section 17.1; ARCH 5.6 lists the flag, OI-REG-30); a write of 1 completes with `NOT_SUPPORTED`; reads 0 |
 | 0x100 + q | TXQ_WEIGHT[q] | 1-15 | 1 | DWRR weight of host TX queue q (`MAC_PKT_TXQ_W[q]`) |
+| 20 | SHARED_MAC_LOCK | write 1 | 0 | Sets `ADMIN_LOCK.SHARED_MAC_OFF` (the sticky lock, not a second enable), forces SHARED_MAC to 0 if it was 1, and completes only with the interface down (Section 4.6.2) (else `CFG_REQUIRES_NET_DOWN`); a write of 0 completes with `PERMISSION` (the lock is cleared only by `SEC_OWNER_UNLOCK` / `SEC_OWNER_CLAIM`; EN-REG-155) |
+| 21 | SHARED_IP | 0 / 1 | 0 | Shared-IP: both paths use the same IP address(es) (under separate MACs, or under SHARED_MAC). Changes only while the interface is down (Section 4.6.2) (else `CFG_REQUIRES_NET_DOWN`), blocked by `L2_LOCK` (`PERMISSION`, RESULT1 = 1); class N; NET rebuilds the coexistence state at the next link up (EN-L3-600; SEC EN-SEC-239). `ALLOW_DEV_IP` does not waive the shared-IP source-port check |
+| 22 | SHARED_ADDR_MASTER | 0 HOST, 1 DEVICE | 0 | Who configures and defends a shared address (address, prefix, routers, DNS, DAD/ACD, DHCP/SLAAC); class N, `L2_LOCK`, link down (EN-L3-613). Exactly one side does (EN-PKT-033); in SHARED mode this is the ARP/ND owner of parameter 13 (a write to either keeps the other equal) |
+| 23 | SHARED_ECHO | 0 HOST, 1 DEVICE | 0 | Who answers ICMP/ICMPv6 echo for a shared address; class N (EN-L3-617) |
 
 Table 4.10 - L2 lists (L2_LIST_SET / L2_LIST_GET P0[7:0]); a SET replaces the whole list
 
@@ -944,9 +971,8 @@ Table 4.11 - Classifier rule record (48 bytes, little-endian; L2_RULE_SET In BUF
 | 24 | 16 | DST_IP | Destination IP, network order (IPv4 in the first 4 bytes) |
 | 40 | 8 | - | 0 |
 
-`L2_RING_CAP.NUM_RULES` is the number of host rule slots (at least 8; the MAC table has `N_STEER` >= 16 entries shared
-with the device stack, OI-REG-28). The firmware maps a host rule to a MAC steering entry (IF-31, writer MGT) and swaps
-the bank atomically (EN-MAC-286). A rule never applies to a DEVICE_STACK frame.
+`L2_RING_CAP.NUM_RULES` is `N_STEER` (at least 32), shared with the device stack; host rules and port reservations draw on the entries left after the device-stack set (L3 20 Section 17.8: reservations never fail because of `N_STEER`, a host rule fails with `NO_RESOURCES` RESULT1 = capacity left). The firmware maps a host rule to a MAC steering entry (IF-31, writer MGT) and swaps
+the bank atomically (EN-MAC-286). A rule never applies to a DEVICE_STACK frame. The MAC classifier TYPE 4 match (protocol, destination IP, destination port) is the combination VALID bits 3-6 (`IP_VER`, `IP_PROTO`, `DST_IP` with `PREFIX_LEN` 32 or 128, `PORT_LO..PORT_HI`): the destination IP is part of the record (offset 24), so the shared-IP port rules of L3 20 Section 17.8 (B11-B13) need no other field. The same record serves device-stack entries that the firmware programs through IF-31.
 
 #### 4.6.4 Queues, doorbells and completion (formats in HIF 12)
 
@@ -1027,15 +1053,28 @@ descriptor that requests a disabled offload stops the queue with `ERR_CODE` 5.
 - **EN-REG-141** [MUST] The device MUST copy each descriptor into internal storage before use, validate it (buffer wholly inside a region registered by L2_RING_SETUP, length <= `L2_MTU.MAX_FRAME`, reserved bits 0), perform no DMA for an invalid descriptor, complete it with an error status, stop the queue (`ERR_CODE` 1 or 9), count it and raise an IF-19 event; it MUST NOT use ATS or PRI. *Ref:* SEC EN-SEC-222, EN-SEC-223. *Verify:* T at HDRV (SEC): fuzz descriptors including TOCTOU modification after fetch; bus monitor shows no access outside registered regions.
 - **EN-REG-142** [MUST] No L2 register, descriptor, completion, status, error code or trace record MAY contain a device-internal address (PBM cell, SRAM or bus address); DEV-located queues and buffers MUST be identified by buffer handles or offsets into the host-visible device-memory window (Section 3), never raw device addresses, and on SPI/QSPI the window MUST expose only the L2 rings, their buffer slots and the doorbells. *Ref:* SEC EN-SEC-224; HIF 12 conflict logged as OI-REG-23. *Verify:* I and T: review every host-visible L2 structure; scan the window for internal address values.
 - **EN-REG-143** [MUST] Every successful state-changing L2_ADMIN opcode, every PROMISC change and every queue ERROR MUST create an MGT audit entry (MGT 42 Section 6) and an IF-19 event, and `L2_STATUS.PROMISC`, `SAFE_DEFAULT`, `ALLOW_ANY` and `L2_LOCKED` MUST reflect the current state at all times. *Ref:* SEC EN-SEC-218, EN-SEC-228. *Verify:* T at HDRV: perform each change and compare audit log, event and status bits.
-- **EN-REG-146** [MUST] The device MUST implement both modes of Table 4.9 MODE; a MODE or ENABLE change MUST NOT reset, delay beyond one frame time, or drop frames of the device path (ARCH EN-ARCH-030), and in SHARED the host rules MUST use priority 16-255 and actions TO_HOST or DROP so that device-stack TO_DEVICE entries always outrank them. *Ref:* ARCH EN-ARCH-030, EN-ARCH-033; MAC EN-MAC-280. *Verify:* T at DEV (TOPO-9): switch modes under TLS traffic; no socket loss; rule record with priority < 16 or ACTION 0/2 is rejected.
+- **EN-REG-146** [MUST] SEPARATE mode MUST always be implemented; SHARED mode (Table 4.9 SHARED_MAC = 1) MUST be implemented if and only if `CAP_FEAT.FEAT_SHARED_MAC` = 1, and a request to enter it MUST be refused when the tag is off, when `ADMIN_LOCK.L2_LOCK` or `SHARED_MAC_OFF` is set, or while the link is administratively enabled; a MODE or ENABLE change MUST NOT reset, delay beyond one frame time, or drop frames of the device path (ARCH EN-ARCH-030); in SHARED, unmatched unicast MUST be dropped and host rules MUST use priority 16-255 and actions TO_HOST or DROP so that device-stack TO_DEVICE entries always outrank them. *Ref:* ARCH EN-ARCH-030, EN-ARCH-032, EN-ARCH-033; SEC EN-SEC-238, EN-SEC-240; MAC EN-MAC-280. *Verify:* T at DEV (TOPO-9): a build with the tag off refuses MODE 2 (`NOT_SUPPORTED`); with the tag on, enter SHARED with the link up (refused), down (accepted) and under `SHARED_MAC_OFF` (refused); switch modes under TLS traffic; unmatched unicast never reaches a host queue; a rule with priority < 16 or ACTION 0/2 is rejected.
 - **EN-REG-147** [MUST] The queue register blocks, doorbells and completion-head doorbells MUST be at the offsets of Section 4.6.4 and Table 4.2, a queue MUST accept `ENABLE` = 1 only in state CONFIGURED, and `ENABLE` 0 -> 1 MUST reset the queue's HEAD, completion index and phase to their initial values. *Ref:* HIF 12 Section 11.3. *Verify:* T at HDRV/DEMU: register offset test per queue index 0..15; enable from UNSET fails with `ERR_CODE` 7.
 - **EN-REG-148** [MUST] `L2_OFFLOAD_CAP` bits 4, 5 and 11 MUST read 1 only if `CAP_FEAT.FEAT_TSO` = 1, bit 9 only if `FEAT_RSS` = 1 and bit 6 only if `FEAT_LRO` = 1; bits 0-3, 7, 8 and 10 MUST read 1 in every build with `FEAT_L2PT`; and `L2_OFFLOAD_EN` MUST reset to the value in Table 4.13 and ignore writes to bits whose `CAP` bit is 0. *Ref:* ARCH EN-ARCH-031. *Verify:* T at HDRV/DEMU: builds with each tag on and off; read CAP and EN, write all ones to EN, read back.
 - **EN-REG-149** [MUST] With `RSS` enabled the device MUST select the RX queue as `L2_RSS_IND[hash mod 128]` (low 8 bits, then taken modulo `NUM_RXQ`) for frames whose action `QUEUE` is 0xFF or that follow the default steering, using the 40-byte `L2_RSS_KEY` as the Toeplitz key over the fields of MAC 11 Section 12.8; with `RSS` disabled all such frames MUST go to RX queue 0. *Ref:* MAC EN-MAC-300. *Verify:* T at DEV/HDRV: compare queue choice with a software Toeplitz reference for IPv4/IPv6 TCP/UDP vectors including the Microsoft test vectors.
 - **EN-REG-150** [MUST] `L2_RXQ_CTRL.LRO_EN` MUST reset to 0 and have effect only when `L2_OFFLOAD_EN.LRO` = 1; the device MUST NOT coalesce across a sequence gap, a checksum failure or a flag change, and each coalesced completion MUST report the segment count. *Ref:* MAC EN-MAC-301; ARCH EN-ARCH-031. *Verify:* T at DEV/HDRV: in-order, gapped and bad-checksum TCP streams with LRO on and off; coalescing only for the in-order stream.
 - **EN-REG-151** [MUST] L2_ADMIN_SET of TX_W_STACK / TX_W_HOST giving the device stack less than 25 % of the contended link rate (TX_W_HOST > 3 x TX_W_STACK) MUST fail with `INVALID_FIELD` (RESULT1 = 4) and change nothing. *Ref:* ARCH EN-ARCH-034; SEC EN-SEC-220. *Verify:* T at HDRV: set 1:3 (accepted) and 1:4 (rejected); PERF with both paths saturated shows the device share >= 25 %.
 - **EN-REG-152** [MUST] REG MUST expose, for each link instance 0 .. `CAP_LINK.N_LINKS` - 1, the `LINK_INFO`, `LINK_CAPS`, `LINK_SPEED`, `LINK_MTU` and `LINK_MAC_*` registers (type code 0 Ethernet, 1 IEEE 802.11, others reserved), mirroring IF-29 `link_caps` and link events, and a host driver that uses only these registers and the link-independent commands MUST work unchanged on any link type. *Ref:* ARCH EN-ARCH-037, EN-ARCH-028. *Verify:* T at HDRV: read the records on an Ethernet build and on a build with a stub link type.
-- **EN-REG-153** [MUST] In SHARED mode L2_ADMIN_SET ARP_OWNER MUST select exactly one side to answer ARP/NS, run DAD/ACD and run DHCP for the shared address, and the device MUST NOT let the other side do so (the non-owner's ARP/ND replies and DHCP messages are dropped by the egress filter and counted). *Ref:* ARCH EN-ARCH-033. *Verify:* T at CONF (TOPO-9): ARP/ND/DHCP traces for each owner; one responder per address, no duplicate replies.
-- **EN-REG-154** [MUST] In SHARED mode `L2_EPH_SHARED` MUST hold `XPT.EPH_SHARED_LO` and `XPT.EPH_SHARED_HI` from the moment `L2_STATUS.MODE` reads 2 and before any host queue is enabled, and 0 / 0 in SEPARATE mode; the packet driver MUST exclude that range from the host OS ephemeral port range before it enables a queue (PKT 44 Section 3.2). *Ref:* ARCH EN-ARCH-033. *Verify:* T at DEV (TOPO-9): read `L2_EPH_SHARED` in both modes; a host connect from a port inside the range is refused by the driver and, if forced, dropped by the egress source-port check (`PKT_TX_SPOOF_PORT`).
+- **EN-REG-153** [MUST] In every mode in which the host path and the device stack share an IP address (SHARED_IP = 1 or SHARED_MAC = 1) L2_ADMIN_SET SHARED_ADDR_MASTER MUST select exactly one side to answer ARP/NS, run DAD/ACD and run DHCP for the shared address, and the device MUST NOT let the other side do so (the non-owner's ARP/ND replies and DHCP messages are dropped by the egress filter and counted). *Ref:* ARCH EN-ARCH-033. *Verify:* T at CONF (TOPO-9): ARP/ND/DHCP traces for each owner; one responder per address, no duplicate replies.
+- **EN-REG-154** [MUST] In SHARED mode `L2_EPH_SHARED` MUST hold `XPT.EPH_SHARED_LO` and `XPT.EPH_SHARED_HI` from the moment `L2_STATUS.MODE` reads 2 and before any host queue is enabled, and 0 / 0 in SEPARATE mode; the packet driver MUST exclude that range from the host OS ephemeral port range before it enables a queue (PKT 44 Section 3.2). *Ref:* ARCH EN-ARCH-033. *Verify:* T at DEV (TOPO-9): read `L2_EPH_SHARED` in both modes; a host connect from a port inside the range is refused by the driver and, if forced, dropped by the egress source-port check (DropCode 0x06A7).
+- **EN-REG-155** [MUST] `ADMIN_LOCK.SHARED_MAC_OFF` MUST be stored persistently by firmware, MUST survive R1, R2, R3, POR and clearing of other `ADMIN_LOCK` bits, MUST force SHARED mode off at the moment it is set and MUST be cleared only by a successful `SEC_OWNER_UNLOCK` or `SEC_OWNER_CLAIM` (an authenticated `SecToken`, Section 10.7); L2_ADMIN parameter 20 MUST set it and MUST refuse to clear it. *Ref:* SEC EN-SEC-243; ARCH EN-ARCH-032. *Verify:* T at HDRV (SEC): set the lock in SHARED mode (mode returns to SEPARATE), apply R1/R2/R3 and a power cycle (still set), attempt clears by every other path (refused), clear with a valid UNLOCK token.
+- **EN-REG-156** [MUST] A host-path frame dropped by the egress filter or the token bucket MUST complete (HIF 12 TX completion `STATUS`) with the single status class `PERMISSION`, MUST be counted in `DROP_CNT[53]` and the per-reason counters, and MUST NOT carry a rule index, allow-list or deny-list content or any other filter state in the completion, an event or a register other than the aggregate counters; it MUST NOT complete as success. *Ref:* SEC EN-SEC-232 (answers PKT OI-PKT-05). *Verify:* T at HDRV (SEC): send a frame for each egress-filter reason; every completion is `PERMISSION`, identical in all other bits, counters increment.
+- **EN-REG-157** [MUST] `SEC_OWNER_UNLOCK`, `SEC_OWNER_CLAIM` and `SEC_TM_ENTER` MUST have privilege class FW (blocked by `ADMIN_LOCK.FW_LOCK`); `SEC_TM_EXIT` MUST have no privilege class and MUST NEVER be blocked by any `ADMIN_LOCK` bit; `SEC_OWNER_CLAIM` MUST be mailbox-only and accepted only while `SEC_STATUS.OWNER_STATE` = UNLOCKED (`DEV_STATUS.RECOVERY_MODE` = 1 alone is not sufficient; a firmware-recovery boot with `OWNER_STATE` = OWNED completes it with `SEC_WRONG_STATE`); `SEC_TM_ENTER` MUST also require `SEC_STATUS.LIFECYCLE` = TEST (`SEC_WRONG_STATE` otherwise, no change). *Ref:* SEC EN-SEC-230 (answers OI-REG-25). *Verify:* T at HDRV (SEC): each opcode with `FW_LOCK` set and clear, in OWNED, UNLOCKED and recovery-boot states and in each lifecycle; TM_EXIT always succeeds.
+- **EN-REG-158** [MUST] Every `SecToken` MUST carry both an ECDSA P-384 signature (`sig_classic_len` = 96) and an ML-DSA-65 signature (`sig_pq_len` = 3,309); a token with either length 0 or any other value MUST complete with `SEC_AUTH_FAILED`; the `SecChallenge` is 72 bytes, the `SecToken` header 56 bytes, `device_id` is the 16-byte OTP unique id in bytes 0-15 with bytes 16-31 zero; UNLOCK `flags` bit 0 (formerly `KEEP_DATA`) is reserved, MUST be 0 and MUST be ignored, and an ownership transfer MUST always wipe (SEC EN-SEC-231, OI-SEC-34). *Ref:* SEC EN-SEC-231 (answers OI-REG-26). *Verify:* T at HDRV (SEC): tokens with each length combination (0/3309, 96/0, wrong sizes) fail with `SEC_AUTH_FAILED`; a valid token succeeds; UNLOCK with bit 0 set behaves as with bit 0 clear and always wipes.
+- **EN-REG-159** [MUST] For each link n < `CAP_LINK.N_LINKS` with an external PHY, `LINK_PHY_ID` and `LINK_PHY_STATUS` MUST reflect the identifier discovery that the link-management service performs after every `PHY_RST_N` release (before other management, IFC IF-02), `LINK_PHY_ID` MUST read 0 and `ID_VALID` 0 until it succeeds, a missing or silent PHY MUST set `MDIO_TIMEOUT` within the PHY 10 timeout and MUST NOT hang any other register access, and `LINK_CAPS` MUST be filled from the PHY abilities (speeds, EEE, FEC, pause). *Ref:* ARCH EN-ARCH-044; IFC EN-IFC-038. *Verify:* T at DEV/HDRV: PHY BFM with and without an identifier, silent PHY, PHY reset during traffic; register contents follow the BFM and `MDIO_TIMEOUT` is set for the silent PHY.
+- **EN-REG-160** [MUST] The link-independent opcodes `LINK_GET` (0x34), `LINK_SET` (0x35), `PHY_MDIO` (0x36) and `PHY_CTRL` (0x37) MUST behave as in Section 10.9, MUST be available in every lifecycle state, MUST NOT be gated by test mode (ARCH EN-ARCH-021, IFC IF-02), MUST use privilege CFG for every operation that changes state or writes to the PHY, and MUST complete with `NOT_SUPPORTED` for an operation the link type does not offer; link-specific commands MUST use only 0x9C-0x9F. *Ref:* ARCH EN-ARCH-037; IFC IF-02. *Verify:* T at HDRV/DEV: each operation on an Ethernet link and on a stub link type; privilege failures with `CFG_LOCK`; operation list unchanged between lifecycle states.
+- **EN-REG-161** [MUST] HIF MUST route each fetched SQE and each mailbox command by opcode range (Table 9.3): 0x40-0x8F and 0xA0-0xBF to the socket engine (IF-13 instance 0), and 0x00-0x3F, 0x90-0x9F and 0xC0-0xFF to REG and MGT (IF-13 instance 1, then IF-15), with completions and events returning through HIF to the selected CQ; the packet queues (Section 4.6.4) MUST NOT use IF-13. *Ref:* IFC IF-13 v0.2, EN-IFC-037; HIF OI-HIF-03 (answers OI-REG-08). *Verify:* T at BLK/HDRV: submit one opcode from each range on the admin SQ and an I/O SQ; the IF-13 monitor shows instance 0 or 1 as stated and no packet queue traffic on IF-13.
+- **EN-REG-162** [MUST] Pool names in every REG register, status and counter description MUST be the IFC pool names `PKT_RX` and `PKT_TX` (frames to and from the host path); L2 queue setup failure for lack of pool quota MUST complete with `NO_MEMORY`. *Ref:* ARCH OI-ARCH-31; MEM 13. *Verify:* I of Tables 4.2, 4.3 and 11.1 for pool names; T at HDRV: set up queues until the `PKT_RX`/`PKT_TX` quota is exhausted; `NO_MEMORY`.
+- **EN-REG-163** [MUST] `L2_LIMITS`, `L2_RING_CAP` and `L2_OFFLOAD_CAP` MUST report per build, not per link, and the per-link records (`LINK*`) MUST report per link; for `N_LINKS` > 1 the host-path queues are shared by all links (the `link_id` is in the descriptors, HIF 12 and IF-25). *Ref:* ARCH EN-ARCH-037; IFC IF-25. *Verify:* T at DEV (stub second link): queue registers unchanged, `LINK*` per link, frames carry the link id.
+- **EN-REG-164** [MUST] `L2_STATUS.MODE`, `BCAST_POLICY`, `SHARED_ADDR_MASTER` and the `L2_ADMIN` steering parameters MUST apply per link instance (`P0[27:24]` link id) and `L2_STATUS` MUST reflect link 0 (the others through `L2_ADMIN_GET`). *Ref:* ARCH Section 5.6 (mode per link instance). *Verify:* T at DEV (stub second link): set SHARED_MAC and SHARED_ADDR_MASTER per link; `L2_ADMIN_GET` returns per-link values.
+- **EN-REG-165** [MUST] `L2_PORT_RESERVE` MUST keep up to `L2_LIMITS.HOST_RES_MAX` (default 64) reservations per link, volatile (cleared by interface down (`NET_DOWN`), by R2 and by R3), reject an overlap with a device-owned port or the device ephemeral range with `CFG_CONFLICT` and a full table with `NO_RESOURCES`, accept it only on the mailbox or admin SQ and while `L2_LOCK` = 0, and make NET program the matching TO_HOST steering entries before completing RESERVE (publish before first packet) and remove them on RELEASE; a reservation MUST NOT fail because the steering table is full. *Ref:* L3 20 EN-L3-628, EN-L3-629, EN-L3-631; SEC EN-SEC-234. *Verify:* T at DEV (TOPO-9): reserve, release, overlap, full, `NET_DOWN` and R2 cases return the stated statuses; rule-set readback shows the entries; a frame for a reserved port reaches the host only after RESERVE completes.
+- **EN-REG-166** [MUST] The L2_ADMIN parameters SHARED_MAC (11), SHARED_IP (21), SHARED_ADDR_MASTER (22) and SHARED_ECHO (23) MUST default to 0, MUST be accepted only while the interface is down (Section 4.6.2) (`CFG_REQUIRES_NET_DOWN` otherwise), MUST be refused with `PERMISSION` while `L2_LOCK` = 1 (SHARED_ECHO excepted: class N only), MUST take effect at the next link up with NET rebuilding its coexistence state, and the withdrawn `l2.*` keys (0x0B01-0x0B07) MUST NOT exist. *Ref:* L3 20 EN-L3-600, EN-L3-613, EN-L3-617, EN-L3-644; SEC EN-SEC-238, EN-SEC-239. *Verify:* T at DEV (TOPO-9): set each parameter with the link up (refused), down (accepted, applied at next up) and under `L2_LOCK`; CONFIG_GET of 0x0B01-0x0B07 returns `CFG_UNKNOWN_KEY`.
+- **EN-REG-167** [MUST] `L2_ADMIN_SET` MUST refuse any combination in which `MAC_host` equals `MAC_dev` unless SHARED_MAC = 1 (`L2_MAC_INVALID`), and with SHARED_MAC = 1 the `MAC_HOST` parameter MUST be ignored for the host-path source address (`L2_MAC_LO/HI` reads `MAC_dev`). *Ref:* L3 20 EN-L3-600; SEC EN-SEC-217, EN-SEC-238. *Verify:* T at DEV: set `MAC_HOST` equal to `MAC_dev` in both modes; refused in SEPARATE, address register reads `MAC_dev` in SHARED.
 
 ## 5. Device state machine
 
@@ -1412,10 +1451,14 @@ write, `-` = none). Admin-SQ and mailbox commands carry the host's administrativ
 | 0x2E | FWUP_CONFIRM | I | M A | - | - | - | FW | none | MGT 42 Section 10 |
 | 0x2F | SEC_ATTEST | X | M A | - | - | Y | - | none | MGT 42 Section 10.5 |
 | 0x30 | SEC_OWNER_UNLOCK | X | M A | - | - | - | FW | none | SEC 31 Section 8.5; REG 10.7 |
-| 0x31 | SEC_OWNER_CLAIM | X | M | - | - | Y | FW | none | SEC 31 Section 8.5; REG 10.7 (BL2 ownership mode presents RECOVERY_MODE) |
-| 0x32 | SEC_TM_ENTER | X | M A | - | - | - | FW | none | SEC 31 Section 9.3; REG 10.7 |
-| 0x33 | SEC_TM_EXIT | X | M A | - | Y | Y | - | none | SEC 31 Section 9.3; REG 10.7 |
-| 0x34-0x3F | reserved (management) | | | | | | | | |
+| 0x31 | SEC_OWNER_CLAIM | X | M | - | - | Y | FW | none | SEC 31 Section 8.5; REG 10.7; accepted only while `OWNER_STATE` = UNLOCKED (EN-REG-157) |
+| 0x32 | SEC_TM_ENTER | X | M A | - | - | - | FW | none | SEC 31 Section 9.3; REG 10.7; also requires lifecycle TEST (EN-REG-157) |
+| 0x33 | SEC_TM_EXIT | X | M A | - | Y | Y | - | none | SEC 31 Section 9.3; REG 10.7; unprivileged, never blocked by `ADMIN_LOCK` (EN-REG-157) |
+| 0x34 | LINK_GET | I | M A | - | - | Y | - | none | REG 10.9, MGT 42 Section 4.11 |
+| 0x35 | LINK_SET | I | M A | - | - | - | CFG | none | REG 10.9, MGT 42 Section 4.11 |
+| 0x36 | PHY_MDIO | I | M A | - | - | - | CFG | none | REG 10.9; reads need no privilege, writes use CFG; IFC IF-02 |
+| 0x37 | PHY_CTRL | I | M A | - | - | - | CFG | none | REG 10.9; IFC IF-02 |
+| 0x38-0x3F | reserved (management) | | | | | | | | |
 | 0x40 | SOCK_OPEN | I | A IO | - | - | - | - | socket (out) | SCE 43, API 41 |
 | 0x41 | SOCK_BIND | I | A IO | - | - | - | - | socket | SCE 43 |
 | 0x42 | SOCK_LISTEN | I | A IO | - | - | - | - | socket | SCE 43 |
@@ -1454,7 +1497,8 @@ write, `-` = none). Admin-SQ and mailbox commands carry the host's administrativ
 | 0x96 | L2_RING_SETUP | I | M A | - | - | - | L2 | none | REG 4.6, 10.8; PKT 44; HIF 12 Section 11.3 |
 | 0x97 | L2_RING_TEARDOWN | I | M A | - | - | - | - | none | REG 4.6, 10.8; PKT 44 |
 | 0x98 | L2_ADMIN_SAVE | X | M A | - | - | - | L2 | none | REG 4.6, 10.8 |
-| 0x99-0x9B | reserved (L2 path) | | | | | | | | |
+| 0x99 | L2_PORT_RESERVE | I | M A | - | - | - | L2 | none | REG 4.6, 10.8; L3 20 EN-L3-628 |
+| 0x9A-0x9B | reserved (L2 path) | | | | | | | | |
 | 0x9C-0x9F | reserved (link-specific commands) | | | | | | | | Gated per link type by `LINK_CAPS` (for example 802.11 scan and associate, ARCH EN-ARCH-037); a link type that defines none completes them with `INVALID_OPCODE`; link-independent commands are 0x90-0x98 and MGT 42 Section 4.11 |
 | 0xA0-0xBF | reserved (data path) | | | | | | | | |
 | 0xC0 | KEY_GENERATE | X | M A | - | - | - | CRED | key (out) | REG 10.5, TLS 30 Section 12 |
@@ -1682,7 +1726,7 @@ CRED_ENTRY (64 bytes): 0 handle (u32), 4 class (u8), 5 flags (u8: bit 0 persiste
 
 The three authenticated operations are two-step challenge-response commands with the same SQE shape: P0[7:0] =
 SUBOP (0 CHALLENGE, 1 SUBMIT). CHALLENGE returns a `SecChallenge` in Out BUF; SUBMIT carries a `SecToken` in In BUF.
-SEC 31 defines the signed messages, keys, counters and detail codes; REG defines only the encoding below (OI-REG-26).
+SEC 31 defines the signed messages, keys, counters and detail codes; REG defines only the encoding below (accepted by SEC EN-SEC-231).
 
 `SecChallenge` (72 bytes): `{u8 nonce[32]; u8 device_id[32]; u32 owner_epoch; u8 lifecycle; u8 owner_state;
 u8 tm_entries; u8 rsvd}`; `nonce` is a fresh DRBG value, the other fields mirror `SEC_STATUS` and the OTP epoch.
@@ -1690,14 +1734,14 @@ u8 tm_entries; u8 rsvd}`; `nonce` is a fresh DRBG value, the other fields mirror
 `SecToken` (56-byte header plus variable parts, little-endian): `{u32 magic = 0x4B544E45 ("ENTK"); u16 version = 1;
 u16 type (1 UNLOCK, 2 CLAIM, 3 TM_ENTER); u32 flags; u32 epoch; u8 nonce[32]; u32 content_len; u16 sig_classic_len;
 u16 sig_pq_len}` followed by `content[content_len]`, the classical signature (ECDSA P-384, r || s, 96 bytes) and the
-post-quantum signature (ML-DSA-65, 3,309 bytes, or 0 bytes when `PQ_SIG_REQUIRED` is not set). Flags: UNLOCK bit 0
-`KEEP_DATA`, bit 1 `ALLOW_HARD`; CLAIM bit 0 `HARD_OWNERSHIP`; TM_ENTER none. Content: UNLOCK empty; CLAIM the new
+post-quantum signature (ML-DSA-65, 3,309 bytes, always present: EN-REG-158). Flags: UNLOCK bit 0
+reserved (0, ignored; formerly `KEEP_DATA`: a transfer always wipes), bit 1 `ALLOW_HARD`; CLAIM bit 0 `HARD_OWNERSHIP`; TM_ENTER none. Content: UNLOCK empty; CLAIM the new
 owner control block content (SEC EN-SEC-162); TM_ENTER `{u32 feature_mask; u32 key_id}`.
 
 | Opcode | SQE fields | CQE fields | Errors (besides generic) |
 |---|---|---|---|
 | SEC_OWNER_UNLOCK | SUBOP 0: Out BUF >= 72 B. SUBOP 1: In BUF = `SecToken` type 1, epoch = current `OWNER_EPOCH`. | SUBOP 0: RESULT0 = 72. SUBOP 1: RESULT0 = `OWNER_WINDOW_S`. On success the device posts the CQE, sets `OWNER_STATE` = UNLOCKED and performs R3 (cause 12) into BL2 ownership mode (`DEV_STATUS.RECOVERY_MODE` = 1). | `SEC_AUTH_FAILED`, `SEC_NONCE_INVALID`, `SEC_WRONG_STATE` (already UNLOCKED), `SEC_RATE_LIMITED` |
-| SEC_OWNER_CLAIM | As UNLOCK, type 2, epoch = `OWNER_EPOCH` + 1; mailbox only, accepted only in BL2 ownership mode. | SUBOP 1: RESULT0 = new `OWNER_EPOCH`. On success the device posts the CQE, then performs R3 (cause 12) into the new owner's firmware. | `SEC_AUTH_FAILED`, `SEC_NONCE_INVALID`, `SEC_WRONG_STATE` (not UNLOCKED, or a CLAIM already accepted in this window), `SEC_LIMIT_REACHED` (hard-ownership slots or owner SVN) |
+| SEC_OWNER_CLAIM | As UNLOCK, type 2, epoch = `OWNER_EPOCH` + 1; mailbox only, accepted only while `OWNER_STATE` = UNLOCKED (BL2 ownership mode presents `RECOVERY_MODE` = 1, which alone is not sufficient). | SUBOP 1: RESULT0 = new `OWNER_EPOCH`. On success the device posts the CQE, then performs R3 (cause 12) into the new owner's firmware. | `SEC_AUTH_FAILED`, `SEC_NONCE_INVALID`, `SEC_WRONG_STATE` (`OWNER_STATE` not UNLOCKED, including a recovery boot of an OWNED device, or a CLAIM already accepted in this window), `SEC_LIMIT_REACHED` (hard-ownership slots or owner SVN) |
 | SEC_TM_ENTER | As UNLOCK, type 3. | SUBOP 1: RESULT0 = `TM_ENTRIES` after entry; the CQE is posted only after the zeroization of SEC EN-SEC-142; then `DEV_STATUS.TEST_MODE` = 1. | `SEC_WRONG_STATE` (lifecycle not TEST), `SEC_AUTH_FAILED`, `SEC_NONCE_INVALID`, `SEC_RATE_LIMITED` (RESULT1 = retry-after ms), `SEC_LIMIT_REACHED` (64 entries) |
 | SEC_TM_EXIT | - | RESULT0 = 0; the CQE is posted only after the exit actions of SEC EN-SEC-144; SUCCESS also when test mode was not active. | - |
 
@@ -1712,15 +1756,37 @@ above `N_LINKS` is `INVALID_FIELD`). Descriptor and completion formats are HIF 1
 
 | Opcode | SQE fields | CQE fields | Errors (besides generic) |
 |---|---|---|---|
-| L2_ADMIN_SET | P0[15:0] = parameter id (Table 4.9). P1 = value, or P2/P3 = MAC for MAC_HOST. P0 bit 31 = validate only. | RESULT0 = previous value (bits 31:0). | `INVALID_FIELD` (unknown id or range, TX weight pair below 25 % stack share with RESULT1 = 4), `L2_MAC_INVALID`, `L2_RULE_CONFLICT`, `L2_RING_BUSY` (MTU or MODE while a queue is enabled) |
+| L2_ADMIN_SET | P0[15:0] = parameter id (Table 4.9). P1 = value, or P2/P3 = MAC for MAC_HOST. P0 bit 31 = validate only. | RESULT0 = previous value (bits 31:0). | `INVALID_FIELD` (unknown id or range, TX weight pair below 25 % stack share with RESULT1 = 4), `L2_MAC_INVALID`, `L2_RULE_CONFLICT`, `L2_RING_BUSY` (MTU or SHARED_MAC while a queue is enabled), `CFG_REQUIRES_NET_DOWN` (SHARED_MAC, SHARED_IP, SHARED_ADDR_MASTER or SHARED_MAC_LOCK while the link is enabled), `NOT_SUPPORTED` (SHARED_MAC = 1 without the tag; ALLOW_DEV_TO_HOST = 1) |
 | L2_ADMIN_GET | P0[15:0] = parameter id. | RESULT0 = value bits 31:0, RESULT1 = bits 47:32 (MAC). | `INVALID_FIELD` |
-| L2_RULE_SET | P0[7:0] = rule index. In BUF / INLINE = rule record (48 B, Table 4.11); an all-zero VALID with ENABLE = 0 clears the slot. | - | `INVALID_FIELD` (index >= NUM_RULES, reserved bits, priority below 16, QUEUE >= NUM_RXQ and not 0xFF), `L2_RULE_CONFLICT` |
+| L2_RULE_SET | P0[7:0] = rule index. In BUF / INLINE = rule record (48 B, Table 4.11); an all-zero VALID with ENABLE = 0 clears the slot. | - | `INVALID_FIELD` (index >= NUM_RULES, reserved bits, priority below 16, QUEUE >= NUM_RXQ and not 0xFF), `NO_RESOURCES`, `L2_RULE_CONFLICT` |
 | L2_RULE_GET | P0[7:0] = rule index. Out BUF >= 64 B. | RESULT0 = 64 (record and counters). | `INVALID_FIELD`, `BUFFER_TOO_SMALL` |
 | L2_LIST_SET | P0[7:0] = list id (Table 4.10), P0[15:8] = entry count. In BUF = entries. | - | `INVALID_FIELD`, `NO_RESOURCES` (RESULT1 = capacity), `L2_RULE_CONFLICT` |
 | L2_LIST_GET | P0[7:0] = list id. Out BUF. | RESULT0 = entry count, RESULT1 = capacity. | `BUFFER_TOO_SMALL` |
 | L2_RING_SETUP | P0[3:0] queue q, P0[4] direction, P0[11:8] ENTRIES_LOG2 (descriptor ring and completion ring have this depth; 6..`MAX_ENTRIES_LOG2`), P0[12] LOCATION (0 HOST, 1 DEV), P0[23:16] completion vector (0xFF = none; MSI-X index, below `CAP1.MAX_VECTORS`). addr(P1,P2) = descriptor ring base, addr(P3,P4) = completion ring base (HOST: 64-byte aligned; both 0 for DEV). P5[15:0] = RX buffer size (RX only; multiple of 64, >= 2048; 0 for TX). In BUF = up to 8 buffer regions `{u64 base; u64 length}` (HOST: 4 KiB aligned, no overlap, no wrap; empty for DEV). | RESULT0 = DEV descriptor ring offset, RESULT1 = DEV completion ring offset, RESULT2 = DEV buffer-slot area offset, each an offset into the host-visible device-memory window (0 for HOST; never a raw device address, EN-REG-142). `L2_xXQ_INFO` and `L2_xXQ_VECTOR` then reflect the setup and the queue is CONFIGURED. | `L2_RING_BUSY`, `L2_REGION_INVALID` (RESULT1 = region index), `INVALID_FIELD` (queue >= NUM_xXQ, depth, buffer size, vector), `NO_MEMORY` (`L2_HOST` pool), `QUEUE_ADDR_INVALID` (HOST location on SPI/QSPI, EN-REG-012) |
 | L2_RING_TEARDOWN | P0[3:0] queue, P0[4] direction; P0 bit 31 = all queues. | - | `INVALID_FIELD` |
+| L2_PORT_RESERVE | P0[3:0] op: 0 RESERVE, 1 RELEASE, 2 CLEAR_ALL; P0[27:24] = link id. P1[7:0] = protocol (6 TCP, 17 UDP), P1[15:8] = IP version (0 any, 4, 6), P1 bit 16 = DST_IP_VALID. P2[15:0] = port low, P2[31:16] = port high (equal for one port). P3-P6 = destination IP, network order (IPv4 in P3), used only with DST_IP_VALID. | RESULT0 = entries in use, RESULT1 = `HOST_RES_MAX`. | `CFG_CONFLICT` (overlaps a device-owned port or the device ephemeral range; RESULT1 = first conflicting port), `NO_RESOURCES` (table full: the L3 `ST_LIMIT`; RESULT1 = `HOST_RES_MAX`), `NOT_FOUND` (RELEASE of an unknown entry), `INVALID_FIELD`, `PERMISSION` (`L2_LOCK`) |
 | L2_ADMIN_SAVE | P0[0] = 0 save parameters, rules and lists (not queues) for reload after R2/R3, 1 erase the saved set. | - | `CFG_PERSIST_FAILED` |
+
+---
+
+### 10.9 Links and external PHY (link-independent; ARCH EN-ARCH-037, EN-ARCH-044)
+
+All four opcodes address a link instance by P0[3:0] = link id (below `CAP_LINK.N_LINKS`, else `INVALID_FIELD`), are available in
+every lifecycle state and are not gated by test mode. A link type or build that lacks an operation completes it with `NOT_SUPPORTED`.
+
+`LinkRecord` (64 bytes, little-endian; `LINK_GET` Out BUF): `{u8 type; u8 flags (bit 0 link up, 1 enabled, 2 power-save, 3 EEE active, 4 FEC active);
+u16 mtu; u32 speed_mbps; u32 caps (IF-29 `link_caps`); u8 mac[6]; u16 rsvd; u32 phy_id; u8 mdio_addr; u8 if_mode; u16 phy_status;
+u32 abilities (speed bits as in `link_caps`); u32 link_down_events; u32 link_up_events; u8 rsvd[20]}`.
+
+| Opcode | SQE fields | CQE fields | Errors (besides generic) |
+|---|---|---|---|
+| LINK_GET | P0[3:0] link. Out BUF >= 64 B. | RESULT0 = 64 (`LinkRecord`). | `INVALID_FIELD`, `BUFFER_TOO_SMALL` |
+| LINK_SET | P0[3:0] link; P0[11:8] op: 0 ENABLE, 1 DISABLE (the link only; the interface-down state that `L2_ADMIN` changes need is `NET_DOWN`), 2 SET_MTU (P1 = bytes), 3 POWER_SAVE (P1 = 0/1), 4 EEE (P1 = 0/1, `FEAT_EEE`), 5 FEC (P1 = 0 off, 1 auto, 2 clause 74; `FEAT_FEC`). | RESULT0 = previous value of the item (0 for ENABLE/DISABLE). | `INVALID_FIELD`, `NOT_SUPPORTED`, `PERMISSION` (`CFG_LOCK`), `BUSY` (link change in progress) |
+| PHY_MDIO | P0[3:0] link; P0[4] write; P0[5] clause (0 clause 22, 1 clause 45); P0[12:8] device (clause 45; 0 for clause 22); P0[23:16] MDIO port address (0xFF = the PHY of `LINK_PHY_STATUS.MDIO_ADDR`); P1[15:0] register; P2[15:0] value (write). | RESULT0 = value read (read) or written (write). | `TIMEOUT` (no MDIO response), `PERMISSION` (a write without privilege CFG), `INVALID_FIELD` |
+| PHY_CTRL | P0[3:0] link; P0[11:8] op: 0 RESET (pulse `PHY_RST_N`, then rediscover the identifier), 1 RESTART_AN, 2 LOOPBACK (P1 = 0 off, 1 PHY loopback, 2 MAC loopback), 3-15 reserved. | RESULT0 = 0. | `INVALID_FIELD`, `NOT_SUPPORTED`, `TIMEOUT`, `BUSY` |
+
+Link up/down, speed and PHY interrupt changes are reported as events `LINK_UP` and `LINK_DOWN` (Section 12.3) and in `LINK_INFO` and `LINK_PHY_STATUS`; the PHY CSR window itself is not host-visible
+(OI-REG-34).
 
 ---
 
@@ -1902,11 +1968,11 @@ Assumptions are labelled `A-REG-NN` in the text and tracked here.
 | OI-REG-01 | HIF 12 v0.4 now exists; its queue, doorbell and phase-tag terminology and the Section 8 layouts are used as written in HIF (Project Lead ruling 2026-12-04: HIF owns the L2 formats). | Residual alignment items for the L2 path are in OI-REG-23; the admin and socket SQ/CQ names are unchanged. | Hardware Engineer |
 | OI-REG-02 | ARCH 5.2/5.3 mention "socket data rings"; REG realizes data transfer as SEND/RECV commands on I/O SQs referencing buffers (one command model for PCIe and SPI). | No separate per-socket data rings. HIF may propose them for `FEAT_10G` performance. | Hardware Engineer |
 | OI-REG-03 | SPI/QSPI transport contract (A-REG-01): 16-bit address, word bursts, CRC, burst boundaries, PCIe access sizes, IF-14 latency bound (64/250 `clk_core` cycles), and torn-CQE protection on SPI (A-REG-03). | As stated in Sections 3.3, 3.5, 7.4. | Hardware Engineer |
-| OI-REG-04 | REG refines ARCH device state READY into READY/ENABLING/RUN/DISABLING and adds FW_ACTIVATE and RESETTING (Section 5.1). | ARCH adopts the sub-states or confirms the mapping. | Systems Architect |
+| OI-REG-04 | RESOLVED (ARCH OI-ARCH-36, v0.11) | READY, ENABLING, RUN and DISABLING are accepted as sub-states of ARCH `READY`; FW_ACTIVATE is a `BOOT` sub-state; RESETTING is transitional. | none | none |
 | OI-REG-05 | Socket and queue retention in IDLE/SLEEP and wake latency bound. | Sockets and queues retained; latency per MEM 13. | Hardware Engineer |
 | OI-REG-06 | Host privilege model (SEC EN-SEC-039/084, OI-SEC-03): REG treats mailbox + admin SQ as privileged (CRED_ADMIN, FW_ADMIN) and I/O SQs as unprivileged (A-REG-05), plus `ADMIN_LOCK`. PCIe has one function, so isolation relies on the host OS mapping only the doorbell page / I/O queues to unprivileged software. | As stated. A PCIe SR-IOV or second-BAR split is not in baseline. | Security Engineer, Hardware Engineer |
 | OI-REG-07 | `FW_STATUS.BOOT_ERROR` codes, SEC detail codes in FWUP CQEs, attestation report format (SEC_ATTEST), key usage flag encoding (KEY_GENERATE P1). | Resolved: SEC 31 v0.2.1 Section 10.6 (detail codes), Section 6.1 (usage flags u16) and EN-SEC-052 (attestation report); REG carries them opaquely. | none |
-| OI-REG-08 | Routing of management opcodes received on the admin SQ (A-REG-04): IFC lists only SCE as consumer of IF-13 `cmd`, and IF-15 `async_event` has no path to host CQs except via REG -> HIF. | HIF steers SQEs by opcode range; REG is a second IF-13 consumer/producer for management ranges. Alternative: new interface `hif_mgt`. | Systems Architect, Hardware Engineer |
+| OI-REG-08 | RESOLVED (IFC v0.11, OI-IFC-29) | IF-13 v0.2 has two instances (0 SCE, 1 REG/MGT) steered by opcode range (Section 1.2, EN-REG-161). | none | none |
 | OI-REG-09 | TLS 30 Section 16 assumed 64 concurrent sessions. | Resolved: TLS 30 / SEC 31 v0.2.1 size everything as functions of `N_TLS_SESSIONS` (SEC OI-SEC-22). | none |
 | OI-REG-10 | Machine-readable register map (VER EN-VER-012, OI-VER-20). | Proposed resolution: the strict table grammar and markers of Section 4.1 (EN-REG-130) make Tables 4.2/4.3 parseable as-is; no separate IP-XACT/YAML file. VER to confirm the column set is sufficient. | Verification Engineer, Project Lead |
 | OI-REG-11 | IFC IF-05 maps both NXDOMAIN and NODATA to `ST_NOT_FOUND` and SERVFAIL to `ST_PROTO`; the host API needs the distinct L3 results (Table 11.1 class 0x03). | IF-05 returns L3's `dns_answer.s` detail alongside `Status`. | Protocol Stack Engineer, Systems Architect |
@@ -1915,20 +1981,24 @@ Assumptions are labelled `A-REG-NN` in the text and tracked here.
 | OI-REG-14 | Fixed doorbell stride (8 bytes, all doorbells in one 4 KiB page) prevents per-queue page isolation for user-space queue mapping. | Acceptable for embedded hosts; a `DB_STRIDE` capability can be added in a minor version. | Hardware Engineer |
 | OI-REG-15 | TLS 30 code 0x10 `EN_TLS_ERR_CRED_MISMATCH` is surfaced on the host interface as `CRED_KEY_MISMATCH` (0x0505) with RESULT1 = 0x10, not as 0x0410. | As stated. | Security Engineer |
 | OI-REG-16 | Who assigns the IFC `HostCmd` qid field for mailbox commands, and whether IF-15 `MBX_MAX` equals one SQE plus `MBOX_BUF_SIZE`. | `MBX_MAX` = 64 + `MBOX_BUF_SIZE`; mailbox uses qid 0xFFFE. | Systems Architect |
-| OI-REG-17 | ARCH EN-ARCH-001: optional capabilities in CAP0 without a tag. ARCH v0.9 added `FEAT_SNTP` and `FEAT_DHCP6` (now mirrored). Remaining untagged bits: external PSK (14), persistent configuration (18), A/B firmware slots (12), crash dump (13), INLINE (9), SGL (10), MSIX (11). | Treated as implementation capabilities, not product features. | Systems Architect (confirm) |
+| OI-REG-17 | RESOLVED (ARCH OI-ARCH-37) | `FEAT_EXT_PSK` (bit 23) added and mirrored by `CAP0.PSK`; persistent configuration, A/B slots, crash dump, INLINE, SGL and MSIX stay untagged implementation capabilities. | none | none |
 | OI-REG-18 | Drop-reason codes (Table 4.7) need per-block counters and a confirmed mapping from each owner (EN-ARCH-018); TLS 30 Section 15.4 counters have no IDs. | Each owner exposes its drop counters on IF-18 with the Table 4.7 code; REG aggregates. | Hardware Engineer (MAC, HIF, PBM), Protocol Stack Engineer (NET, XPT), Security Engineer (TLS) |
 | OI-REG-19 | Error-injection hooks behind `ERRINJ_*` and TEST_INJECT (MGT 42 Table 7.6): PBM ECC, HIF DMA error, MAC TX FCS corruption, CRY tag-fail / engine error / RNG health, KEY RAM ECC, REG mailbox timeout. | Each block provides an IF-18 hook; Security Engineer confirms the class N / class S split. | Hardware Engineer, Security Engineer |
-| OI-REG-20 | `CAP_FEAT` bit assignment for future tags. | Bits follow the ARCH Section 2 table order (bits 0-22 as of ARCH v0.10; bit 3 retired); new tags take the next free bit and existing bits never move. ARCH to record the bit number in its tag table. | Systems Architect |
+| OI-REG-20 | RESOLVED (ARCH OI-ARCH-37) | `CAP_FEAT` bits follow the ARCH tag-table bit column (bits 0-25); bits never move; a deleted tag's bit reads 0. | none | none |
 | OI-REG-21 | Capacity defaults. | Resolved by ARCH v0.9 (8 sockets, 4 TLS sessions, 2 MiB packet memory). | none |
-| OI-REG-22 | ARCH v0.10/v0.11 now carries `FEAT_L2PT` as an active v1 tag (on in every `FEAT_PCIE` build) and IF-25 `l2pt` v0.2 (owner block PSW); the ARCH bit numbers of the new tags (`FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`, `FEAT_WIFI`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PQ_SIG`) are not recorded in ARCH. | REG assigns `CAP_FEAT` bits 15-22 in ARCH table order (OI-REG-20); ARCH to confirm or record them. IF-25 stays open with the Systems Architect (ARCH v0.11, L2 pool and IF-25 ownership). | Systems Architect |
+| OI-REG-22 | The ARCH v0.12 tag table records bit numbers 15-25 (matching REG); IF-25 `l2pt` v0.2 and the PSW block are active. | Closed from the REG side; IF-25 detail remains with the Systems Architect and Hardware Engineer (MAC 11 Section 12.2 text, `link_id`). | Systems Architect |
 | OI-REG-23 | HIF 12 v0.4 Section 11 reconciliation (v0.5): adopted completion rings, completion-head doorbells at 0x1300 + 8q / 0x1304 + 8q, doorbells 0x1200 + 8q / 0x1204 + 8q, up to 16 + 16 queues, RX buffer >= 2048 B, packet queue registers in 0x4000-0x4FFF (answers OI-HIF-05), MSI-X vector count `N_HQ` + 2 + `NUM_RXQ` + `NUM_TXQ`. Open for HIF: (a) the SPI/QSPI descriptor `ADDR` is a DMEM address, which conflicts with EN-SEC-224 (SEC OI-SEC-36); REG requires buffer handles or offsets into the host-visible window (EN-REG-142) and keeps this open until HIF 12 changes; (b) HIF TX completion `STATUS` is to use the REG status codes (anti-spoof = `PERMISSION`, Section 11) and the RX completion `STATUS` bits are to carry checksum, VLAN-stripped, `from_stack`, RSS-valid and LRO fields as in Table 4.13; (c) HIF names of per-queue registers (`HQ_*`) vs REG `L2_xXQ_*`. | HIF 12 owns formats; REG owns offsets and command protocol (Project Lead ruling 2026-12-04). | Hardware Engineer |
 | OI-REG-24 | Steering rule capacity, CAM vs sequential match and wire-rate classification cost; MAC `N_STEER` (>= 16, default 32) is shared by device-stack entries (NET, XPT in SHARED mode: `N_SOCKETS` + `N_INT_CONN` + 16 proposed) and `NUM_RULES` host rules. | `NUM_RULES` >= 8, first-match semantics by priority; implementation per MAC 11. | Hardware Engineer |
-| OI-REG-25 | Privilege class of the SEC ownership and test-mode opcodes (SEC OI-SEC-16 leaves it open). | SEC_OWNER_UNLOCK, SEC_OWNER_CLAIM, SEC_TM_ENTER use FW (blocked by `FW_LOCK`; they change what code may run or enable test features); SEC_TM_EXIT has no class (never blockable, safe direction). Their own signatures remain the real authorization. | Security Engineer |
-| OI-REG-26 | Token envelope of Section 10.7 (field order, signature lengths, PQ signature presence) vs SEC 31 message formats. | REG fixes the envelope and lengths; SEC owns the signed-message composition and detail codes. | Security Engineer |
-| OI-REG-27 | ARCH v0.10 deleted `FEAT_TLS12`. | Resolved on the REG side: `CAP_FEAT` bit 3 is permanently 0 and never reused. Remaining: ARCH Section 1 text and the tag table still to be checked by the Systems Architect (ARCH v0.11). | Systems Architect |
+| OI-REG-25 | RESOLVED (SEC EN-SEC-230) | `SEC_OWNER_UNLOCK`, `SEC_OWNER_CLAIM` and `SEC_TM_ENTER` use FW; `SEC_TM_EXIT` is unprivileged and never blocked; CLAIM only in `OWNER_STATE` = UNLOCKED; TM_ENTER also needs lifecycle TEST (EN-REG-157). | none | none |
+| OI-REG-26 | RESOLVED (SEC EN-SEC-231) | Token envelope accepted; both signatures mandatory (96 and 3,309 bytes); `KEEP_DATA` reserved (EN-REG-158). | none | none |
+| OI-REG-27 | RESOLVED (ARCH v0.10 to v0.12) | `FEAT_TLS12` is deleted; bit 3 reads 0 and is not reused. | none | none |
 | OI-REG-28 | L2 path hardware behind Section 4.6: classifier and egress filter tables sized for `NUM_RULES`, list sizes (4 / 8 / 8), token bucket, 100 us queue stop, DEV-aperture layout on SPI (SEC OI-SEC-30). | Values in Tables 4.9 to 4.11 are minima. | Hardware Engineer |
-| OI-REG-29 | SHARED mode (one MAC address, ARCH 5.6 and Project Lead ruling) is implemented in REG as a configurable alternative with default SEPARATE (Table 4.9 MODE, EN-REG-146, EN-REG-153). SEC 31 v0.3.2 EN-SEC-235 and OI-SEC-37 say shared-MAC is not in v1 and offer a shared-IP option with separate MACs; REG and MGT 42 follow ARCH until the Project Lead resolves it. | If shared-MAC is withdrawn, MODE 2 becomes reserved (no ID changes); a shared-IP option would be a new MODE value. | Systems Architect, Security Engineer, Project Lead |
-| OI-REG-30 | `ALLOW_DEV_TO_HOST` (ARCH 5.6) is not defined by SEC 31 EN-SEC-218/219; MAC 12 fixed rules duplicate all broadcast ARP/ND to both paths, which conflicts with ARCH 5.6 and SEC EN-SEC-233 (target-aware) and the DHCP rule EN-SEC-237; MAC states that EtherType 0x8808 is always denied while SEC EN-SEC-216 makes it administrator-removable. REG implements the ARCH/SEC text (Table 4.8a, Table 4.10). | Hardware to align the MAC fixed rules with ARCH 5.6 / SEC 233, 237; SEC to confirm `ALLOW_DEV_TO_HOST`. | Hardware Engineer, Security Engineer |
+| OI-REG-29 | SHARED mode: ARCH v0.12 and SEC v0.3.3 agree that SHARED is an optional `FEAT_SHARED_MAC` mode (default SEPARATE, link-down changes, sticky `SHARED_MAC_OFF`); unmatched unicast is DROP (SEC EN-SEC-240, L3 EN-L3-660) while ARCH 5.6 and MAC 12.3 still say `MISS_ACT` TO_HOST. REG follows SEC and L3 (parameter 14 fixed DROP). Shared-IP (parameter 21) is implemented as the Protocol Stack Engineer requested (OI-L3-25); SEC EN-SEC-239 makes it a MAY. | MAC to drop the TO_HOST miss action; SEC to confirm shared-IP controls. | Systems Architect, Hardware Engineer, Security Engineer |
+| OI-REG-30 | `ALLOW_DEV_TO_HOST` appears in ARCH 5.6 but SEC and L3 have no device-to-host hairpin in v1: parameter 19 is reserved (reads 0). MAC 12 fixed rules duplicate all broadcast ARP/ND to both paths, which conflicts with ARCH 5.6 and SEC EN-SEC-233 (target-aware) and EN-SEC-237 (DHCP); MAC states that EtherType 0x8808 is always denied while SEC EN-SEC-216 makes it administrator-removable. | ARCH to drop or confirm the flag; Hardware to align the MAC fixed rules. | Systems Architect, Hardware Engineer |
 | OI-REG-31 | UDP segmentation offload (`L2_OFFLOAD_CAP.USO`, optional within `FEAT_TSO`) has no descriptor flag in HIF 12 or datapath in MAC 12.8; the bit reads 0 until both define it. Also missing in HIF 12: a TSO descriptor rule for IPv6 extension headers, `L3_OFF`/`L4_OFF` for TSO (only `L3_OFF` exists), and the RX completion field that reports the LRO segment count when LRO is off. | REG reserves the bit and the capability reporting. | Hardware Engineer |
-| OI-REG-32 | In SHARED mode the device-stack TO_DEVICE entries and the host `L2_RULE_SET` rules share the MAC table; the egress source-port check (`PORT_CHK`) is to exclude ports matched by TO_DEVICE entries and include host-claimed ports, and SCE/XPT need read access to host claims through IF-31 for bind conflicts (`ADDR_IN_USE`). | Proposed as stated. | Hardware Engineer, Protocol Stack Engineer |
+| OI-REG-32 | In SHARED mode and with shared-IP the egress source-port check (`PORT_CHK`) must exclude ports matched by TO_DEVICE entries and include host reservations; N_STEER >= 32 is thin for the shared cases (about 29 entries per link and LIF, L3 Section 17.8): 64 is recommended. SCE needs read access to host reservations for `ADDR_IN_USE`. | Proposed as stated. | Hardware Engineer, Protocol Stack Engineer |
 | OI-REG-33 | `LINK_CAPS` bit meanings and 802.11 link-specific commands (0x9C-0x9F) are owned by ARCH/MAC (IF-29 `link_caps`); REG mirrors them and defines nothing for them in v1. | As stated. | Systems Architect, Hardware Engineer |
+| OI-REG-34 | External PHY registers (answers PHY OI-PHY-03 and OI-PHY-13): REG exposes the PHY identifier, status, MDIO address and `IF_MODE` per link in `LINK_PHY_ID`/`LINK_PHY_STATUS`, and MDIO and PHY control through `PHY_MDIO` and `PHY_CTRL` (MGT performs them); the PHY CSR window itself is not host-visible. `HOST_SEL` strap and OTP-override visibility (ARCH OI-ARCH-18) is not yet in a REG register. | As stated; `HOST_SEL` to be added to `HOSTIF` when PLT confirms the encoding. | Hardware Engineer |
+| OI-REG-35 | HIF 12 TX descriptor `ADDR` on SPI/QSPI is a DMEM address (SEC OI-SEC-36, EN-SEC-224): REG and PKT require a host-relative offset within a registered window (EN-REG-142, EN-PKT-053); the `L2_RING_SETUP` results already return offsets. | Open until HIF 12 changes. | Hardware Engineer |
+| OI-REG-36 | `LINK_CAPS` bit layout is IF-29 `link_caps` (OI-IFC-27); REG mirrors it and cannot define the host-visible bit names until ARCH publishes them. | Mirror as a 32-bit word; the names go into Table 4.3 when published. | Systems Architect |
+| OI-REG-37 | ARCH 5.6 names the parameter `ARP_OWNER` (default device stack); the Protocol Stack Engineer's `L3.SHARED_ADDR_MASTER` (default HOST) covers the same decision and more (address configuration, DHCP/SLAAC). REG keeps only SHARED_ADDR_MASTER (parameter 22, default HOST) and reserves parameter 13; the default flips relative to ARCH. | ARCH to rename `ARP_OWNER` to `SHARED_ADDR_MASTER` and confirm the default. | Systems Architect |

@@ -1,11 +1,11 @@
 # 00 - System Architecture (ARCH)
 
-| Module | ARCH | Version | 0.12.1 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
+| Module | ARCH | Version | 0.12.2 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
 
 Companion: spec/01-interfaces.md (IFC). The Systems Architect also owns the living data sheet DS
 (spec/60-datasheet.md), which summarizes features, the block diagram, interfaces, capacity, performance and
 the register map; pinout, electrical, timing, power and package come from the Hardware Engineer. DS is not
-normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 20:07 PT (America/Los_Angeles).
+normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 20:12 PT (America/Los_Angeles).
 
 Sibling state at this revision: Present: PHY (10), L3 (20, v0.4), TCP (21, v0.4), TLS (30, v0.3.3), SEC (31, v0.3.3),
 REG (40), API (41), MGT (42), SCE (43), VER (50), DS (60), MAC (11), HIF (12), MEM (13) (all present).
@@ -646,7 +646,7 @@ builds without `FEAT_L2PT`). `MAC_dev` is the device stack's station address.
 | Other broadcast | Per `BCAST_POLICY` (default BOTH; DEV_ONLY; HOST_ONLY), host copy | Same; a TO_DEVICE entry (for example DHCP) wins |
 | Multicast | Each path has its own group list and per-path ALLMULTI (MAC 11 Section 12.4); a frame goes to every path whose list matches (host copy) | Same |
 | ICMP / ICMPv6 errors | By DA | Steering entry on ICMP type; otherwise the miss action (DROP) |
-| IP fragments | By DA | All fragments to NET (MAC never reassembles). NET reassembles in REASM, keeps datagrams for device flows and returns the others to PSW for the host (IF-30 `to_host`; delivered with `from_stack` = 1; MAC 11 Section 12.5) |
+| IP fragments | By DA | All fragments to NET (MAC never reassembles). NET reassembles in REASM only to classify and keeps datagrams for device flows; for host flows it returns physical copies of the original fragments, not the reassembled datagram, to PSW for the host (IF-30 `to_host`; delivered with `from_stack` = 1; EN-MAC-290, SEC; MAC 11 Section 12.5). Orphan or failed host forwarding is dropped with 0x1017/0x1018 |
 | Path to path | No internal delivery by default (EN-SEC-219). `ALLOW_HOST_TO_DEV` delivers host frames for the device stack into NET as ordinary wire ingress; `ALLOW_DEV_TO_HOST` delivers device-stack frames for `MAC_host` into the host path. Both default off, `L2_ADMIN` only | Same |
 | Host promiscuous | Delivers frames not addressed to `MAC_host`, never a DEVICE_STACK frame or a frame to `MAC_dev` (EN-SEC-218); `L2_ADMIN`; no mirroring of device traffic in v1 | Same |
 

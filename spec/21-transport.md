@@ -1,6 +1,6 @@
 # 21 - Transport (TCP/UDP engine, connection table, timers, congestion control)
 
-| Module | TCP | Version | 0.7 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
+| Module | TCP | Version | 0.7.1 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | XPT |
 | Requirement / open-issue IDs | `EN-TCP-NNN` (TCP **and** UDP) / `OI-TCP-NN` |
 | Interfaces | Provides IF-07 `xpt_svc`; consumes IF-04, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md; ARCH 00 v0.11; IFC 01 v0.11 (IF-07 v0.3, DropCode, LOWAT); SEC 31 / TLS 30 v0.3.2; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7 |
-| Last updated | 2026-12-04 (v0.7: coexistence with IF-31 claims and dest-IP ownership; DropCode 0x11xx; IPV6_V6ONLY default 1; snapshot layouts; LOWAT and partial send; TLS_REC recharge; TFO uncoupled) |
+| Aligned with | PROJECT.md; ARCH 00 v0.12.1; IFC 01 v0.12.1; SEC 31 / TLS 30 v0.3.3; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7.1 |
+| Last updated | 2026-12-04 (v0.7.1: `FEAT_SHARED_MAC` bit 25 / EN-SEC-242 fail-closed claims; IF-31 commit; OI-TCP-21 residual removed) |
 
 ## 0. Conventions used in this document
 
@@ -1225,30 +1225,38 @@ XPT-local codes `n` are the device-wide `DropCode` 0x1100 + `n` (0x1101-0x1114 a
 summary counters follow the IFC mapping (r = 32-39). XPT keeps per-`DropCode` counters on IF-18. IF-19 drop reports use
 the `DropCode`; XPT event codes remain 0x2101-0x2108.
 
-## 18. L2 host-path coexistence (v0.6)
+## 18. L2 host-path coexistence (v0.6, updated v0.7.1)
 
-The L2 packet path to the host OS runs concurrently with the on-device stack (spec/20 §17). Transport is involved only
-when the host and the device share one IP address (`L3.SHARED_IP` = ON): then TCP and UDP ports are the unit of ownership.
-The device owns its listening ports, its connections and its ephemeral range; the host owns everything else, and XPT must
-not answer for ports it does not own. Ports are claimed from NET before they take effect, so that PSW (IF-31)
-always knows them before the first packet (EN-SEC-211, OI-SEC-32).
+The L2 packet path to the host OS runs concurrently with the on-device stack (spec/20 §17). Transport is involved when
+the host and the device share one IP address (`L3.SHARED_IP` = ON), including under `FEAT_SHARED_MAC`: then TCP and
+UDP ownership is the match (protocol, destination IP, destination port) of EN-L3-612. The device owns its listening
+ports, its connections and its ephemeral range; the host owns everything else, and XPT must not answer for ports it
+does not own. Ports are claimed from NET before they take effect, so that PSW (IF-31) always knows them before the
+first packet; a failed or unacknowledged IF-31 `commit` is fail-closed (EN-L3-661, EN-SEC-242). SHARED-mode IF-31
+endpoint entries are programmed only when `FEAT_SHARED_MAC` is built and enabled (EN-ARCH-033, EN-IFC-033).
 
 ### 18.1 Port ownership and non-owned ports
 
-- **EN-TCP-580** [MUST] XPT behavior in SEPARATE-MAC mode, in SHARED-MAC mode with distinct IP addresses and with the
-  host path disabled (EN-L3-600) is unchanged from v0.5: RST and ICMP Port Unreachable are generated for closed ports
-  on device addresses as before. The port ownership rules of this section apply only when `L3.SHARED_IP` = ON. With `L3.SHARED_IP` or `FEAT_SHARED_MAC`, ownership of a port is the (protocol, destination IP, destination port) tuple of EN-L3-612. *Ref:*
-  EN-L3-600; RFC 9293 §3.10.7.1; design. *Verify:* T (CONF, TOPO-9, CS-TCP + CS-UDP): closed-port probes in the three
+- **EN-TCP-580** [MUST] XPT behavior in SEPARATE-MAC mode, in `FEAT_SHARED_MAC` mode with distinct IP addresses
+  (EN-L3-610) and with the host path disabled (EN-L3-600) is unchanged from v0.5: RST and ICMP Port Unreachable are
+  generated for closed ports on device addresses as before. The port-claim rules of this section apply when
+  `L3.SHARED_IP` = ON (under separate MACs or under `FEAT_SHARED_MAC`). Ownership of a port is the (protocol,
+  destination IP, destination port) tuple of EN-L3-612. *Ref:* EN-L3-600, EN-L3-612; SEC 31 EN-SEC-234, EN-SEC-239,
+  EN-SEC-240; RFC 9293 §3.10.7.1; design. *Verify:* T (CONF, TOPO-9, CS-TCP + CS-UDP): closed-port probes in the
   non-shared configurations produce RST / Port Unreachable; VT-CONF-TCP-0580.
-- **EN-TCP-581** [MUST] With `L3.SHARED_IP` = ON, before any `open` (PASSIVE, or ACTIVE with an explicit local port),
-  `udp_open` with an explicit port, or other bind of a local port outside the device ephemeral range takes effect, XPT
-  MUST claim (protocol, port) from NET (EN-L3-627) and MUST NOT proceed until NET acknowledges after the
-  steering-filter update (EN-L3-629); a claim refused as in use is reported as `ST_ADDR_IN_USE`, one refused for lack
-  of steering entries as `ST_LIMIT`, and the operation has no other effect. Ports inside the device ephemeral range
-  are owned by the range and need no per-port claim. The carrying operation is pending IFC v0.10 (OI-TCP-21). *Ref:*
-  SEC 31 EN-SEC-211, OI-SEC-32; EN-L3-630; design. *Verify:* T (DEV, TOPO-9) + BLK: for each bind kind the claim
-  acknowledgement precedes the first accepted packet; refusals return the stated statuses and leave the table
-  unchanged; VT-DEV-TCP-0581.
+- **EN-TCP-581** [MUST] With `L3.SHARED_IP` = ON (including under `FEAT_SHARED_MAC`), before any `open` (PASSIVE, or
+  ACTIVE with an explicit local port), `udp_open` with an explicit port, or other bind of a local port outside the
+  device ephemeral range takes effect, XPT MUST claim (protocol, destination IP, port) from NET (EN-L3-627) and MUST
+  NOT proceed until NET acknowledges after the IF-31 `commit` (EN-L3-629, EN-L3-661). A failed or unacknowledged
+  commit is fail-closed: the claim is not in force and XPT MUST NOT accept or send on that owner until a subsequent
+  acknowledgement (EN-SEC-242). A claim refused as in use is reported as `ST_ADDR_IN_USE`, one refused for lack of
+  steering entries as `ST_LIMIT`, and the operation has no other effect. Ports inside the device ephemeral range are
+  owned by the range and need no per-port claim. SHARED-mode IF-31 endpoint entries are issued only when
+  `FEAT_SHARED_MAC` is built and enabled (EN-ARCH-033, EN-IFC-033); under shared-IP with separate MACs the claim still
+  goes through NET and IF-31 (EN-SEC-239). *Ref:* SEC 31 v0.3.3 EN-SEC-211, EN-SEC-242, EN-SEC-239; EN-L3-630,
+  EN-L3-661; IFC 01 v0.12 IF-31. *Verify:* T (DEV, TOPO-9) + BLK: for each bind kind the claim acknowledgement
+  precedes the first accepted packet; a failed commit leaves the table unchanged and admits no traffic for the new
+  owner; refusals return the stated statuses; VT-DEV-TCP-0581.
 - **EN-TCP-582** [MUST] XPT MUST release a claim only when no listener, bound UDP endpoint, connection (any state),
   SYN-cache entry or TIME-WAIT entry uses (protocol, port); a TIME-WAIT entry keeps the port device-owned until it
   expires or is evicted. *Ref:* SEC 31 EN-SEC-211; RFC 9293 §3.6.1; EN-L3-627. *Verify:* T (DEV, TOPO-9): the claim
@@ -1457,6 +1465,7 @@ EN-TCP-001 (with the deviation table).
 | IF-17 | 420, 422, 423, 426 |
 | IF-18 | 281 |
 | IF-19 | 501 |
+| IF-31 | 581 |
 
 ## 20. Open issues
 
