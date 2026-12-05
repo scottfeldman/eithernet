@@ -72,3 +72,16 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 3. When a draft is complete, message Project Lead with a 3-5 line summary and the open issues that
    need another owner or Scott.
 4. Project Lead reviews for consistency, resolves cross-module conflicts, and publishes to GitHub.
+
+## Product decisions log (made by Scott; Project Lead records them here, and this list is canonical)
+| Date | Decision |
+|------|----------|
+| 2026-12-04 | Default capacity N_SOCKETS=8, N_TLS_SESSIONS=4 (build-time parameters). |
+| 2026-12-04 | v1 host attach: both PCIe and SPI/QSPI. |
+| 2026-12-04 | v1 includes an L2 packet interface (e.g. Linux netdev) concurrent with the L4 socket interface. |
+| 2026-12-04 | Pluggable Link Abstraction Interface in v1; Ethernet first; Wi-Fi link module is the next module after v1. |
+| 2026-12-04 | TLS 1.3 only (TLS 1.2 dropped). Post-quantum hybrid X25519MLKEM768 is MUST. |
+| 2026-12-04 | Firmware open and signed, not encrypted; owner-controlled boot root of trust via authenticated ownership transfer. |
+| 2026-12-04 | Compliance: EU CRA + FIPS-ready crypto now; formal certification later. |
+| 2026-12-04 | The whole project is fully open source. |
+| 2026-12-04 | Data sheet is a deliverable (spec/60-datasheet.md). |
