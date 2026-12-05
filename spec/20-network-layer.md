@@ -5,9 +5,11 @@
 | Module ID | `L3` (requirement IDs `EN-L3-NNN`, open issues `OI-L3-NN`) |
 | File | spec/20-network-layer.md |
 | Owner | Protocol Stack Engineer |
-| Status | DRAFT v0.1 (2026-12-04), not yet reviewed by Project Lead |
-| Depends on | ARCH (spec/00-architecture.md), IFC (spec/01-interfaces.md), MAC (spec/11-mac.md), MEM (spec/13-platform.md), SEC (spec/31-security.md), MGT (spec/42-management.md). None of these existed when this draft was written; every cross-module interface below is **provisional** and is listed in §15 for alignment. |
-| Consumed by | TCP (spec/21-transport.md), API (spec/41-socket-api.md), MGT, VER (spec/50-verification.md) |
+| Block (ARCH) | NET |
+| Status | DRAFT v0.2 (2026-12-04), aligned to ARCH 00 / IFC 01 v0.5; not yet reviewed by Project Lead |
+| Depends on | ARCH (spec/00-architecture.md), IFC (spec/01-interfaces.md v0.5), MAC (spec/11-mac.md), MEM (spec/13-platform.md), SEC (spec/31-security.md), MGT (spec/42-management.md) |
+| Interfaces | Provides IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg`; consumes IF-03, IF-07, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
+| Consumed by | XPT (spec/21-transport.md), SCE/API (spec/41-socket-api.md), MGT (spec/42), VER (spec/50-verification.md) |
 
 ## 0. Conventions used in this document
 
@@ -21,6 +23,7 @@
   340-379 routing table, destination cache, source address selection; 380-419 DHCPv4; 420-449 DHCPv6;
   450-499 DNS resolver; 500-529 resource limits; 530-559 security; 560-579 counters and management.
 - Units, endianness, bit numbering per charter: network fields big-endian, sizes in bytes unless stated.
+- "L3" (charter module ID) and "NET" (ARCH block name) denote the same thing in this document.
 - Configuration parameters are written `L3.NAME`. Proposed defaults are derived from the Project Lead working
   assumptions (1GbE baseline, 10GbE option, 64 concurrent sockets baseline, scalable). Byte budgets are **TBD**
   until MEM publishes a memory budget (OI-L3-01).
@@ -53,131 +56,165 @@ mDNS/DNS-SD (OI-L3-10), Mobile IP, IPv4 link-local autoconfiguration RFC 3927 (M
 
 ## 2. Block context
 
+In ARCH terms this module specifies block **NET** (ARCH 00 §3.2). Requirement IDs remain `EN-L3-NNN` (charter module
+ID); IFC 01 §3.1 cites requirements by owning module plus IF ID, e.g. `EN-L3-004 (IF-03)`.
+
 ```mermaid
 flowchart TB
-  API["API / host socket library (41)"] --- TCP
-  TLS["TLS engine (30)"] --- TCP
-  TCP["TCP/UDP engine (21)"] -- "l3_deliver / l3_ctl_notify" --- L3
-  TCP -- "l3_send / l3_route_query" --> L3
-  subgraph L3["L3 block (this document)"]
+  SCE["SCE (41)"] -- "IF-05 net_dns" --> NET
+  MGT["MGT (42)"] -- "IF-06 net_cfg" --> NET
+  XPT["XPT (21)"] -- "IF-04 net_xpt (tx, route_query, nbr_confirm)" --> NET
+  NET -- "IF-04 net_xpt (rx, tx_status, icmp_ind, addr_event)" --> XPT
+  NET -- "IF-07 xpt_svc (internal DHCP/DNS clients)" --> XPT
+  subgraph NET["NET block (this document)"]
     IP4["IPv4 engine"]; IP6["IPv6 engine"]; FR["Frag/Reasm"]
     NBR["Neighbor table (ARP+ND)"]; RT["Routing table + dest cache"]
     ICMP["ICMPv4/v6 + MLD/IGMP"]; CFG["DHCPv4 / DHCPv6 / SLAAC / ACD"]; DNS["DNS stub resolver"]
   end
-  L3 -- "mac_tx" --> MAC["MAC (11)"]
-  MAC -- "mac_rx / link events" --> L3
-  L3 -- "buffer alloc/free" --- MEM["Buffer manager (13)"]
-  L3 -- "random bytes" --- SEC["RNG (31)"]
-  L3 -- "config / counters / events" --- MGT["Management (42)"]
+  NET -- "IF-03 mac_net (tx, filter_set/clr)" --> MAC["MAC (11)"]
+  MAC -- "IF-03 mac_net (rx, tx_done, link_event)" --> NET
+  NET --- PBM["PBM IF-16 buf"]; NET --- PLT["PLT IF-17 tmr, IF-18 cfg, IF-21 crp"]
+  NET --- CRY["CRY IF-12 rng"]; NET --- MGTE["MGT IF-19 evt, IF-20 trace"]
 ```
 
-DHCP and DNS run as internal clients of the UDP (and, for DNS, TCP) service of the transport block; they consume
-transport resources from a reserved internal pool so that host applications cannot starve them (EN-L3-503).
+Realization (ARCH 00 §4 baseline, adopted): IPv4/IPv6 parse/validate/header build, header checksum and bounded
+reassembly are RTL fast path; neighbor resolution, ICMP generation, DHCP, SLAAC, DAD, MLD/IGMP and DNS are
+firmware slow path. Exceptions reach the slow path through the same interfaces (EN-ARCH-005). Requirements below
+are realization-independent (EN-ARCH-003).
 
-## 3. Interfaces (provisional, pending IFC)
+DHCP and DNS run as internal clients of XPT's IF-07 `xpt_svc` (owner = NET), from a reserved internal pool so that
+host sockets cannot starve them (EN-L3-503).
 
-All interfaces below are written in IDL style. Interface names and handle types will be renamed to match
-spec/01-interfaces.md once it exists (OI-L3-02). Ownership proposal: interfaces whose provider is L3 are owned
-by L3; `mac_rx`, `mac_tx`, `mac_filter` are owned by MAC.
+## 3. Interfaces
 
-### 3.1 MAC to L3 (receive), owner MAC
+NET **provides** IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg` (detailed here as owner, EN-IFC-003) and
+**consumes** IF-03 `mac_net`, IF-07 `xpt_svc`, IF-12 `rng`, IF-16 `buf`, IF-17 `tmr`, IF-18 `cfg`, IF-19 `evt`,
+IF-20 `trace`, IF-21 `crp`. Contract skeletons, common types (`Status`, `BufChain`, `IpAddr`, `Endpoint`, `ConnId`)
+and conventions (credits, handles with generation, buffer ownership, error model) are those of IFC 01 v0.5 and are
+not repeated. Earlier provisional names map as in IFC 01 §4.3.
+
+### 3.1 IF-03 mac_net (consumed; owner MAC)
+
+NET's obligations as consumer:
+
+- **EN-L3-010** (MUST) NET MUST keep IF-03 `rx` ready asserted at line rate in steady state; frames NET cannot
+  process for lack of resources are dropped and counted at the NET RX drop point (ARCH 00 §7.4), never by
+  back-pressuring MAC. [trace: IFC 01 IF-03 flow control; ARCH 00 §7.4; RFC 1122 §1.2.2 (robustness)]
+- **EN-L3-011** (MUST) NET MUST demultiplex `RxFrameDesc` by `ethertype`: 0x0800 IPv4 (§4), 0x86DD IPv6 (§6),
+  0x0806 ARP (§7.3); others are dropped and counted. NET MUST honour `l3_offset` (OI-IFC-09) and the
+  `l3_csum_status`/`l4_csum_status` bits: a "bad" hardware verdict is final; "not checked" requires NET (IPv4 header)
+  or XPT (L4) to verify in its own pipeline. [trace: RFC 894 (IPv4 over Ethernet); RFC 2464 §3 (IPv6 over Ethernet); RFC 826; RFC 1122 §3.2.1.2]
+- **EN-L3-012** (MUST) NET MUST send ARP, ND, MLD/IGMP, ICMP and DHCP frames on the IF-03 `ctrl` TX queue and
+  transport-originated frames on the `data` queue, so control traffic is never starved (EN-ARCH-009). Control
+  frames MUST be allocated from the PBM CTRL pool (IF-16). [trace: IFC 01 IF-03; ARCH 00 EN-ARCH-009; design]
+- **EN-L3-004** (MUST) NET MUST maintain a reference count per multicast MAC address per LIF and call IF-03
+  `filter_set`/`filter_clr` only on 0->1 and 1->0 transitions. Required groups: IPv4 all-hosts 224.0.0.1
+  (01:00:5e:00:00:01) when IGMP is enabled; IPv6 all-nodes ff02::1 and the solicited-node group ff02::1:ffXX:XXXX of
+  every assigned unicast and anycast address (33:33:xx:xx:xx:xx mapping); groups joined by sockets via IF-07
+  `udp_join`. [trace: RFC 1112 §6.4; RFC 2464 §7; RFC 4291 §2.7.1, §2.8; RFC 4861 §7.2.1]
+- **EN-L3-005** (MUST) On IF-03 `link_event(DOWN)`, NET MUST stop transmitting on that LIF and mark all its neighbor
+  entries STALE; on the next `UP` it MUST restart DAD for all IPv6 addresses, send Router Solicitations, and move the
+  DHCPv4 client to INIT-REBOOT (or INIT if it has no lease), and DHCPv6 to CONFIRM. [trace: RFC 4862 §5.4; RFC 4861 §6.3.7; RFC 2131 §3.2; RFC 8415 §18.2.12; RFC 4436 / RFC 6059 (MAY optimize)]
+- **EN-L3-013** (MUST) NET MUST set `TxFrameDesc.flags` checksum-offload only for checksums NET or XPT delegates and
+  MUST set `want_done` only for frames whose completion it tracks (none in baseline). [trace: IFC 01 IF-03; design]
+
+### 3.2 IF-04 net_xpt (provided; owner NET) - detailed definition
+
+Contract skeleton and type names per IFC 01 IF-04 v0.1. NET-owned detail:
 
 ```
-// Delivered once per received frame that MAC classified as EtherType 0x0800, 0x0806 or 0x86DD.
-struct mac_rx_meta {
-  u8   lif;            // logical interface (port, VLAN) index
-  u16  ethertype;      // after VLAN tag removal
-  u8   dst_class;      // UNICAST_OURS | BROADCAST | MULTICAST | OTHER (promisc only)
-  u48  src_mac;
-  u8   l3_csum_status; // NONE | IPV4_HDR_OK | IPV4_HDR_BAD
-  u8   l4_csum_status; // NONE | OK | BAD   (hardware checksum, see OI-L3-04)
-  u64  rx_timestamp;   // device time, ns (MEM/clock domain)
-  buf_handle payload;  // L3 header onward, possibly a chain
+// Owner-range status codes for IF-04 (IFC 01 §3.5, range 128..255)
+type NetStatus enum u8 {
+  ST_NET_MSG_TOO_BIG     = 128,  // datagram > PMTU and DF / IPv6 / !frag_allow; TxStatus.pmtu carries PMTU
+  ST_NET_NO_SRC_ADDR     = 129,  // no usable source address for dst
+  ST_NET_NEIGH_PENDING   = 130,  // informational: queued on INCOMPLETE neighbor (EN-L3-007)
+  ST_NET_ROUTE_STALE     = 131   // route_hint invalidated (EN-L3-351); XPT re-issues route_query
 }
-void mac_rx(in mac_rx_meta m);
-void mac_link_event(in u8 lif, in link_state s);   // UP | DOWN, speed
-```
-
-### 3.2 L3 to MAC (transmit, filter), owner MAC
-
-```
-struct mac_tx_req {
-  u8 lif; u48 dst_mac; u16 ethertype; u8 pcp;  // 802.1p from socket priority/TC mapping
-  u8 csum_offload;  // NONE | IPV4_HDR | L4_FULL(start, insert_off)  (OI-L3-04)
-  buf_handle frame; // L3 header onward
-  u32 cookie;       // completion correlation
+type TxStatus struct { u32 ctx; Status st; u16 pmtu; u16 rsvd; }           // keyed by L4TxDesc.ctx (ConnId)
+type IcmpInd struct {
+  u8 kind;            // DEST_UNREACH | PKT_TOO_BIG | TIME_EXCEEDED | PARAM_PROBLEM | SRC_ADDR_GONE
+  u8 family; u8 icmp_type; u8 icmp_code;
+  bool hard;          // EN-L3-330 classification hint
+  u8 proto; u16 mtu;  // mtu valid for PKT_TOO_BIG
+  Endpoint local; Endpoint remote;   // from the quoted header
+  u32 quoted_seq;     // TCP sequence from quoted header, else 0
+  u32 pointer;        // PARAM_PROBLEM pointer
 }
-status mac_tx(in mac_tx_req r);                       // returns OK | QUEUE_FULL | LINK_DOWN
-void   mac_tx_complete(in u32 cookie, in status s);
-status mac_filter_add(in u8 lif, in u48 mcast_mac);  // reference-counted by L3
-status mac_filter_del(in u8 lif, in u48 mcast_mac);
+// L4RxDesc.status bits: [1:0] l4_csum_status (0 not checked, 1 ok, 2 bad), [2] reassembled, [3] lif_mcast, [7:4] rsvd
+// L4TxDesc.flags bits:  [0] df, [1] frag_allow, [3:2] csum_offload (0 none, 1 full L4), [4] ctrl_class, [7:5] rsvd
+// Credits: rx = ready (XPT MUST sustain line rate); tx = per class, data 64 / ctrl 16 descriptors (proposed).
 ```
 
-- **EN-L3-004** (MUST) L3 MUST maintain a reference count per multicast MAC address per LIF, and program MAC
-  filters only on 0->1 and 1->0 transitions. Required groups: IPv4 all-hosts 224.0.0.1 (01:00:5e:00:00:01) if
-  IGMP is enabled; IPv6 all-nodes ff02::1 and the solicited-node group ff02::1:ffXX:XXXX of every assigned
-  unicast and anycast address (33:33:xx:xx:xx:xx mapping). [trace: RFC 1112 §6.4; RFC 2464 §7; RFC 4291 §2.7.1, §2.8; RFC 4861 §7.2.1]
-- **EN-L3-005** (MUST) On `LINK_DOWN`, L3 MUST stop transmitting on that LIF, MUST mark all neighbor entries of the
-  LIF STALE, and on the next `UP` MUST restart DAD for all IPv6 addresses, send Router Solicitations, and move the
-  DHCPv4 client to INIT-REBOOT (or INIT if it has no lease). [trace: RFC 4862 §5.4; RFC 4861 §6.3.7; RFC 2131 §3.2; RFC 4436 / RFC 6059 (detecting network attachment, MAY optimize)]
+- **EN-L3-020** (MUST) NET MUST deliver to XPT on IF-04 `rx` only TCP (6) and UDP (17) datagrams that passed L3
+  validation, with `l4_offset`, source/destination, traffic class, ECN, hop limit, LIF, flow label and receive
+  timestamp filled in, after reassembly if needed. [trace: RFC 1122 §3.2.1.6, §3.2.1.8, §4.1.4; RFC 3168 §5; RFC 8085 §3.1.5]
+- **EN-L3-006** (MUST) An IF-04 `tx` descriptor for an IPv6 destination, or an IPv4 destination with `df` set,
+  whose datagram exceeds the destination-cache PMTU and does not have `frag_allow`, MUST complete with
+  `ST_NET_MSG_TOO_BIG` and the PMTU instead of being fragmented. [trace: RFC 8200 §5; RFC 1191 §3; RFC 8201 §4]
+- **EN-L3-007** (MUST) If neighbor resolution is pending, NET MUST hold the datagram in the neighbor entry's
+  bounded hold queue (EN-L3-187) and report `ST_NET_NEIGH_PENDING` (informational) on `tx_status` only if
+  `ctrl_class`=0 and the queue was empty; on resolution failure it MUST free held datagrams and report `ST_UNREACH`
+  on `tx_status` (per `ctx`), and on hold-queue overflow `ST_LIMIT`. [trace: RFC 1122 §2.3.2.2; RFC 4861 §7.2.2; IFC 01 IF-04 flow control]
+- **EN-L3-008** (MUST) NET MUST honour the traffic class, ECN, hop limit and flow label supplied by XPT in
+  `L4TxDesc` (0 = NET default for hop limit and flow label). [trace: RFC 1122 §3.2.1.6, §4.1.4; RFC 3168 §5; RFC 6437 §3]
+- **EN-L3-009** (MUST) NET MUST deliver ICMP errors that quote a TCP or UDP datagram sent by this host as IF-04
+  `icmp_ind`, including quoted ports and (TCP) quoted sequence number, so XPT can validate them (spec/21 §12.5).
+  ICMP errors quoting no known flow are counted and dropped by NET. [trace: RFC 1122 §3.2.2, §4.2.3.9; RFC 4443 §2.4(e); RFC 5927 §4]
+- **EN-L3-021** (MUST) IF-04 `route_query` MUST return within a bounded latency (`ctx any`, RTL lookup <= 1 us
+  target, TBD with HW) the route_hint, selected source (§9.3), PMTU, LIF and an advertised-MSS hint
+  (LIF MTU minus fixed headers). [trace: RFC 1122 §3.3.1, §3.3.4.3; RFC 6724 §5; IFC 01 EN-IFC-017]
+- **EN-L3-022** (MUST) NET MUST raise IF-04 `addr_event` for every address state change that affects XPT
+  (ADDED when usable, DEPRECATED, REMOVED, DUPLICATE). [trace: RFC 4862 §5.5.4; RFC 5227 §2.4; design]
+- **EN-L3-023** (MUST) IF-04 `nbr_confirm` MUST be accepted at any rate and coalesced by NET (EN-TCP-004 rate-limits
+  on the producer side). [trace: RFC 4861 §7.3.1]
+- **EN-L3-024** (MUST) TX descriptors with `ctrl_class` (ACK, RST, SYN-ACK from XPT) MUST NOT be blocked by `data`
+  class backlog. [trace: IFC 01 IF-04 flow control; ARCH EN-ARCH-009]
 
-### 3.3 L3 to transport (services), owner L3
+### 3.3 IF-05 net_dns (provided; owner NET)
 
-```
-typedef u8 af;  // AF4 | AF6
-struct ip_addr { af family; u8 bytes[16]; u32 zone; }   // zone = LIF for link-local scope (RFC 4007)
+Contract per IFC 01 IF-05 (`resolve`, `cancel`). NET-owned detail:
 
-struct l3_send_req {
-  ip_addr src;  ip_addr dst;  u8 proto;     // 6 TCP, 17 UDP, 1/58 ICMP (internal)
-  u8 tos_tclass; u8 ttl_hlim; u20 flow_label;
-  u8 df_policy;     // DF_SET | DF_CLEAR (IPv4); IPv6 always DF semantics at source
-  u8 frag_allow;    // permit L3 source fragmentation (UDP only; TCP MUST NOT)
-  buf_handle payload;  // transport header + data; transport computes/requests L4 checksum
-  u8 csum_req;         // L4 checksum: COMPUTED | OFFLOAD
-  u32 route_hint;      // dest-cache handle from l3_route_query, 0 = lookup
-}
-status l3_send(in l3_send_req r);  // OK | NO_ROUTE | NO_SRC_ADDR | NEIGH_PENDING_QUEUED | NEIGH_FAILED |
-                                    // MSG_TOO_BIG(pmtu) | NOBUF
+- `resolve` accepts a domain name or an IPv4/IPv6 literal (returned as-is, no query). `qtype` A=1, AAAA=28,
+  ANY_ADDR=0xFF00 (A and AAAA). `flags` bit0 NO_SEARCH (do not apply search list), bit1 NO_CACHE. `addrs` are
+  returned **already ordered** by RFC 6724 §6 destination address selection (EN-L3-361).
+- Errors: `ST_NOT_FOUND` (NXDOMAIN or NODATA), `ST_TIMEOUT`, `ST_UNREACH` (no server configured/reachable),
+  `ST_INVAL` (bad name), `ST_PROTO` (SERVFAIL/REFUSED from all servers), `ST_BUSY` (more than `N_DNS_OUTSTANDING`).
+- `N_DNS_OUTSTANDING` = `L3.DNS_QUEUE_MAX` = 8 accepted requests, of which `L3.DNS_INFLIGHT_MAX` = 4 are on the network.
+- **EN-L3-025** (MUST) IF-05 `resolve` MUST complete with exactly one response per request (including `cancel`,
+  which completes the original with `ST_ABORTED`). [trace: IFC 01 EN-IFC-012; design]
 
-struct l3_route_info { u32 route_hint; ip_addr src; u16 pmtu; u8 lif; u16 adv_mss_hint; }
-status l3_route_query(in ip_addr dst, in ip_addr src_or_any, out l3_route_info info);
+### 3.4 IF-06 net_cfg (provided; owner NET)
 
-struct l3_rx_ind { ip_addr src; ip_addr dst; u8 proto; u8 tos_tclass; u8 ttl_hlim; u8 lif;
-                   u8 l4_csum_status; u8 ecn; u64 rx_timestamp; buf_handle payload; u8 was_reassembled; }
-void l3_deliver(in l3_rx_ind ind);   // into transport demux
+Contract per IFC 01 IF-06. NET-owned detail: `IfAddr` = {lif, IpAddr, prefix_len, origin STATIC|DHCP|SLAAC|DHCP6|LL,
+state, valid_lft_s, pref_lft_s}; `DhcpCmd` = {lif, family, op ENABLE|DISABLE|RELEASE|RENEW, v6_mode
+AUTO|STATEFUL|STATELESS|OFF}; `Route` = {lif, IpAddr prefix, prefix_len, IpAddr gateway, metric}. `L3.*`
+parameters (§14) and counters (§16) are CSRs in the NET window of IF-18 (addresses assigned by REG 40).
 
-enum l3_ctl { DEST_UNREACH(code), PKT_TOO_BIG(mtu), TIME_EXCEEDED(code), PARAM_PROBLEM(ptr), SRC_ADDR_GONE };
-struct l3_ctl_ind { l3_ctl type; ip_addr local; ip_addr remote; u8 proto; u16 lport; u16 rport;
-                    u32 seq_or_zero; buf_handle quoted; }
-void l3_ctl_notify(in l3_ctl_ind ind);   // ICMP errors and address events to transport (§10.4)
+- **EN-L3-026** (MUST) IF-06 `addr_change` MUST report tentative, preferred, deprecated, dad_failed and lease_lost
+  transitions for every address. [trace: RFC 4862 §5.4.5, §5.5.4; RFC 2131 §4.4.5; RFC 5227 §2.4]
 
-void l3_addr_event(in ip_addr a, in addr_event e); // ADDED | DEPRECATED | REMOVED | DUPLICATE
-```
+### 3.5 Platform interfaces consumed
 
-- **EN-L3-006** (MUST) `l3_send` for an IPv6 destination or an IPv4 destination with DF set MUST return
-  `MSG_TOO_BIG(pmtu)` instead of fragmenting when the datagram exceeds the destination-cache PMTU and
-  `frag_allow` is false. [trace: RFC 8200 §5; RFC 1191 §3; RFC 8201 §4]
-- **EN-L3-007** (MUST) If neighbor resolution is pending, `l3_send` MUST queue the datagram on the neighbor entry
-  (bounded, EN-L3-187) and return `NEIGH_PENDING_QUEUED`; L3 transmits it when resolution completes or frees it
-  and signals `DEST_UNREACH(host)` via `l3_ctl_notify` when resolution fails. [trace: RFC 1122 §2.3.2.2; RFC 4861 §7.2.2]
-- **EN-L3-008** (MUST) L3 MUST pass to transport the ECN field, TOS/Traffic Class, and receive LIF of each
-  delivered datagram, and MUST allow transport to set them on transmit. [trace: RFC 1122 §3.2.1.6, §4.1.4 (pass TOS/options up); RFC 3168 §5; RFC 8085 §3.1.5]
-- **EN-L3-009** (MUST) L3 MUST deliver ICMP errors relevant to a transport flow via `l3_ctl_notify`, including the
-  quoted transport ports and (for TCP) the quoted sequence number, so that transport can validate them
-  (spec/21 §12). [trace: RFC 1122 §3.2.2, §4.2.3.9; RFC 4443 §2.4(e); RFC 5927 §4]
+| IF | Use by NET | Requirement |
+|---|---|---|
+| IF-07 `xpt_svc` | DHCPv4 (UDP 68), DHCPv6 (UDP 546), DNS (UDP, and TCP for TC=1) with `owner = NET` from the internal pool | EN-L3-503 |
+| IF-12 `rng` | DHCP xid, DUID-UUID, DNS ID/port seeds, RFC 7217 secret, IPv4/IPv6 fragment ID keys, flow-label key, ND/ACD jitter | EN-L3-530 |
+| IF-16 `buf` | RX cells arrive from MAC (RX_INGRESS); reassembly holds them; control frames from CTRL pool; `pressure` not consumed by NET | EN-L3-012, EN-L3-106 |
+| IF-17 `tmr` | Neighbor, DAD, RS, MLD/IGMP, reassembly, PMTU aging, ACD, DHCPv4/v6, DNS timers; NET multiplexes per-object deadlines onto at most `L3.TMR_MAX` (proposed 32) IF-17 timers | EN-L3-027 |
+| IF-18 `cfg` | `L3.*` parameters, counters, static neighbor/route tables | EN-L3-560 |
+| IF-19 `evt` | Exhaustion, DAD/ACD conflicts, protocol violations (EN-IFC-014) | EN-L3-501 |
+| IF-20 `trace` | Transaction taps on IF-03/04/05/06 (no payload) | EN-L3-028 |
+| IF-21 `crp` | Reset and quiesce handshake | EN-L3-029 |
 
-### 3.4 L3 to API/management (resolver and configuration), owner L3
-
-```
-struct dns_query_req { u32 req_id; string name (<=253); u16 qtype;   // A | AAAA | ANY_ADDR (A+AAAA)
-                       u8 flags; u32 timeout_ms; }
-struct dns_answer { u32 req_id; status s;  // OK | NXDOMAIN | NODATA | SERVFAIL | TIMEOUT | NO_SERVER | BADNAME
-                    u8 n; ip_addr addrs[L3.DNS_MAX_ADDRS]; u32 ttl_s; string canonical_name; }
-void dns_query(in dns_query_req r);  void dns_cancel(in u32 req_id);
-event dns_result(out dns_answer a);
-```
-Configuration objects (addresses, routes, DHCP/SLAAC enables, DNS servers, all `L3.*` parameters) and counters
-(§14) are exposed to MGT; their register/mailbox encoding is owned by REG/MGT (OI-L3-03).
+- **EN-L3-027** (MUST) NET MUST NOT require more than `L3.TMR_MAX` concurrently armed IF-17 timers; per-object timers
+  (neighbor entries, reassembly contexts, DNS queries) MUST be kept in NET-internal ordered lists driven by one
+  IF-17 timer per class. Timers longer than the IF-17 `expiry_us` range (u32 us, ~71 min, e.g. DHCP leases, PMTU
+  aging, RA lifetimes) MUST be implemented by re-arming. [trace: IFC 01 IF-17; design (OI-L3-16)]
+- **EN-L3-028** (MUST) NET MUST emit IF-20 trace records for transactions on the interfaces it owns and MUST NOT
+  include payload bytes. [trace: IFC 01 EN-IFC-023, EN-IFC-026]
+- **EN-L3-029** (MUST) On IF-21 `quiesce_req`, NET MUST stop accepting IF-04 `tx` and IF-05/06 ops (completing
+  outstanding ones with `ST_ABORTED`), free held buffers and reassembly contexts, then assert `quiesce_ack`. Address,
+  lease and neighbor state is volatile across NET reset except leases persisted via MGT (OI-L3-08). [trace: IFC 01 EN-IFC-021; RFC 2131 §3.2 (INIT-REBOOT with remembered lease)]
 
 ## 4. IPv4
 
@@ -261,8 +298,8 @@ ipv4_rx(m):
 | Max reassembled size (EMTU_R) | `L3.REASM_MAX` | `L3.REASM_MAX` (>= 1500) |
 
 - **EN-L3-100** (MUST) L3 MUST support reassembly of datagrams up to at least 576 bytes (IPv4) and 1500 bytes
-  (IPv6); the configured maximum reassembled size `L3.REASM_MAX` MUST be >= 1500 and defaults to 9216 (supports
-  jumbo-frame peers and 8 KiB UDP datagrams; subject to OI-L3-01). [trace: RFC 1122 §3.3.2 (EMTU_R >= 576); RFC 8200 §5 (>=1500)]
+  (IPv6); the configured maximum reassembled size `L3.REASM_MAX` MUST be >= 1500 and defaults to 4096 (baseline;
+  9216 with feature tag `JUMBO`), subject to OI-L3-01. [trace: RFC 1122 §3.3.2 (EMTU_R >= 576); RFC 8200 §5 (>=1500)]
 - **EN-L3-101** (MUST) A reassembly context is keyed by (src, dst, protocol, ID) for IPv4 and (src, dst, ID) for
   IPv6, plus LIF. [trace: RFC 791 §3.2; RFC 8200 §4.5]
 - **EN-L3-102** (MUST) Any fragment that overlaps a previously received fragment of the same datagram (other than an
@@ -364,13 +401,13 @@ ipv6_rx(m):
   enabled by configuration (`L3.IPV6_IID_MODE` = STABLE_PRIVACY | EUI64). [trace: RFC 8064 §3; RFC 7217 §5; RFC 4291 App. A]
 - **EN-L3-144** (MAY) Temporary addresses MAY be supported (`L3.IPV6_TEMPADDR`, default off); when enabled,
   generation and lifetime rules of RFC 8981 apply. [trace: RFC 8981]
-- **EN-L3-145** (MUST) Link-local destinations without a zone MUST be rejected by `l3_send`/`l3_route_query`
+- **EN-L3-145** (MUST) Link-local destinations without a zone MUST be rejected by IF-04 `tx`/`route_query`
   unless only one LIF exists. [trace: RFC 4007 §6, §11]
 
 ### 6.3 MLDv2 (and IGMP)
 
 - **EN-L3-150** (MUST) L3 MUST implement the MLDv2 host side for all groups it joins, including solicited-node
-  groups (sent for those groups, but EN-L3-151 applies), and MUST interoperate with MLDv1 queriers (compatibility mode). [trace: RFC 8504 §5.10; RFC 3810 §6, §8]
+  groups , and MUST interoperate with MLDv1 queriers (compatibility mode). [trace: RFC 8504 §5.10; RFC 3810 §6, §8]
 - **EN-L3-151** (MUST) MLD reports MUST be sent from the link-local address with Hop Limit 1 and a Router Alert option;
   if no link-local address is yet valid (DAD in progress), the unspecified source is used. ff02::1 is never
   reported. [trace: RFC 3810 §5, §5.2.13; RFC 4862 §5.4.2]
@@ -407,7 +444,7 @@ Entry layout (logical; physical packing owned by MEM/HW, OI-L3-01):
 - **EN-L3-181** (MUST) When the table is full and a new entry is needed, L3 MUST evict, in order: (1) a STALE
   non-router entry with no pending queue, least recently used; (2) an INCOMPLETE entry with the most probes sent;
   never a static entry or an entry referenced by a default router. If none is evictable, resolution fails with
-  `NOBUF` and the event is counted. [trace: RFC 4861 §11.1 (DoS via cache exhaustion); RFC 6583 §6 (prioritize entries, rate-limit creation); design]
+  `ST_NO_BUF` and the event is counted. [trace: RFC 4861 §11.1 (DoS via cache exhaustion); RFC 6583 §6 (prioritize entries, rate-limit creation); design]
 - **EN-L3-182** (MUST) Static entries MUST be configurable via MGT and never age, never be overwritten by received
   ARP/ND, and count against `L3.NBR_MAX`. [trace: RFC 1122 §2.3.2.1 (manual entries allowed); design]
 
@@ -469,7 +506,7 @@ Constants (RFC 4861 §10 values; ARP uses the same values):
 
 - **EN-L3-183** (MUST) L3 MUST implement the transitions of the state table above for both ND and ARP. [trace: RFC 4861 §7.3.2, §7.3.3, App. C; RFC 1122 §2.3.2.1]
 - **EN-L3-184** (MUST) Transport MUST be able to signal forward-progress reachability confirmation for a next hop
-  (`l3_nbr_confirm(route_hint)`), which L3 uses as an upper-layer reachability hint. [trace: RFC 4861 §7.3.1]
+  (IF-04 `nbr_confirm(route_hint)`), which L3 uses as an upper-layer reachability hint. [trace: RFC 4861 §7.3.1]
 - **EN-L3-185** (MUST) Solicitations for an entry MUST NOT be sent more often than once per `L3.NBR_RETRANS_MS` per
   destination. [trace: RFC 1122 §2.3.2.1 (ARP flood prevention, max 1/s); RFC 4861 §7.2.2]
 - **EN-L3-186** (MAY) RFC 7048 UNREACHABLE state with exponential-backoff retransmission MAY be implemented
@@ -577,7 +614,7 @@ stateDiagram-v2
   updating the valid lifetime of an existing address, and MUST ignore PIOs for link-local prefixes. [trace: RFC 4862 §5.5.3; RFC 2464 §4 (/64 IID length)]
 - **EN-L3-276** (MUST) Deprecated addresses MUST remain usable for existing transport connections and incoming
   traffic, but MUST NOT be chosen as source for new connections when a preferred address is available; on address
-  removal L3 MUST emit `l3_addr_event(REMOVED)` and transport aborts connections bound to it (spec/21 §11). [trace: RFC 4862 §5.5.4; RFC 6724 §5 Rule 3]
+  removal NET MUST emit IF-04 `addr_event(REMOVED)` and XPT aborts connections bound to it (spec/21 §12.6). [trace: RFC 4862 §5.5.4; RFC 6724 §5 Rule 3]
 - **EN-L3-277** (MUST) Static IPv6 addresses configured via MGT MUST also undergo DAD. [trace: RFC 4862 §5.4]
 
 ### 8.2 IPv4 static configuration
@@ -622,7 +659,7 @@ RA_RIO | DHCP_OPT121), preference (IPv6 High/Med/Low), expiry }.
 - **EN-L3-343** (MUST) When DHCPv4 option 121 is present, L3 MUST ignore option 3 (Router) and use the option 121
   routes (including its default route, if any). [trace: RFC 3442 p.5]
 - **EN-L3-344** (MUST) IPv6 destinations matching no on-link prefix and with no default router MUST fail with
-  NO_ROUTE (not be assumed on-link). [trace: RFC 4943; RFC 4861 §5.2]
+  `ST_UNREACH` (not be assumed on-link). [trace: RFC 4943; RFC 4861 §5.2]
 - **EN-L3-345** (SHOULD) When multiple IPv6 default routers advertise different prefixes, L3 SHOULD select the next
   hop whose RA advertised the prefix of the chosen source address. [trace: RFC 8028 §3.2]
 
@@ -635,10 +672,10 @@ route_query(dst, src_hint):
   if dst is link-local or multicast: nh = dst; lif = zone_or_fail
   else:
     r = lpm(dst, constraint: src_hint==ANY or r.lif owns src_hint)       // EN-L3-342
-    if not r: return NO_ROUTE
+    if not r: return ST_UNREACH
     nh = (r.gateway == ON_LINK) ? dst : r.gateway; lif = r.lif
   src = (src_hint == ANY) ? select_source(dst, lif) : src_hint            // §9.3
-  if not src: return NO_SRC_ADDR
+  if not src: return ST_NET_NO_SRC_ADDR
   dc = destcache_insert(dst, zone, nh, lif, src, pmtu = link_mtu(lif))  // may evict, EN-L3-350
   return dc
 ```
@@ -659,8 +696,8 @@ route_query(dst, src_hint):
 - **EN-L3-360** (MUST) For IPv6 (and IPv4 where applicable via the IPv4-mapped policy rows), source selection MUST
   apply RFC 6724 §5 rules 1-8 (same address, scope, avoid deprecated, home address n/a, outgoing interface, matching
   label, prefer temporary per `L3.IPV6_TEMPADDR`, longest matching prefix). [trace: RFC 6724 §5]
-- **EN-L3-361** (MUST) The resolver/API destination-ordering function (RFC 6724 §6) MUST be provided to the API block
-  via `l3_sort_destinations(list)`, using the default policy table of RFC 6724 §2.1, configurable via MGT. [trace: RFC 6724 §2.1, §6; RFC 8305 §4]
+- **EN-L3-361** (MUST) Destination ordering (RFC 6724 §6) MUST be applied by NET to every IF-05 `resolve` result
+  (including literal addresses), using the default policy table of RFC 6724 §2.1, configurable via MGT. [trace: RFC 6724 §2.1, §6; RFC 8305 §4]
 
 ## 10. ICMPv4, ICMPv6 and Path MTU Discovery
 
@@ -681,14 +718,14 @@ route_query(dst, src_hint):
 - **EN-L3-305** (MUST) ICMP error generation (v4 and v6) MUST be rate-limited by a token bucket
   (`L3.ICMP_ERR_RATE`, default 100/s burst 10, per device; and per-destination `L3.ICMP_ERR_RATE_DST` default 10/s). [trace: RFC 1812 §4.3.2.8; RFC 4443 §2.4(f)]
 - **EN-L3-306** (MUST) Received ICMPv4 errors (Dest Unreachable, Time Exceeded, Parameter Problem) MUST be matched to
-  the transport flow using the quoted header and passed to transport via `l3_ctl_notify`; unknown types MUST be
+  the transport flow using the quoted header and passed to transport via IF-04 `icmp_ind`; unknown types MUST be
   silently discarded. Received Source Quench MUST be ignored. [trace: RFC 1122 §3.2.2, §3.2.2.3, §4.2.3.9; RFC 6633 §3]
 - **EN-L3-307** (MAY) RFC 4884 extended ICMP (multi-part) MAY be parsed; the extension MUST NOT affect matching. [trace: RFC 4884 §5]
 
 ### 10.2 ICMPv6
 
 - **EN-L3-310** (MUST) L3 MUST implement all ICMPv6 error and informational messages required of hosts: Destination
-  Unreachable (codes 0-6 receive; generate 1 admin? no; generate 4 port via transport), Packet Too Big (receive),
+  Unreachable (receive codes 0-6; generate code 4 port unreachable on XPT request), Packet Too Big (receive),
   Time Exceeded code 1 (generate), Parameter Problem codes 0-3 (generate/receive), Echo Request/Reply. [trace: RFC 4443 §3, §4; RFC 8504 §5.2]
 - **EN-L3-311** (MUST) L3 MUST NOT generate ICMPv6 errors in response to: ICMPv6 errors or redirects, packets to
   multicast destinations (except PTB, and Parameter Problem code 2 for unrecognized option with high bits 10), link-layer
@@ -718,11 +755,11 @@ The PMTU estimate lives in the destination cache; transport consumes it (MSS cla
 - **EN-L3-323** (MUST) A reduced PMTU MUST be aged: L3 MUST attempt an increase (reset to link MTU) no sooner than
   `L3.PMTU_AGE_S` (default 600 s) after the last reduction. [trace: RFC 1191 §6.3; RFC 8201 §4]
 - **EN-L3-324** (MUST) PMTU changes MUST be signaled to transport for all flows using the destination
-  (`l3_ctl_notify(PKT_TOO_BIG(mtu))`). [trace: RFC 1191 §6.2; RFC 8201 §5.2]
+  (IF-04 `icmp_ind(PKT_TOO_BIG)`). [trace: RFC 1191 §6.2; RFC 8201 §5.2]
 
 ### 10.4 Error delivery to transport
 
-- **EN-L3-330** (MUST) L3 MUST map ICMP errors to `l3_ctl` types and indicate soft vs hard: Dest Unreachable
+- **EN-L3-330** (MUST) L3 MUST map ICMP errors to `IcmpInd.kind` and set `IcmpInd.hard`: Dest Unreachable
   net/host/proto/port (v4 codes 0,1,2,3; v6 codes 0,3,4) and Time Exceeded are soft for established TCP (spec/21),
   Parameter Problem and admin-prohibited are reported with their codes for transport policy. [trace: RFC 1122 §3.2.2.1, §4.2.3.9; RFC 5461 §4; RFC 4443 §3.1]
 
@@ -767,7 +804,7 @@ State table:
 | BOUND | T1 | unicast REQUEST (ciaddr set) | RENEWING |
 | RENEWING | ACK | update lease | BOUND |
 | RENEWING | T2 | broadcast REQUEST | REBINDING |
-| REBINDING | lease expiry | remove address (l3_addr_event REMOVED) | INIT |
+| REBINDING | lease expiry | remove address (IF-04 addr_event REMOVED, IF-06 addr_change lease_lost) | INIT |
 | RENEWING/REBINDING | NAK | remove address | INIT |
 | any bound-like | link up after down | REQUEST w/o server-id (INIT-REBOOT) | REBOOTING |
 | BOUND | admin release | unicast RELEASE | (idle) |
@@ -840,7 +877,7 @@ delegation) is not applicable to a host and is not supported.
 
 ### 13.1 Function
 
-The resolver serves `dns_query` requests from the API block (getaddrinfo-style) and internal clients. It is a
+The resolver serves IF-05 `resolve` requests from SCE (getaddrinfo-style) and NET-internal clients. It is a
 non-recursive stub (RD=1) using configured recursive servers. It does not validate DNSSEC.
 
 Server list sources (merged, precedence high to low): static MGT config, DHCPv6 option 23, RA RDNSS, DHCPv4 option 6;
@@ -850,7 +887,7 @@ at most `L3.DNS_SERVERS_MAX` (default 4).
 
 | State | Event | Action | Next |
 |---|---|---|---|
-| NEW | dns_query | validate name; special names (EN-L3-457); cache lookup | DONE (hit) / QUERYING |
+| NEW | IF-05 resolve | validate name; special names (EN-L3-457); cache lookup | DONE (hit) / QUERYING |
 | QUERYING | (start) | for each qtype (A and/or AAAA, in parallel), for each name candidate (search list), send UDP query to server[i] | QUERYING |
 | QUERYING | valid UDP response, TC=0 | cache; follow CNAME (<= 8) | DONE / next candidate |
 | QUERYING | valid UDP response, TC=1 | retry same question over TCP to same server | QUERYING_TCP |
@@ -858,7 +895,7 @@ at most `L3.DNS_SERVERS_MAX` (default 4).
 | QUERYING | SERVFAIL/REFUSED/FORMERR | next server (FORMERR with EDNS: retry once without EDNS) | QUERYING |
 | QUERYING | NXDOMAIN | negative cache; next search-list candidate or DONE(NXDOMAIN) | QUERYING / DONE |
 | QUERYING_TCP | response / error | as UDP | DONE / QUERYING |
-| any | dns_cancel or overall `timeout_ms` | release sockets | DONE(cancelled/TIMEOUT) |
+| any | IF-05 cancel or overall `timeout_ms` | release sockets | DONE(cancelled/TIMEOUT) |
 
 Response acceptance pseudocode:
 
@@ -875,7 +912,7 @@ dns_accept(q, pkt, from):
 - **EN-L3-450** (MUST) The resolver MUST construct standard queries (opcode 0, RD=1, one question, class IN) for A
   and AAAA, and parse responses including name compression. [trace: RFC 1035 §4.1, §4.1.4; RFC 1034 §5.3.1; RFC 3596 §2]
 - **EN-L3-451** (MUST) Each query MUST use a random 16-bit ID and a random UDP source port (allocated via the
-  transport ephemeral-port allocator, spec/21 EN-TCP ephemeral port requirements), both from the SEC RNG. [trace: RFC 5452 §9.2, §10; RFC 6056 §3]
+  XPT ephemeral-port allocator over IF-07, spec/21 EN-TCP-080), both from the SEC RNG. [trace: RFC 5452 §9.2, §10; RFC 6056 §3]
 - **EN-L3-452** (MUST) Responses MUST be accepted only if source address and port, destination port, ID and question
   section all match (case-insensitive name). [trace: RFC 5452 §4.1, §9.1]
 - **EN-L3-453** (MUST) Truncated (TC=1) responses MUST be retried over TCP; TCP queries use a 2-byte length prefix. [trace: RFC 7766 §5, §6.2; RFC 1035 §4.2.2; RFC 1123 §6.1.3.2]
@@ -890,12 +927,12 @@ dns_accept(q, pkt, from):
   queries; ".invalid." MUST return NXDOMAIN locally. [trace: RFC 6761 §6.3, §6.4]
 - **EN-L3-458** (MUST) For ANY_ADDR requests, A and AAAA queries MUST be issued in parallel and answered together
   (or after `L3.DNS_RESOLUTION_DELAY_MS` default 50 ms if AAAA arrives first and A is pending), with addresses ordered
-  by `l3_sort_destinations` (EN-L3-361). Connection racing itself is an API-block function. [trace: RFC 8305 §3, §4]
+  per EN-L3-361. Connection racing itself is an SCE/API function. [trace: RFC 8305 §3, §4]
 - **EN-L3-459** (SHOULD) Search list (from DHCPv4 option 119, DHCPv6 option 24, RA DNSSL, or MGT) SHOULD be applied to
   names with fewer than `L3.DNS_NDOTS` (default 1) dots, and never to names ending in '.'. [trace: RFC 1535 §4 (search-list hazards); RFC 3397; RFC 8106 §5.2; design]
 - **EN-L3-460** (MUST) The AD bit in responses MUST NOT be reported to applications as validation (not validating). [trace: RFC 4035 §4.9.3; RFC 6840 §5.7]
 - **EN-L3-461** (MUST) Concurrent outstanding resolver requests MUST be bounded by `L3.DNS_INFLIGHT_MAX` (default 4);
-  excess requests are queued up to `L3.DNS_QUEUE_MAX` (default 8) and beyond that fail with NOBUF. [trace: design; RFC 5452 §9.3 (limit duplicate outstanding queries)]
+  excess requests are queued up to `L3.DNS_QUEUE_MAX` (default 8) and beyond that fail with `ST_BUSY` (IF-05). [trace: design; RFC 5452 §9.3 (limit duplicate outstanding queries)]
 - **EN-L3-462** (SHOULD) Identical outstanding questions SHOULD be coalesced into one network query. [trace: RFC 5452 §9.3]
 
 ## 14. Resource limits and exhaustion behavior
@@ -907,18 +944,18 @@ tables, "runtime" ones may be lowered at runtime.
 | Parameter | Default | Kind | Exhaustion behavior | Req |
 |---|---|---|---|---|
 | `L3.LIF_MAX` | 1 (option: 4 for VLANs) | build | config rejected | EN-L3-003 |
-| `L3.NBR_MAX` | 64 | build | evict per EN-L3-181, else NOBUF | EN-L3-180 |
+| `L3.NBR_MAX` | 64 | build | evict per EN-L3-181, else ST_NO_BUF | EN-L3-180 |
 | `L3.NBR_PENDING_Q_MAX` | 3 per entry | runtime | drop oldest | EN-L3-187 |
 | `L3.ROUTE_MAX` | 16 | build | new route ignored, counted, MGT event | EN-L3-340 |
-| `L3.DESTCACHE_MAX` | 128 | build | LRU evict unreferenced; else l3_route_query NOBUF | EN-L3-350 |
+| `L3.DESTCACHE_MAX` | 128 | build | LRU evict unreferenced; else IF-04 route_query ST_NO_BUF | EN-L3-350 |
 | `L3.DEFRTR_MAX` / `PREFIX_MAX` / `RDNSS_MAX` / `RIO_MAX` | 4 / 8 / 3 / 4 per LIF | build | ignore new | EN-L3-229 |
 | `L3.IPV4_ADDR_MAX` / `L3.IPV6_ADDR_MAX` | 2 / 8 per LIF (LL + 7) | build | ignore new PIO/IA_NA addr, counted | EN-L3-280, EN-L3-275 |
-| `L3.MCAST_GROUPS_MAX` | 16 per LIF (incl. solicited-node) | build | join fails ENOBUFS | EN-L3-004 |
+| `L3.MCAST_GROUPS_MAX` | 16 per LIF (incl. solicited-node) | build | IF-07 udp_join fails ST_LIMIT | EN-L3-004 |
 | `L3.REASM_CTX_MAX` | 8 | build | evict oldest | EN-L3-106 |
 | `L3.REASM_BYTES_MAX` | TBD (proposal 32 KiB) | build | evict oldest | EN-L3-106 |
-| `L3.REASM_MAX` | 9216 | runtime | drop datagram | EN-L3-100 |
+| `L3.REASM_MAX` | 4096 (`JUMBO`: 9216) | runtime | drop datagram | EN-L3-100 |
 | `L3.DNS_CACHE_MAX` | 32 | build | LRU | EN-L3-456 |
-| `L3.DNS_INFLIGHT_MAX` / `DNS_QUEUE_MAX` | 4 / 8 | build | queue / NOBUF | EN-L3-461 |
+| `L3.DNS_INFLIGHT_MAX` / `DNS_QUEUE_MAX` | 4 / 8 | build | queue / ST_BUSY | EN-L3-461 |
 | Internal UDP endpoints | 2 per LIF (DHCPv4, DHCPv6) + `DNS_INFLIGHT_MAX` | build | reserved, never exhausted by host | EN-L3-503 |
 | Internal TCP connections | 1 (DNS over TCP) | build | TC answer returned as SERVFAIL | EN-L3-503 |
 

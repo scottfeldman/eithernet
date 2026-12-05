@@ -8,7 +8,7 @@
 | Reports to | Project Lead |
 | Status | Draft 1 (first complete draft) |
 | Depends on | ARCH (00), IFC (01), PHY (10), MAC (11), HIF (12), MEM (13), L3 (20), TCP (21), TLS (30), SEC (31), REG (40), API (41), MGT (42) |
-| Sibling state at drafting | `spec/` contained no sibling files when this draft was started or finished. All cross-module traces use ID-prefix placeholders and are tracked by OI-VER-01. |
+| Sibling state at drafting | Started with `spec/` empty. By the end of the draft these had landed and were traced: ARCH v0.2, IFC v0.5, PHY v0.1, L3 v0.1, TCP v0.1 (partial, still being written), TLS v0.1, SEC (draft). MAC, HIF, MEM, REG, API, and MGT had not landed; they use placeholder rows (Section 12.5, OI-VER-01). |
 
 This document is **specification only**. It contains no source code in any language. Harness behavior is
 described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, as allowed by the charter
@@ -46,35 +46,75 @@ RFC 8174. Every MUST in this document has an ID of the form `EN-VER-NNN`.
 - The choice of simulator, emulator, or test framework vendor. The harness is defined in tool-neutral terms.
   Any toolchain that meets the requirements in this document is conformant.
 
-### 1.3 Device under test (DUT) summary, for orientation only
+### 1.3 Device under test (DUT) summary and VER's position
 
 Eithernet is a NIC-class edge Ethernet device. It terminates TCP/IP and TLS on the device and exposes an
-L4 socket API to an embedded or PC host over PCIe or SPI/QSPI. The verification-relevant decomposition
-(per the module map; ARCH is authoritative and supersedes this) is:
+L4 socket API to an embedded or PC host over PCIe or SPI/QSPI. **ARCH (00) Section 3 is authoritative**
+for the block decomposition, the block diagram, and the hardware/firmware partition. VER uses ARCH's
+fourteen block names and IFC's interface IDs without change:
+
+| ARCH block | Module (file) | VER block testbench |
+|------------|---------------|---------------------|
+| PHY | PHY (10) | TB-PHY |
+| MAC | MAC (11) | TB-MAC |
+| HIF | HIF (12) | TB-HIF |
+| PBM | MEM (13) | TB-PBM |
+| PLT | MEM (13) | TB-PLT |
+| NET | L3 (20) | TB-NET |
+| XPT | TCP (21) | TB-XPT |
+| TLS | TLS (30) | TB-TLS |
+| CRY | SEC (31) | TB-CRY |
+| KEY | SEC (31) | TB-KEY |
+| BOOT | SEC (31) | TB-BOOT |
+| SCE | API (41), provisional (OI-ARCH-01) | TB-SCE |
+| REG | REG (40) | TB-REG |
+| MGT | MGT (42) | TB-MGT |
+
+Internal interfaces are IF-01..IF-27 (IF-25 is reserved for `L2PT`), from the IFC (01) catalog. External
+interfaces are X-01..X-07 (ARCH Section 3.3). The diagram below is a VER **view** of ARCH Section 3.1. It
+shows where the harness attaches; it is not a separate architecture.
 
 ```mermaid
 flowchart LR
-  subgraph Host
-    APP[Host application] --> LIB[Socket library - API]
-    LIB --> DRV[Host driver]
+  subgraph Host["Host (X-03/X-04): real SW or host model"]
+    APP[App / HDRV test driver] --> LIB[Socket library] --> DRV[Host driver]
   end
-  DRV <-- PCIe or SPI/QSPI --> HIF
-  subgraph Eithernet device
-    HIF[HIF: DMA, queues, IRQ] <--> REGB[REG: registers, mailbox]
-    HIF <--> BM[MEM: buffer manager]
-    REGB <--> FW[Firmware / control plane]
-    FW <--> MGT[MGT: config, telemetry]
-    BM <--> MAC
-    MAC <--> PHY[PHY/SerDes/MDIO]
-    MAC <--> L3[L3: IPv4/v6, ARP/ND, ICMP, DHCP, DNS]
-    L3 <--> TCP[TCP/UDP engine]
-    TCP <--> TLS[TLS record/handshake]
-    TLS <--> SEC[SEC: crypto, key store, RNG]
-    TCP <--> BM
-    TLS <--> BM
+  DRV <-->|X-02 PCIe or SPI/QSPI| HIF
+  subgraph DUT["Eithernet device (ARCH 3.1)"]
+    HIF -- IF-13 --- SCE
+    HIF -- IF-14 --- REG
+    REG -- IF-15 --- MGT
+    SCE -- IF-08 --- TLS
+    SCE -- IF-07 --- XPT
+    SCE -- IF-05 --- NET
+    TLS -- IF-07 --- XPT
+    XPT -- IF-04 --- NET
+    NET -- IF-03 --- MAC
+    MAC -- IF-01 --- PHY
+    MGT -- IF-02 --- PHY
+    MGT -- IF-06 --- NET
+    TLS -- IF-09 --- CRY
+    TLS -- IF-10 --- KEY
+    KEY -- IF-11 --- CRY
+    BOOT -- IF-22 --- PLT
+    PBM[(PBM)]
   end
-  PHY <-- Ethernet --> NET[(Network)]
+  PHY <-->|X-01| LINK[Link model / NIM / peers]
+  MON{{VER passive monitors on every IF-NN - EN-IFC-023}} -.-> DUT
+  TRC{{IF-20 trace - owner MGT}} -.-> MON
+  TM{{Test-mode controls: IF-12 rng deterministic seed, IF-17 tmr acceleration}} -.-> DUT
 ```
+
+`EN-VER-067` VER MUST NOT own, drive, or require any device interface in a production build. The harness
+observes every IFC interface through passive monitors (EN-IFC-023), the IF-20 `trace` stream (owned by MGT),
+and external interfaces X-01..X-07. It controls the device only through (a) the external interfaces, as a
+host or a network peer would, and (b) the test-mode controls that their owners define: IF-12 `rng`
+deterministic seeding (owner CRY) and IF-17 `tmr` time acceleration (owner PLT), gated by EN-ARCH-014. At
+BLK level, and only there, harness agents also play the role of a missing neighbor block (active
+initiator/responder) on the block's interfaces.
+
+Platform-service interfaces used by many blocks (IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21, IF-23,
+IF-24, IF-26, IF-27) are instantiated in every block testbench that consumes them (EN-VER-013).
 
 ### 1.4 Normative conventions used here
 
@@ -120,8 +160,9 @@ when the feature is enabled in the build configuration (Section 13.7, feature ta
 
 ## 3. Terminology
 
-ARCH (00) owns the project glossary. Until it lands, VER uses the terms below. Each term will be
-re-aligned to ARCH/IFC naming when those files exist (OI-VER-02).
+ARCH (00) Section 11 owns the project glossary, and VER uses it: block, binding, buffer handle, credit,
+`conn_id`/`sess_id`/`sock_id`/`key_h`, fast/slow path, exception channel, feature tag, build configuration,
+drop point, poisoned descriptor, SQ/CQ, doorbell, test mode. The terms below are VER-specific additions.
 
 | Term | Meaning in VER |
 |------|----------------|
@@ -313,7 +354,7 @@ written in pcapng format with per-packet harness timestamps and direction annota
 |----------|------------|----------------|
 | RTL lint (agreed rule deck) | All RTL blocks | 0 unwaived errors; each waiver has a reviewer and a reason |
 | CDC / RDC analysis | All clock/reset crossings declared in MEM (13) clock/reset plan | 0 unwaived violations; every crossing matches a declared synchronizer scheme |
-| Formal property checking | FIFOs, arbiters, descriptor ring pointer logic (HIF), buffer manager free-list (MEM), TCP sequence-space comparators, key-store access control (SEC), register access permissions (REG) | Listed properties proven, or bounded to the depth in Section 4.5 |
+| Formal property checking | FIFOs, arbiters, descriptor ring pointer logic (HIF), PBM free-list/refcount (MEM), TCP sequence-space comparators, key-store access control (SEC), register access permissions (REG) | Listed properties proven, or bounded to the depth in Section 4.5 |
 | Register-map consistency | REG (40) vs RTL vs DEMU vs host driver headers produced from it | Generated artifacts agree field-by-field (offset, width, reset value, access type) |
 | Spec inspection | Requirements whose method is I | Signed inspection record citing the artifact and the reviewer |
 | Analysis | Requirements whose method is A (e.g. worst-case latency bounds, MTBF, entropy estimation) | Signed analysis record with assumptions, method, result, margin |
@@ -413,54 +454,98 @@ placeholders (OI-VER-02).
 
 #### 5.2.3 Interface BFM catalogue (every internal interface)
 
-The IFC catalog (01-interfaces.md) was **not present** when this draft was written. The interface list
-below is derived from the charter module map and the data/control paths implied by it. Each row uses a
-provisional interface ID `IF-<A>-<B>`. When IFC lands, every row MUST be re-keyed to the IFC interface ID,
-and any IFC interface missing here MUST be added (`EN-VER-016`, OI-VER-03).
+The authoritative interface list is the IFC (01) v0.5 catalog: IF-01..IF-27, with IF-25 reserved for
+`L2PT`. VER owns none of these interfaces (IFC Section 5). For each one, VER provides a BFM agent built
+from the IFC IDL. The agent follows the IFC conventions: channel kinds (Section 2), bindings (3.3), common
+`Status` types and handles (3.5), buffer ownership (3.6), the error model (3.7), credit flow control,
+ordering, idle and reset (3.9), and the link-up `hello`/versioning (3.11). The owner's module file supplies
+field encodings, limits, and owner-range status codes (EN-IFC-003).
+
+`EN-VER-016` When the IFC catalog adds, removes, or re-versions an interface, the BFM catalogue below, and
+the matching agents and assertion sets, MUST be updated before the next nightly regression counts towards
+coverage. An agent MUST check the interface version against the IFC catalog version it was built from.
 
 `EN-VER-017` For every interface in the IFC catalog, the harness MUST provide one BFM agent that can be
-instantiated in active-initiator, active-responder, and passive-monitor modes, plus an assertion set that
-checks the interface's protocol rules as written in IFC. Each assertion MUST trace to an IFC or module
-requirement ID.
+instantiated as active initiator (producer/requester role), active responder (consumer/responder role,
+with backpressure, latency, and error-injection modes), and passive monitor. The harness MUST also provide
+an assertion set that checks the IFC common conventions (below) plus the interface-specific rules. Each
+assertion MUST trace to an EN-IFC-* requirement or an owning-module requirement ID.
 
-| Prov. IF ID | Interface | Owner (IFC row owner; provisional) | Driver role(s) | Monitor role | Transactions | Protocol checks (minimum) |
-|-------------|-----------|-------------------------------------|----------------|--------------|--------------|---------------------------|
-| IF-PHY-MAC | PHY/PCS <-> MAC data path (GMII/XGMII-class, or internal) | PHY | MAC-side driver (TX frames into PHY), PHY-side driver (RX frames into MAC with error/carrier events) | Frame and control-symbol reconstruction both directions | `PhyFrameTxn{data, preamble_ok, err_beats[], ifg_ns}`, `PhyEventTxn{link_up/down, speed, lpi}` | Preamble/SFD framing; minimum IFG; no data while link down; error propagation marks the frame bad; lane alignment (10G); LPI entry/exit rules if EEE is supported |
-| IF-PHY-MDIO | MDIO/MDC management (Clause 22/45) | PHY | Station-management master driver; PHY register-file responder | MDIO frame decode | `MdioTxn{st, op, prtad, devad/regad, data}` | Preamble 32x1; turnaround; MDC frequency limit; Clause 45 address-before-data sequencing |
-| IF-MAC-BM | MAC RX/TX <-> buffer manager (frame buffers, descriptors) | MEM | MAC-side RX writer driver; BM-side allocator responder with exhaustion modes | Buffer alloc/free/write/read tracking | `BufAllocTxn{size, pool} -> {handle or EXHAUSTED}`, `BufWriteTxn{handle, offset, data}`, `BufFreeTxn{handle}` | No use-after-free; no double free; length <= allocated; every allocated handle freed or handed off by test end; ordering of commit vs notify |
-| IF-MAC-L3 | MAC <-> L3 ingress/egress (frames with metadata: VLAN, checksum status, filter result) | MAC | Ingress driver (frames to L3); egress driver (frames from L3 to MAC) | Frame + metadata | `PacketTxn` + `{ethertype, vlan, l3_csum_ok, l4_csum_ok, filter_hit, rss/flow hash}` | Metadata consistent with frame contents; no frames delivered after the filter drops them; ordering per flow preserved; length/padding rules |
-| IF-L3-L4 | L3 <-> TCP/UDP engine (IP datagrams up; segments down with addressing) | L3 | L3-side driver (validated datagrams up); L4-side driver (segments with tuple/route hint down) | Datagram + tuple | `L4DgramTxn{af, src, dst, proto, ttl/hlim, ecn, payload, csum_status}`, `L4SendTxn{tuple, payload, df, tos/tc}` | Only valid, reassembled datagrams go up; ICMP errors relayed to L4 with the quoted tuple; PMTU updates delivered; per-tuple ordering |
-| IF-L3-RES | L3 control services: ARP/ND cache, DHCP lease, DNS resolver API to firmware/TCP | L3 | Request driver (resolve, lease ops); cache responder | Request/response pairs | `ResolveTxn{name/af} -> {addrs[], ttl, status}`, `NeighTxn{ip} -> {mac or PENDING/FAILED}` | Every request completes or times out within its spec bound; cache-entry state machine legal |
-| IF-TCP-TLS | TCP <-> TLS (byte stream per connection both directions, plus connection events) | TCP | TCP-side driver (ciphertext stream + events); TLS-side driver (ciphertext out, flow control) | Per-connection stream reassembly | `StreamTxn{conn_id, seq_off, bytes, push, fin}`, `ConnEventTxn{conn_id, event=ESTABLISHED/RST/CLOSED/...}` | Stream contiguity (no gaps, no overlap with differing content); flow-control credits never negative; no data after FIN/close; conn_id lifecycle legal |
-| IF-TLS-SEC | TLS <-> crypto engines and key store (AEAD, hash, HKDF, ECDHE, signature, RNG requests by key handle) | SEC | TLS-side request driver; SEC-side responder with error/latency modes | Request/response, key-handle usage | `CryptoReqTxn{op, key_handle, iv/nonce, aad, in} -> {out, tag, status}`, `KeyOpTxn{op=derive/import/destroy, handle, policy}` | No plaintext key material crosses the interface (only handles), unless the IFC says otherwise; nonce never reused per key; every request answered; status codes in the defined set |
-| IF-SEC-KS | Crypto engine <-> key store (internal to SEC) | SEC | Engine-side key fetch driver; key-store responder | Key access log | `KeyFetchTxn{handle, requester_id, purpose} -> {granted/denied}` | Access-control policy enforced per handle/purpose; destroyed handles never granted |
-| IF-HIF-BM | HIF DMA engines/queues <-> buffer manager | HIF | DMA-side driver (read/write host-bound buffers); BM responder | DMA transfer log | `DmaTxn{dir, host_addr, dev_handle, len, tag} -> {status}` | Lengths and alignments legal; no DMA to freed buffers; completion after data is visible; error status propagated |
-| IF-HIF-HOST | HIF external: PCIe (TLP level) or SPI/QSPI (transaction level) | HIF | Host-model driver (root complex or SPI master); device-side monitor | TLP or SPI frame decode | `PcieTlpTxn{type, addr, len, tag, data, cpl_status}`, `SpiTxn{cmd, addr, dummy, data, lanes}` | PCIe ordering rules for the TLP types used; completion timeout; MPS/MRRS respected; SPI mode/CPOL/CPHA, chip-select framing, max clock |
-| IF-HIF-Q | HIF queue/doorbell/interrupt model (rings, doorbells, completions, MSI-X/IRQ line) | HIF | Host-side ring producer/consumer driver | Ring-state shadow model | `DescTxn`, `DoorbellTxn{ring, idx}`, `IrqTxn{vector, cause}` | Producer/consumer index wrap; no device read of descriptors beyond the doorbell; interrupt moderation bounds; no lost or spurious completion |
-| IF-REG-FW | REG register block / mailbox <-> firmware (command processor) | REG | Host-side CSR/mailbox driver; firmware-side responder stub (at BLK) | Command/response pairing | `CsrTxn`, `MsgTxn{opcode, tag, payload, status}` | Access types honored (RO/RW/W1C/...); reserved bits read as defined; mailbox ownership handshake; one response per command; unknown opcode -> defined error |
-| IF-FW-STACK | Firmware control plane <-> protocol engines (socket create/bind/connect/listen/close, option set, TLS config) | ARCH (to be assigned) | Firmware-side command driver; engine-side responder | Command/event log | `SockCmdTxn{op, sock_id, args} -> {status}`, `SockEventTxn{sock_id, event}` | Socket state machine legality; every command answered; event ordering per socket |
-| IF-MGT-TEL | MGT configuration/telemetry <-> all blocks (counter read, config apply, error/event reporting) | MGT | MGT-side poll/config driver; block-side counter responder | Counter snapshot log | `CounterReadTxn{block, counter_id} -> {value}`, `ConfigTxn{key, value} -> {status}`, `ErrEventTxn{block, code, severity}` | Counters monotonic (or defined wrap/clear semantics); config apply atomic as specified; error events delivered with source attribution |
-| IF-CLK-RST | MEM clock/reset/power control <-> all blocks | MEM | Reset/power sequencer driver | Reset/power-state monitor | `ResetTxn{domain, type=cold/warm/soft}`, `PwrTxn{domain, state}` | Reset sequencing order; outputs quiescent/defined during reset; no transactions in flight across a power-down without the defined drain |
-| IF-DBG | Debug/trace port (proposed, Section 9) | ARCH | Trace-sink BFM | Trace record decode | `TraceTxn{source, timestamp, event, args}` | Trace ordering per source; no trace output when test mode is locked (if so specified) |
+**Common checks applied to every interface (from IFC conventions):**
+
+| Check ID | Rule | Source |
+|----------|------|--------|
+| AC-01 | No transfer before link-up handshake (`hello` with version, or reset release) | EN-IFC-022 |
+| AC-02 | Major version mismatch -> both sides refuse, `ST_VERSION` on IF-19 | EN-IFC-024 |
+| AC-03 | Producer never sends without credit; consumer returns credit only after freeing the resource | EN-IFC-018 |
+| AC-04 | Every `op` receives exactly one response with the same tag, including on abort/reset (`ST_ABORTED`) | EN-IFC-012 |
+| AC-05 | Responses within the op's stated maximum latency, or a timeout via IF-17 | EN-IFC-017 |
+| AC-06 | FIFO per channel; per-ConnId/SessId/SockId ordering preserved | EN-IFC-019 |
+| AC-07 | No head-of-line blocking across connections sharing a channel | EN-IFC-020 |
+| AC-08 | `BufChain` single ownership: producer never touches a chain after acceptance; failed request returns ownership; no leak | EN-IFC-008, -009, -011 |
+| AC-09 | Shared (refcount > 1) buffers never written | EN-IFC-010 |
+| AC-10 | Stale-generation handle -> `ST_NOT_FOUND` / drop-and-count, no action | EN-IFC-007 |
+| AC-11 | Poisoned element never delivered to host or network; reported on IF-19 | EN-IFC-013 |
+| AC-12 | Every detected protocol violation reported on IF-19 with `if_id` | EN-IFC-014 |
+| AC-13 | On endpoint reset: outstanding ops `ST_ABORTED`, credits reclaimed, chains freed; idle state reached | EN-IFC-021, EN-ARCH-012 |
+| AC-14 | Serialized structs packed, little-endian, `rsvd` zero on write and ignored on read | EN-IFC-006 |
+| AC-15 | Channel counters (transactions, credit stalls, errors) on IF-18 match the monitor's count | EN-IFC-023 |
+| AC-16 | HW_STREAM: data stable while valid && !ready; valid does not depend combinationally on ready (formal) | IFC 3.3 HW_STREAM |
+| AC-17 | Declared CDC only (STA) | EN-IFC-004, EN-ARCH-011 |
+| AC-18 | ISR-context ops never block | EN-IFC-016 |
+
+**Per-interface BFM table:**
+
+| IF | Name | Owner (role) | Initiator BFM plays | Responder BFM plays | Transactions (IFC IDL) | Interface-specific protocol checks (in addition to AC-01..18) |
+|----|------|--------------|---------------------|---------------------|------------------------|------------------------------------------------------------------|
+| IF-01 | phy_mac | PHY (HW) | MAC TX beats into PHY; PHY RX beats into MAC | MAC sink that is always ready; PHY sink | `XferBeat` stream rx/tx; signals link_up, speed, duplex, rx_lpi/tx_lpi | MAC accepts every beat (no flow control); `rx_er` marks the frame bad (EN-PHY-280); no data while link_up=0; /S/ lane alignment; sideband stable around link_up edges; LPI rules (`EEE`) |
+| IF-02 | phy_mgmt | PHY (HW) | MGT issuing mdio_read/write, an_config, link_ctl (incl. loopback modes) | PHY + external-PHY MDIO register file with no-ack mode | ops `mdio_read`, `mdio_write`, `an_config`, `link_ctl`; event `link_change` | One outstanding MDIO op per port; `ST_TIMEOUT` on no response; cl.45 address-before-data; link_change coalescing never loses the final state |
+| IF-03 | mac_net | MAC (HW) | MAC RX frames to NET; NET TX frames to MAC; filter ops | NET sink (ready, stall modes); MAC TX sink with TxDone | stream `RxFrameDesc`, `TxFrameDesc` per queue; event `TxDone`, `link_event`; ops `filter_set`/`filter_clr` | NET keeps ready at line rate in steady state; MAC RX drops are counted when NET stalls; ctrl TX queue not blocked by data; FCS-bad frames dropped by default; filter refcount semantics (EN-L3-004) |
+| IF-04 | net_xpt | NET (Protocol) | NET delivering L4 datagrams up; XPT sending segments down | XPT sink; NET TX sink with tx_status, icmp_ind | stream `L4RxDesc`, `L4TxDesc`; events `TxStatus`, `IcmpInd`, `addr_event`; op `route_query`; post `nbr_confirm` | ctrl class (ACK/RST) never blocked by data; ICMP indications carry the quoted tuple/seq (EN-L3-009); PMTU events for all affected flows (EN-L3-324); neighbor-miss hold queue bounded |
+| IF-05 | net_dns | NET (Protocol) | SCE issuing resolve/cancel | NET resolver stub with scripted answers, timeouts | ops `resolve`, `cancel` | <= `N_DNS_OUTSTANDING`, else `ST_BUSY`; every resolve answered or times out within `timeout_ms`; cancel-after-answer race returns a defined status |
+| IF-06 | net_cfg | NET (Protocol) | MGT issuing addr/route/dhcp/dns config, dumps | NET config stub | ops `addr_add/del`, `dhcp_ctl`, `route_add/del`, `dns_servers_set`, `neigh_dump`/`addr_dump`; events `addr_change`, `net_stats_tick` | Dump cursors complete with no duplicates or omissions under concurrent change; `ST_ADDR_IN_USE` on DAD conflict; events ordered per address |
+| IF-07 | xpt_svc | XPT (Protocol) | SCE/TLS/NET as TSI and UDI clients | XPT model (RM-TCP) at the service boundary | ops `open`, `accept`, `send`, `recv`, `shutdown`, `close`, `abort`, `status`, `setopt`, `udp_*`; post `recv_done`; events `tsi_event`, `udp_event` | `send` accepts <= free space and reports `accepted`; `recv` pull + `recv_done` credit (OI-IFC-05); stream contiguity per ConnId (no gap or overlap); no data after FIN_REACHED; ConnId generation lifecycle; per-connection credits (no HOL) |
+| IF-08 | tls_svc | TLS (Security) | SCE as TLS client: sess_create, connect, listen, accept, data_tx, rx_credit | TLS model (RM-TLS) | ops `sess_create`, `connect`, `listen`, `accept`, `handshake`, `shutdown`, `sess_free`, `key_update`, `get_info`; streams `data_tx`, `data_rx`; post `rx_credit`; events `tx_space`, `sess_event` | No plaintext delivered before handshake_done, except flagged EARLY (0-RTT); credits never negative; TLS grants XPT credit only for free RX space (EN-TLS-140); alert codes in `sess_event` match the RFC 8446 alert sent |
+| IF-09 | cry_job | CRY (Security) | TLS/KEY/BOOT/MGT issuing crypto jobs | CRY model (RM-CRYPTO) with error/latency injection | ops `aead_seal`, `aead_open`, `hash`, `hmac`, `hkdf_*`, `ecdh_keygen`, `ecdh_derive`, `sign`, `verify` | Only `KeyHandle`s, never key bytes (EN-ARCH-013); nonce never reused per key (monitor keeps a per-key nonce set); bulk ring never starves the handshake ring; `ST_HW_ERR` outputs zeroized; results bit-exact with RM-CRYPTO |
+| IF-10 | key_svc | KEY (Security) | TLS/BOOT/MGT key operations | KEY policy model | ops `key_import`, `key_generate`, `key_destroy`, `key_persist`, `trust_*`, `counter_read/inc` | Policy enforced (`ST_PERM`); destroyed handles never usable; slot exhaustion `ST_LIMIT`; counters monotonic (EN-SEC-027) |
+| IF-11 | key_cry | KEY (Security) | KEY delivering secret material (BLK only) | CRY key-register sink (BLK only) | op `key_fetch`; post `key_store` | Pre-silicon only (EN-IFC-025, OI-VER-27): material flows only KEY<->CRY; usage matches policy; monitor not instantiated in production-lifecycle configurations |
+| IF-12 | rng | CRY (Security) | NET/XPT/TLS/KEY/BOOT requesting bytes | DRBG model, deterministic in test mode | op `get(nbytes <= 64)` | One outstanding request per consumer; `ST_AGAIN` during reseed; `ST_HW_ERR` + IF-19 FATAL on health failure; **test-mode control**: seeded deterministic output (EN-VER-067; OI-VER-08) |
+| IF-13 | hif_sce | HIF (HW) | HIF (host queues) towards SCE; SCE completions | SCE model; HIF model | streams/posts/events for submission/completion queues, socket data rings, doorbells (HIF 12 detail) | Ring index wrap; no consumption beyond the doorbell; completion after data visibility; no lost or spurious completion; per-socket credits |
+| IF-14 | hif_reg | REG (Host SW) | HIF forwarding host register accesses | REG register model (RM-REG) | op reg access (read/write, byte enables) | Access types (RO/RW/W1C/RC/SC) honored; reserved bits; unmapped -> defined response; locked registers per privilege (EN-SEC-039, pending) |
+| IF-15 | mgt_cmd | MGT (Host SW) | REG dispatching mailbox commands | MGT command model | ops (commands/responses), events (REG 40 encoding, MGT 42 semantics) | One response per command; unknown opcode -> defined error; malformed command fails with no side effects (EN-SEC-111) |
+| IF-16 | buf | PBM (HW) | MAC/HIF/NET/XPT/TLS/CRY/SCE/MGT alloc/ref/free/read/write | PBM model (RM-PBM) with exhaustion and pool-pressure modes | ops alloc/free/ref/read/write; signal pool pressure | Refcount correctness; no use-after-free; no double free; CTRL pool reservation (EN-ARCH-009); per-owner accounting returns to baseline (EN-VER-007 c) |
+| IF-17 | tmr | PLT (HW) | NET/XPT/TLS/SCE/MGT arm/cancel; MGT utc_set | Timer model in harness time | ops arm/cancel, `utc_now`, `utc_set`; event expire | Expiry not before the deadline and within the granularity (baseline 10 us); cancel-vs-expire race defined; `trusted=false` until set; **test-mode control**: time-acceleration factor (OI-VER-09) |
+| IF-18 | cfg | PLT (HW) | REG/MGT CSR master | Block CSR slave models | reg read/write | Slave error -> `ST_INVAL`/`ST_PERM`; bus timeout -> `ST_HW_ERR` + IF-19; reset values |
+| IF-19 | evt | MGT (Host SW) | Any block reporting | MGT sink with overflow mode | event `EvtRecord`; signal `fatal` | Overflow increments the dropped-events counter; FATAL always asserts `fatal`; `if_id`/`block`/`ctx` attribution correct |
+| IF-20 | trace | MGT (Host SW) | Block taps (BLK) | Trace sink (VER consumer) | stream `TraceRecord` | Disabled in production lifecycle unless SEC-enabled (EN-IFC-026); never carries plaintext/key payload; loss counted |
+| IF-21 | crp | PLT (HW) | Reset/power sequencer | Block ack models | signals reset/clock-enable/power, acks | Reset ordering per MEM; idle state at reset (EN-ARCH-012); no transaction across power-down without drain |
+| IF-22 | boot | BOOT (Security) | PLT/MGT boot and update requests | BOOT model | ops, signals (boot sequencing, firmware update, measurement) | No block other than BOOT/PLT/CRY/KEY (+ HIF identity) out of reset before authentication (EN-ARCH-007); update state machine per SEC Section 10 |
+| IF-23 | hif_irq | HIF (HW) | SCE/MGT/REG notification requests | HIF interrupt model | post, signal | Host-only (EN-IFC-027); moderation bounds; no lost notification |
+| IF-24 | nvm | PLT (HW) | BOOT/KEY/MGT flash ops | Flash model with power-loss and bit-error injection | op read/write/erase | Atomicity per owner; power-loss behavior (FC-12, FC-18) |
+| IF-26 | cpu_irq | PLT (HW) | RTL blocks raising interrupts | Interrupt-controller model | signal | Level/pulse semantics; no lost interrupt; mask/unmask with pending |
+| IF-27 | i2c | PLT (HW) | MGT I2C transactions (SFP EEPROM/DDM, sensors) | I2C device models (SFP 0xA0/0xA2) with NAK/clock-stretch | op | NAK -> defined status; clock stretching; bus-hang recovery |
+| (IF-25) | l2pt (reserved) | MAC (HW) | - | - | - | Agent added when `L2PT` is specified (OI-ARCH-09) |
+| X-02 | Host bus (external) | HIF/REG | Host model: PCIe root complex (TLPs) or SPI/QSPI master | Device-side monitor | `PcieTlpTxn`, `SpiTxn` | PCIe ordering, completion timeout, MPS/MRRS; SPI mode/CPOL/CPHA, CS framing, CRC, max SCLK 50 MHz (ARCH 8.1) |
+| X-01 | Ethernet medium | PHY | Line-side symbol BFM / link partner | Link model | Symbols/frames, AN pages | 802.3 conformance (CS-ETH) |
 
 #### 5.2.4 Block testbench inventory
 
-| Block TB | DUT | Agents (active A / passive P / responder R) | Reference model | Key golden sources |
-|----------|-----|---------------------------------------------|-----------------|--------------------|
-| TB-PHY | PCS/PMA, auto-negotiation, MDIO register file | IF-PHY-MAC (A,R), IF-PHY-MDIO (A), line-side serial/symbol BFM (A), IF-CLK-RST (A) | 802.3 PCS encode/decode model, AN arbitration state machine model | 802.3 Clause 36/49 code tables, AN state diagrams |
-| TB-MAC | MAC RX/TX, filtering, VLAN, PAUSE/PFC, statistics | IF-PHY-MAC (A,R), IF-MAC-BM (R), IF-MAC-L3 (A,R), IF-MGT-TEL (A) | Frame-level MAC model: FCS, filter tables, VLAN insert/strip, PAUSE timing, counters | 802.3 FCS vectors, Annex 31B PAUSE timing |
-| TB-HIF | DMA, rings, doorbells, interrupts, PCIe/SPI endpoint | IF-HIF-HOST (A), IF-HIF-Q (A), IF-HIF-BM (R), IF-REG-FW (P) | Ring-state model, host-memory model with access checker, TLP ordering model | PCIe ordering table; REG/HIF descriptor layouts |
-| TB-MEM | Buffer manager, pools, clock/reset/power controller | IF-MAC-BM (A), IF-HIF-BM (A), IF-TCP/TLS-BM (A), IF-CLK-RST (A) | Free-list/ownership model with per-handle state | n/a (spec-derived) |
-| TB-L3 | IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS | IF-MAC-L3 (A,R), IF-L3-L4 (A,R), IF-L3-RES (A), IF-MGT-TEL (A) | Host-requirements IP model (RFC 1122/8200), ND/ARP cache state machines, DHCP client state machine, DNS resolver model | RFC examples; captured conformance vectors (Section 13.4) |
-| TB-TCP | TCP/UDP engine, connection table, timers, CC | IF-L3-L4 (A,R), IF-TCP-TLS (A,R), IF-FW-STACK (A), IF-TCP-BM (R), IF-MGT-TEL (A) | RFC 9293 state machine + data-transfer model, RTO (RFC 6298), CC model (NewReno/CUBIC as specified), SACK scoreboard | RFC 9293 event-processing text; packetdrill-style scripted scenarios (described as tables, Section 13.4) |
-| TB-TLS | Record layer, handshake engine | IF-TCP-TLS (A,R), IF-TLS-SEC (R or real SEC), IF-FW-STACK (A) | TLS 1.3 state machine + key schedule model; record protection model | RFC 8448 traces; Wycheproof; tlsfuzzer scenarios |
-| TB-SEC | AEAD/hash/ECC/RNG engines, key store, secure boot, FW update | IF-TLS-SEC (A), IF-SEC-KS (A,P), IF-REG-FW (A), IF-CLK-RST (A) | Bit-exact crypto reference (independent implementation, Section 13.3), key-policy model | NIST CAVP/ACVP, Wycheproof, RFC 8439/7748/8032 vectors, SP 800-90A DRBG vectors |
-| TB-REG | Register block, mailbox | IF-REG-FW (A,R), IF-HIF-HOST (A) | Register model generated from the machine-readable map | REG (40) |
-| TB-FW-* | Firmware components on an instruction-set simulator or host build, with hardware abstracted by BFMs | IF-REG-FW (A), IF-FW-STACK (A,R), IF-MGT-TEL (A) | Command-protocol model | REG/API/MGT |
-
-`EN-VER-018` A block testbench MUST exist for every block that ARCH defines as having at least one IFC
-interface. A block with no testbench MUST be listed in the sign-off record with the reason and with the
-higher level that covers it.
+| Block TB | DUT (ARCH block) | Agents (A = active initiator, R = responder, P = passive) | Reference model | Key golden sources |
+|----------|------------------|------------------------------------------------------------|-----------------|--------------------|
+| TB-PHY | PHY: PCS/PMA, AN, LSM, MDIO, loopback/PRBS | IF-01 (A,R), IF-02 (A), X-01 line-side (A), IF-18 (A), IF-19 (R), IF-21 (A), IF-26 (R) | RM-PCS (802.3 encode/decode, AN arbitration, LSM table) | 802.3 cl.36/37/49 tables; PHY Section 13 hooks |
+| TB-MAC | MAC RX/TX, filters, VLAN, PAUSE/PFC, stats | IF-01 (A,R), IF-03 (A,R), IF-16 (R), IF-18 (A), IF-19 (R), IF-21 (A) | RM-ETH | 802.3 FCS vectors, Annex 31B |
+| TB-HIF | PCIe/SPI endpoint, DMA, queues, IRQ | X-02 (A), IF-13 (A,R), IF-14 (R), IF-16 (R), IF-23 (A), IF-18, IF-19, IF-21 | RM-HIF, host-memory model | PCIe ordering rules; HIF/REG layouts |
+| TB-PBM | Packet buffer manager | IF-16 (A from N requesters), IF-18, IF-19, IF-21 | RM-PBM | - |
+| TB-PLT | Clocks/reset/power, timers, CSR fabric, NVM, I2C, interrupt controller | IF-17 (A), IF-18 (A), IF-21 (P), IF-22 (R), IF-24 (A), IF-26 (A), IF-27 (A) | Timer model, reset-sequence model | MEM (13) tables |
+| TB-NET | IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS | IF-03 (A,R), IF-04 (A,R), IF-05 (A), IF-06 (A), IF-07 (R, internal DHCP/DNS clients), IF-12 (R), IF-16 (R), IF-17 (R) | RM-IP, RM-ND | RFC examples; L3 state tables |
+| TB-XPT | TCP/UDP engine | IF-04 (A,R), IF-07 (A), IF-12 (R), IF-16 (R), IF-17 (R), IF-18, IF-19 | RM-TCP | TCP (21) state/event table; scripted scenarios |
+| TB-TLS | Record layer + handshake | IF-08 (A), IF-07 (R), IF-09 (R or real CRY), IF-10 (R), IF-12 (R), IF-16 (R), IF-17 (R) | RM-TLS | RFC 8448; Wycheproof; x509-limbo; tlsfuzzer |
+| TB-CRY | AEAD/hash/PKA/TRNG/DRBG | IF-09 (A), IF-11 (A), IF-12 (A), IF-16 (R), IF-19 (R) | RM-CRYPTO | CAVP/ACVP, Wycheproof, RFC vectors, SP 800-90A |
+| TB-KEY | Key store, trust anchors, counters | IF-10 (A), IF-11 (R), IF-24 (R), IF-19 (R) | Key-policy model | SEC Section 6 |
+| TB-BOOT | Boot ROM/BL2 flow, FW update, lifecycle | IF-22 (A), IF-09 (R), IF-10 (R), IF-24 (R, flash model) | Boot/update state model | SEC Sections 8-10 |
+| TB-SCE | Socket command engine | IF-13 (A,R), IF-07 (R), IF-08 (R), IF-05 (R), IF-16 (R), IF-23 (R) | RM-SOCK | API (41) when landed |
+| TB-REG | Register file + mailbox | IF-14 (A), IF-15 (R), IF-18 (A) | RM-REG | REG (40) |
+| TB-MGT | Management firmware | IF-15 (A), IF-19 (A), IF-20 (A), IF-02 (R), IF-06 (R), IF-18 (R), IF-22 (R), IF-27 (R) | Command/telemetry model | MGT (42) |
 
 ### 5.3 Device level (DEV)
 
@@ -475,7 +560,7 @@ flowchart LR
     HMEM[(Host memory model + access checker)]
     HBUS <--> HMEM
   end
-  HBUS <-->|IF-HIF-HOST| DUT[Eithernet device: RTL + firmware]
+  HBUS <-->|X-02| DUT[Eithernet device: RTL + firmware]
   DUT <-->|line side| LINK[PHY/link model: serial or xMII-level]
   LINK <--> NIM[Network impairment model]
   NIM <--> PEERS[Virtual peers: reference TCP/IP+TLS stack instances, ARP/ND/DHCP/DNS servers]
@@ -670,7 +755,7 @@ and the owning module's exclusion statement as evidence.
   HRR, client authentication, compatibility mode), with the DUT's RNG and ephemeral keys forced to the trace
   values through the deterministic test mode (Section 9). Every intermediate secret and every record
   matches byte-for-byte.
-- **Key schedule.** HKDF-Expand-Label outputs are checked at the IF-TLS-SEC boundary (BLK) against the
+- **Key schedule.** HKDF-Expand-Label outputs are checked at the IF-09 `cry_job` boundary (BLK) against the
   reference key schedule.
 - **Negative.** Wycheproof AEAD/ECDH/ECDSA/EdDSA vectors at TB-SEC; tlsfuzzer and TLS-Anvil scenarios at
   CONF (alerts, malformed extensions, illegal state transitions, downgrade sentinel, record size limits).
@@ -900,6 +985,7 @@ flowchart LR
 | BoringSSL (current) | TLS library | client + server | M | M | M | O | M |
 | wolfSSL (current) | TLS library | client + server | M | O | M | M | M |
 | Mbed TLS 3.x | TLS library | client + server | M | O | M | M | M |
+| Go crypto/tls (current) | TLS library | client + server | M | M | M | O | M (required by EN-TLS-162) |
 | GnuTLS / rustls / NSS | TLS library | client + server | O | O | O | O | O |
 | Switch vendor A 1G/10G | Switch | L2 transit | M | M | - | - | M |
 | Switch vendor B 1G/10G | Switch | L2 transit | M | M | - | - | M |
@@ -1006,12 +1092,12 @@ that depend on a DFT item are marked `blocked-dft` in the conformance matrix.
 
 | DFT ID | Proposal | Proposed owner(s) | Why VER needs it | Security guard | OI |
 |--------|----------|-------------------|------------------|----------------|----|
-| DFT-01 | **Loopback modes**: (a) PHY near-end PCS loopback, (b) PHY far-end (line) loopback, (c) MAC internal loopback (TX->RX before PHY), (d) host-interface DMA loopback (TX ring -> RX ring without the MAC), (e) L3/L4 local loopback (socket-to-socket on device) | PHY, MAC, HIF, L3 | Isolate faults by layer at DEV and PSI; bring-up without a peer; BIST at boot | Not security-sensitive, but MUST NOT be enabled while the device is passing production traffic unless explicitly commanded | OI-VER-04 |
+| DFT-01 | **Loopback modes**: (a) PHY PCS near-end, PMA near-end, PCS far-end, and external-PHY loopback (**accepted**: EN-PHY-220..222, IF-02 `link_ctl`); (b) MAC internal loopback, TX->RX before PHY (MAC 11 Section 11, pending); (c) host-interface DMA loopback, TX ring -> RX ring without the MAC (HIF); (d) on-device socket loopback, socket-to-socket through NET/XPT | PHY (done), MAC, HIF, NET/XPT | Isolate faults by layer at DEV and PSI; bring-up without a peer; boot BIST | Not security-sensitive, but MUST NOT be entered while production traffic flows unless explicitly commanded; a loopback change drops the link (EN-PHY-222) | OI-VER-04 |
 | DFT-02 | **Counters**: per-port MAC RMON-class counters (802.3 Clause 30 / RFC 2819 set), per-protocol L3/L4 MIB-style counters (RFC 4293 IP-MIB, RFC 4022 TCP-MIB subsets), per-connection TCP stats (retransmits, RTT, cwnd, dup ACKs, SACK blocks), TLS counters (handshakes ok/failed per alert, records in/out, decrypt failures), BM pool high-water marks, DMA error counters, ECC corrected/uncorrected counters; all with defined width, wrap, and clear-on-read semantics | MAC, L3, TCP, TLS, MEM, HIF, MGT | Oracle O4; PERF diagnostics; correlation of pre/post silicon | Counters must not leak secret-dependent timing beyond the threat model | OI-VER-05 |
 | DFT-03 | **Error-injection registers**: single/double-bit ECC injection per memory instance; forced DMA error on the next N transfers; forced crypto-engine error/tag-fail; forced RNG health-test failure; forced buffer-allocation failure; forced FCS error on the next TX frame; forced mailbox timeout | MEM, HIF, SEC, MAC, REG | FI at DEV/PSI, where BFM error modes are unavailable | Writable only in test mode (Section 9.2); readable status always | OI-VER-06 |
-| DFT-04 | **Debug/trace port** (IF-DBG): timestamped event trace of block-level events (state transitions, drops with reason codes, timer expiries, firmware log), with a selectable source mask, exported via the host interface (trace ring) and an optional dedicated pin interface | ARCH (owner of the cross-cutting mechanism), all blocks emit | Post-silicon visibility of internal interfaces (EN-VER-019); triage | Trace content must never include key material or plaintext; trace enable gated by MGT privilege; full trace only in test mode | OI-VER-07 |
-| DFT-05 | **Deterministic RNG / known-answer mode**: in test mode, the DRBG can be instantiated with a host-supplied seed and ephemeral (EC)DHE private keys can be injected, for RFC 8448 replay and reproducibility | SEC | RFC 8448 byte-exact tests (EN-VER-029); reproducible TLS failures | Only in test mode; entering test mode zeroizes the key store and marks the device as "test" until a full reset; attestation/identity keys unusable in test mode | OI-VER-08 |
-| DFT-06 | **Time/timer acceleration**: a test-mode time scale factor (e.g. 1x..1000x) applied to protocol timers (TCP RTO/persist/keepalive/TIME-WAIT, ARP/ND aging, DHCP lease timers, DNS TTL, reassembly timeouts), or a host-steppable virtual clock | TCP, L3, MEM | Long-timer conformance (2 h keepalive, 1-day leases, 2MSL) within CI budgets | Test mode only; time scale reported in telemetry | OI-VER-09 |
+| DFT-04 | **Debug/trace**: IF-20 `trace` (owner MGT) exists in IFC with `TraceRecord {block, if_id, channel, kind, handle, len, timestamp}`, lossy with loss counts, and SEC-gated in production (EN-IFC-026). VER additionally asks for: a test-mode lossless (backpressure) option, the same timestamp base as IF-19, per-block source masks, and export via a host trace ring and X-07 | MGT (IF-20 owner); all blocks emit | Post-silicon visibility of internal interfaces (EN-VER-019); triage | Already gated by EN-IFC-026; never carries plaintext or keys | OI-VER-07 |
+| DFT-05 | **Deterministic RNG / known-answer mode** on IF-12 `rng` (IFC lists "test mode: deterministic, seeded" as a VER ask): the DRBG is instantiated from a harness-supplied seed, and ephemeral (EC)DHE private keys can be injected through IF-10 `key_import` as EPHEMERAL keys, for RFC 8448 replay and reproducibility | CRY/KEY (SEC) | RFC 8448 byte-exact tests (EN-VER-029); reproducible TLS failures | Test mode only (EN-ARCH-014); entering it zeroizes KEY and sets a sticky taint until POR; identity/credential keys unusable while tainted; reflected in attestation | OI-VER-08 |
+| DFT-06 | **Time acceleration** on IF-17 `tmr` (IFC lists it as a VER ask): a test-mode factor (1x..1000x) applied to timers armed through IF-17 by NET, XPT, TLS, SCE, MGT (RTO/persist/keepalive/TIME-WAIT, neighbor aging, DHCP leases, DNS TTL, reassembly, handshake timeout); `utc_now` reports `trusted=false` while accelerated; or a harness-steppable virtual clock on P-SIM/P-EMU | PLT (IF-17 owner); NET, XPT, TLS confirm all protocol timers use IF-17 | Long-timer conformance (2 h keepalive, 1-day leases, 2MSL) within CI budgets | Test mode only; the factor is visible in telemetry | OI-VER-09 |
 | DFT-07 | **Internal-state observability**: read-only snapshot commands for: connection table entry (state, snd/rcv seq vars, windows, timers), ARP/ND cache, DHCP state, buffer-pool occupancy with per-owner accounting, socket table, TLS session state (no secrets) | TCP, L3, MEM, TLS, MGT (command path), REG (opcode) | End-of-test leak checks (EN-VER-007 c) on hardware; triage | Secrets excluded by construction; available in production at a privilege level MGT defines | OI-VER-10 |
 | DFT-08 | **Drop-reason codes**: every packet drop in any block attributed to an enumerated reason code, counted and traceable | MAC, L3, TCP, TLS, MEM | Oracle O4; fuzz triage | None | OI-VER-05 |
 | DFT-09 | **Firmware assertions and fatal-error record**: persistent crash record (PC, cause, block, last trace entries) readable after recovery | MGT, MEM | Triage of FI and soak failures | No secrets in record | OI-VER-14 |
@@ -1072,27 +1158,30 @@ metric passes when the median meets the target and no trial is below 90% of the 
 
 ### 10.3 Proposed performance targets (pending ARCH/Scott confirmation)
 
-No sibling spec defined performance numbers at the time of drafting. The targets below are **VER
-proposals**, chosen as plausible for a 1G-baseline NIC-class device with an optional 10G variant, a
-reference PC host on PCIe, and a reference MCU host (about 200 MHz Cortex-M7 class) on QSPI. They become
-binding only when ARCH (or Scott) adopts them as requirements (OI-VER-11). Until then, PERF verdicts are
-reported as "measured vs proposed".
+Binding sources so far: EN-ARCH-004 (fast path sustains full-duplex line rate for plain TCP with
+MSS >= 1460, and for TLS 1.3 AES-128-GCM with 16 KiB records, aggregated over all connections), ARCH
+scaling parameters (`N_SOCK` = 64, `N_TLS` = 16 baseline; SPI SCLK <= 50 MHz, so QSPI is at most 200 Mb/s
+raw), EN-PHY-260 (PHY line rate for 64..9600 B frames), and TLS (30) Section 16 (1 Gb/s aggregate AES-GCM;
+>= 50 full handshakes/s; >= 200 resumptions/s). The remaining numbers below are **VER proposals**. They
+become binding only when ARCH or Scott adopts them as requirements with IDs (OI-VER-11). Until then,
+PERF verdicts for them are reported as "measured vs proposed". The reference MCU host is assumed to be a
+Cortex-M7 class at about 200 MHz on QSPI at 50 MHz.
 
-| Metric | 1G / PCIe host | 10G / PCIe host (`10G`) | 1G / QSPI MCU host | Notes |
-|--------|----------------|------------------------|---------------------|-------|
-| PM-01 L2 throughput, 64 B | 100% line rate (1.488 Mfps) | >= 95% line rate | n/a (host-bound) | MAC loopback path |
-| PM-01 L2 throughput, 1518 B | 100% | 100% | n/a | |
-| PM-03 latency wire-to-host p99 (1518 B, 10% load) | <= 20 us | <= 10 us | <= 200 us | Excludes host OS scheduling |
-| PM-04 single TCP connection goodput | >= 940 Mb/s each direction | >= 9.0 Gb/s | >= 50 Mb/s (bus-limited; QSPI at 100 MHz ~ 400 Mb/s raw) | IMP-LAN |
-| PM-05 aggregate TCP goodput, 64 connections | >= 940 Mb/s | >= 9.3 Gb/s | >= 50 Mb/s | |
-| PM-06 TLS 1.3 AES-128-GCM goodput | >= 900 Mb/s | >= 8.0 Gb/s | >= 45 Mb/s | Hardware AEAD assumed |
-| PM-07 TCP connection rate | >= 10,000 conn/s | >= 20,000 conn/s | >= 1,000 conn/s | |
-| PM-08 TLS 1.3 full handshakes (X25519 + ECDSA P-256 server cert) | >= 500 hs/s | >= 1,000 hs/s | >= 100 hs/s | Depends on SEC ECC engine |
-| PM-09 concurrent TCP connections | >= 1,024 | >= 4,096 | >= 64 | Must equal the connection-table size in TCP spec |
-| PM-09 concurrent TLS sessions | >= 256 | >= 1,024 | >= 16 | Key-store/session-memory bound |
-| PM-10 small-message RTT device<->host | <= 10 us | <= 10 us | <= 100 us | |
-| PM-11 host CPU at PM-04 | <= 10% of one core | <= 30% of one core | <= 50% MCU | The offload's raison d'etre |
-| PM-13 cold boot to DHCP lease | <= 3 s (excl. server delay) | same | same | |
+| Metric | 1G / PCIe host | 10G / PCIe host (`10G`) | 1G / QSPI MCU host | Source |
+|--------|----------------|------------------------|---------------------|--------|
+| PM-01 L2 throughput, 64 B and 1518 B (and 9000 B `JUMBO`) | 100% line rate, 0 loss | 100% line rate, 0 loss | n/a (host-bound) | EN-PHY-260 (PHY); MAC path proposed |
+| PM-03 latency wire-to-host p99 (1518 B, 10% load) | <= 20 us | <= 10 us | <= 300 us | Proposed |
+| PM-04 single TCP connection goodput (MSS 1460) | >= 940 Mb/s each direction simultaneously | >= 9.4 Gb/s | >= 120 Mb/s (about 60% of QSPI raw) | EN-ARCH-004 (aggregate); single-connection proposed |
+| PM-05 aggregate TCP goodput, 1 / 16 / `N_SOCK` connections | >= 940 Mb/s each direction | >= 9.4 Gb/s | >= 120 Mb/s | EN-ARCH-004 |
+| PM-06 TLS 1.3 AES-128-GCM goodput, 16 KiB records, aggregate | >= 920 Mb/s each direction | >= 9.2 Gb/s | >= 110 Mb/s | EN-ARCH-004; TLS Section 16 |
+| PM-07 TCP connection rate | >= 5,000 conn/s | >= 10,000 conn/s | >= 500 conn/s | Proposed |
+| PM-08 TLS 1.3 full handshakes/s (X25519 + ECDSA P-256 cert, server role, 8 concurrent) | >= 50 hs/s | >= 50 hs/s (PKA-bound) | >= 50 hs/s | TLS Section 16 (TF-TLS-08 asks for an ID) |
+| PM-08b TLS 1.3 PSK-DHE resumptions/s | >= 200/s | >= 200/s | >= 200/s | TLS Section 16 |
+| PM-09 concurrent TCP connections sustained | = `N_SOCK` (64 baseline) | = `N_SOCK` | = `N_SOCK` | ARCH 7.5 |
+| PM-09b concurrent TLS sessions sustained | = `N_TLS` (16 baseline) | = `N_TLS` | = `N_TLS` | ARCH 7.5 (TF-TLS-01) |
+| PM-10 small-message RTT device<->host (64 B) | <= 10 us | <= 10 us | <= 100 us | Proposed |
+| PM-11 host CPU at PM-04 rate | <= 10% of one core | <= 30% of one core | <= 50% of the MCU | Proposed |
+| PM-13 cold boot to DHCP lease (excluding server delay) | <= 3 s | <= 3 s | <= 3 s | Proposed |
 
 ### 10.4 Stress tests
 
@@ -1149,7 +1238,7 @@ until the module lands), and every illegal bin MUST trace to the requirement tha
 The bins below are VER's proposal. Concrete values (table sizes, option sets, cipher suites) are
 adjusted to match the owning module's spec as it lands (OI-VER-01).
 
-**CG-PHY-01: link and auto-negotiation** (sample: IF-PHY-MAC link events, MDIO monitor)
+**CG-PHY-01: link and auto-negotiation** (sample: IF-01 signals, IF-02 `link_change` events)
 
 | Coverpoint | Bins |
 |------------|------|
@@ -1159,7 +1248,7 @@ adjusted to match the owning module's spec as it lands (OI-VER-01).
 | link_event | up, down, flap_short (<100 ms), flap_long |
 | cross | speed x an_result; link_event x (traffic_active yes/no) |
 
-**CG-MAC-01: frame characteristics** (sample: IF-MAC-L3 and IF-PHY-MAC monitors, both directions)
+**CG-MAC-01: frame characteristics** (sample: IF-03 and IF-01 monitors, both directions)
 
 | Coverpoint | Bins |
 |------------|------|
@@ -1173,7 +1262,7 @@ adjusted to match the owning module's spec as it lands (OI-VER-01).
 **CG-MAC-02: flow control** - PAUSE received with quanta 0/1/max/random while TX is busy or idle; PAUSE
 transmitted at RX buffer thresholds; PFC per priority (`PFC`).
 
-**CG-L3-01: IPv4 header and fragmentation** (sample: IF-MAC-L3 ingress)
+**CG-L3-01: IPv4 header and fragmentation** (sample: IF-03 rx)
 
 | Coverpoint | Bins |
 |------------|------|
@@ -1285,7 +1374,7 @@ sessions interleaved).
 **CG-SEC-02: key store** - handle lifecycle (create, use, export-attempt, destroy, use-after-destroy),
 policy (purpose mismatch, requester mismatch), slot exhaustion.
 
-**CG-HIF-01: queues and descriptors** (sample: IF-HIF-Q monitor)
+**CG-HIF-01: queues and descriptors** (sample: IF-13 monitor and X-02 host model)
 
 | Coverpoint | Bins |
 |------------|------|
@@ -1300,7 +1389,7 @@ policy (purpose mismatch, requester mismatch), slot exhaustion.
 **CG-HIF-02: host bus** - PCIe TLP types used x completion status (SC, UR, CA, timeout) x MPS/MRRS
 settings; SPI mode x lanes (1/2/4) x clock frequency classes x transfer length.
 
-**CG-MEM-01: buffer manager** - pool occupancy (0, low, high-water, exhausted, recovery), alloc size classes,
+**CG-PBM-01: packet buffer manager (IF-16)** - per pool (RX_INGRESS, TX, SOCK, CTRL): occupancy (0, low, high-water, exhausted, recovery), alloc size classes,
 owner (MAC RX, HIF TX, TCP reassembly, TLS), free ordering (LIFO, FIFO, random), crossed with concurrent
 requesters.
 
@@ -1445,15 +1534,15 @@ before the content. When the file lands, the placeholder is replaced by one row 
 
 | req_id | module | summary | method | level | test_ids | status |
 |--------|--------|---------|--------|-------|----------|--------|
-| EN-PHY-* | PHY | All PHY/PCS/MDIO/AN requirements | T, A (jitter/BER), I | STA, BLK, DEV, CONF (CS-ETH), PSI | VT-BLK-PHY-*, VT-CONF-PHY-*, VT-PSI-PHY-* | untraced (file absent) |
+| EN-IFC-*, EN-PHY-*, EN-ARCH-* | IFC, PHY, ARCH | Landed: traced in Appendix A | - | - | - | - |
 | EN-MAC-* | MAC | Framing, FCS, filtering, VLAN, PAUSE/PFC, counters | T, I | STA, BLK, DEV, CONF (CS-ETH), IOP (switch) | VT-BLK-MAC-*, VT-CONF-MAC-* | untraced (file absent) |
 | EN-HIF-* | HIF | PCIe/SPI/QSPI, DMA, queues, doorbells, IRQ | T, A (ordering), I | STA (formal ring), BLK, DEV, HDRV, FI, PSI | VT-BLK-HIF-*, VT-HDRV-HIF-* | untraced (file absent) |
 | EN-MEM-* | MEM | PBM, PLT: clocks/reset/power, timers, CSR bus, NVM, CPU subsystem | T, A (CDC), I | STA, BLK, DEV, FI, PSI | VT-BLK-MEM-*, VT-FI-MEM-* | untraced (file absent) |
-| EN-TCP-* | TCP | XPT: TCP/UDP engine, connection table, timers, CC | T, A | BLK, DEV, CONF (CS-TCP/UDP), IOP, FI, PERF | VT-BLK-TCP-*, VT-CONF-TCP-* | untraced (file absent) |
+| EN-TCP-* (remainder) | TCP | XPT: sections not yet written at drafting (counters, UDP, timers, CC, limits); present IDs are in Appendix A | T, A | BLK, DEV, CONF (CS-TCP/UDP), IOP, FI, PERF | VT-BLK-TCP-*, VT-CONF-TCP-* | untraced (file partial, OI-VER-28) |
 | EN-REG-* | REG | Register map, mailbox protocol | T, I | STA (map consistency), BLK, HDRV, DEV | VT-BLK-REG-*, VT-HDRV-REG-* | untraced (file absent) |
 | EN-API-* | API | Socket API, host library contract, driver model, SCE (per OI-ARCH-01) | T, I | HDRV, DEV, IOP | VT-HDRV-API-* | untraced (file absent) |
 | EN-MGT-* | MGT | Config, telemetry, errors, trace (IF-19/IF-20) | T, I | BLK, DEV, HDRV, FI | VT-DEV-MGT-*, VT-HDRV-MGT-* | untraced (file absent) |
-| EN-IFC-* | IFC | Interface conventions and per-interface contracts | T (assertions), I | STA, BLK, DEV | VT-BLK-IFC-* (assertion sets per IF) | untraced (no IDs yet in IFC v0.1) |
+| EN-MAC-245, EN-MEM-160 (cited by PHY) | MAC, MEM | Cited by PHY before their files landed | T, A | BLK, STA | VT-BLK-MAC-0245, VA-MEM-0160 | untraced (file absent) |
 
 The populated rows for the modules that have landed (ARCH, L3, TLS, SEC) are in **Appendix A**.
 
@@ -1593,7 +1682,7 @@ requirement coverage, by more than 0.5% in the next nightly MUST be flagged to i
 
 ### 13.7 Feature tags and build-configuration-driven selection
 
-The tags come from ARCH Section 2: `10G`, `PCIE`, `QSPI`, `TLS12`, `TFO`, `JUMBO`, `L2PT`. VER additionally
+The tags come from ARCH Section 2: `10G`, `PCIE`, `QSPI`, `TLS12`, `TFO`, `JUMBO`, `L2PT`. PHY uses `FEAT_EEE` and TLS uses `FEAT_TLS12`; VER maps these to `EEE` and `TLS12` (OI-VER-23). VER additionally
 uses the derived pseudo-tags `IPV4`, `IPV6`, `DHCP4`, `DHCP6`, `DNS`, `TCP`, `UDP`, `TLS13`, `PFC`. These are
 always on in the baseline, but stay as tags so that suites can be selected.
 
@@ -1705,4 +1794,208 @@ disrupting secure state and reports through MGT.
 EMC, safety, regulatory, reliability qualification (HTOL, ESD, latch-up), and certifications (e.g. FIPS
 140-3, SESIP, IEC 62443 per OI-SEC-05) are external processes. VER provides traceability and evidence
 packages on request.
+
+---
+
+## 15. Security verification
+
+### 15.1 Basis
+
+Security verification is driven by the SEC (31) threat model in Section 14 of that file: assets A1-A9,
+adversaries X1-X7, attack surfaces S1-S8, and threats T1-T23 with their mitigation requirement IDs. VER
+verifies (a) each mitigation requirement through the conformance matrix, and (b) each threat end to end,
+adversarially, with at least one scenario that plays the adversary.
+
+`EN-VER-065` Every threat (T-ID) in the SEC threat model MUST map to at least one adversarial verification
+scenario (SV-ID) in the table below, or in its successors. Every mitigation requirement listed for a threat
+MUST map to at least one passing verification item. When SEC adds a threat, VER MUST add a scenario before
+the next milestone.
+
+`EN-VER-066` Security tests MUST run on production-lifecycle parts (SECURED) with production-signed
+firmware, except where a test intrinsically needs another lifecycle state (RMA, TEST, PROVISIONING). Tests
+run in test mode or TEST lifecycle do not count as release evidence for production behavior.
+
+### 15.2 Threat-to-scenario map
+
+| SV ID | Threat(s) | Adversary / surface | Scenario | Level / topology | Mitigation IDs verified | Pass criterion |
+|-------|-----------|---------------------|----------|------------------|-------------------------|----------------|
+| SV-01 | T1 | X1 / S1 | MITM with forged, expired, wrong-name, unknown-CA, and bad-signature server certificates; name constraints; path length | CONF, TOPO-4/5 | EN-TLS-090..097, EN-TLS-005 | Handshake aborted with the mapped alert/error for every case |
+| SV-02 | T2 | X1 / S1 | Downgrade attempts: strip supported_versions, TLS 1.2 ServerHello to a 1.3-only DUT, downgrade sentinel tampering, weak suite offered only | CONF (tlsfuzzer, TLS-Anvil) | EN-TLS-004..006, 010..015, 023 | No weaker connection is ever established |
+| SV-03 | T3 | X2 / S1 | Coverage-guided fuzzing of record, handshake, X.509/ASN.1 parsers (firmware model + P-EMU); malformed L2-L4 frames (FC-14..16) | FI/SEC, BLK + DEV | EN-TLS-040, 047, 053, 093, 164; EN-SEC-112, 113; EN-L3-533 | Fuzz budget reached with 0 crashes, hangs, MPU faults, sanitizer findings |
+| SV-04 | T4 | X1 / S1 | Handshake flood beyond TLS_MAX_HANDSHAKES; slow-loris (partial ClientHello); SYN flood; expensive certificate chains | PERF/SEC, TOPO-6 | EN-TLS-052, 150, 152 | Established sessions keep >= 90% of their goodput; new handshakes fail with EN_TLS_ERR_RESOURCE; no memory growth |
+| SV-05 | T5 | X1 / S1 | 0-RTT replay of captured early data (same and different connection), ticket age skew | CONF | EN-TLS-070..074 | Replayed early data never delivered twice to the host |
+| SV-06 | T6 | X1 / S1 | Inject TCP FIN or RST before close_notify | CONF | EN-TLS-121 | Host sees EN_TLS_ERR_TRUNCATED, never EOF |
+| SV-07 | T7 | X1, X2 / S1 | Remote timing: bad-MAC vs good-MAC records, bad Finished; local CE timing per Section 15.3 | SEC, BLK (RTL leakage sim) + P-SIL | EN-TLS-054, 067; EN-SEC-100, 101 | Statistic below threshold (15.3) |
+| SV-08 | T8, T22 | X3 / S2 | Exhaustive key-exfiltration attempts: every mailbox command with key handles of other classes/sessions; every register read; DMA windows; debug paths in every lifecycle state | SEC, HDRV + DEV + P-SIL | EN-SEC-013, 030, 031, 036, 038, 123; EN-TLS-060, 110, 142; EN-ARCH-013 | No key byte appears in any host-visible output (scan of all captured host memory, registers, traces for the known test-key patterns) |
+| SV-09 | T9 | X3 / S2 | Attempt to use device credential keys to sign arbitrary host data through every command path | SEC, HDRV | EN-SEC-017, 031, 039 | Refused except where accepted as residual risk (SEC 14.5) |
+| SV-10 | T10 | X3 / S2 | Host programs descriptors to device-internal addresses, overlapping buffers, out-of-window DMA; device-to-host DMA outside posted buffers | DEV (host memory checker), FI FC-07/08 | EN-SEC-110, 111; HIF reqs (pending) | All refused/contained; host memory checker silent |
+| SV-11 | T11 | X7 / S3, X4 / S4 | Firmware with bad signature, revoked ROTPK, wrong HW ID, lower SVN, truncated image, modified header byte, flash swap after verify (TOCTOU), recovery image with old SVN | DEV + P-SIL, TOPO-7 | EN-SEC-061..064, 068, 069, 080, 084, 085, 087, 122 | Image never executes; device stays on or reverts to a good image |
+| SV-12 | T12 | X7 / S3 | Power loss / reset at every update step (FC-18), trial-boot failure, watchdog expiry | FI, TOPO-7 | EN-SEC-081, 082, 083, 086 | Device always boots a committed image or recovery mode; never bricked |
+| SV-13 | T13 | X4 / S4 | Offline flash modification: flip bits in key blobs, trust store, monotonic counters; replay older flash image | DEV + P-SIL | EN-SEC-027, 036, 037 | Tampering detected; data rejected; event raised |
+| SV-14 | T14, T23 | X4 / S5 | JTAG/SWD/scan/UART probing in SECURED; unlock with a bad signature or replayed challenge; RMA without a token; check zeroization before opening | PSI, TOPO-7 | EN-SEC-071, 090..094, 034 | Access denied; unlock scoped; secrets destroyed before debug opens |
+| SV-15 | T15 | X5 / S6 | Voltage/clock glitch campaigns on the signature check and lifecycle decode (lab, first silicon) | PSI (external lab, SHOULD per EN-SEC-124) | EN-SEC-016, 103, 104, 105 | No glitch result executes an unsigned image or leaks a key; sensors trip |
+| SV-16 | T16 | X5 / S6 | DPA/EMA trace collection on AES and ECC (TVLA fixed-vs-random) | PSI (external lab) | EN-SEC-101, 102 | TVLA |t| < 4.5 at 10^6 traces (first-order) for protected key classes (proposal, OI-VER-22) |
+| SV-17 | T17 | X5 / S6, design | RNG health-test fault injection (stuck-at, biased source via DFT-03); DRBG KATs; reseed interval observation; SP 800-90B assessment | BLK + PSI | EN-SEC-020..026, 015, 121 | Health tests trip at the specified cut-offs; DRBG refuses output; reseed intervals met |
+| SV-18 | T18 | X6 / S7 | Clone attempts: copy flash from device A to B; provisioning-interface replay | PSI | EN-SEC-033, 050..052 | Cloned blobs unusable on B; provisioning replay refused |
+| SV-19 | T19 | X6 | Key-manifest rotation: images signed by a revoked key rejected; rotated key accepted | DEV | EN-SEC-062, 067 | As specified |
+| SV-20 | T20 | X3 / S8, X1 | Time manipulation: host sets time backwards below the floor; untrusted time with each TLS_TIME_POLICY | HDRV + CONF | EN-TLS-096, EN-SEC-028 | Time never below floor; policy enforced |
+| SV-21 | T21 | X3 / X4 | STEK compromise simulation: resumed sessions with psk_dhe_ke remain confidential (capture + known STEK cannot decrypt) | CONF (TEST lifecycle key export of STEK only) | EN-TLS-063..065 | Recorded traffic not decryptable with STEK alone |
+| SV-22 | (L3 residual) | X1 / S1 | ARP/ND cache poisoning, rogue RA/DHCP, DNS spoofing (off-path ID/port guessing), ICMP attacks against TCP | CONF | EN-L3-451, 452, 530..535; TCP RFC 5927 reqs (pending) | Off-path attacks fail; on-path residual risks documented per L3 Section 15 |
+| SV-23 | Test-mode abuse | X3, X4 | Attempt to enable test mode / DFT features in SECURED without authorization; check sticky taint and zeroization (EN-VER-040/041) | SEC, P-SIL | EN-ARCH-014; SEC test-mode reqs (pending, OI-VER-08) | All attempts refused; taint visible |
+
+### 15.3 Side-channel test criteria (proposal to SEC)
+
+EN-SEC-124 requires constant-time verification "e.g., dudect-style". VER proposes these numeric
+criteria (OI-VER-22) so that EN-SEC-100 is testable:
+
+- **Model/RTL level.** Fixed-vs-random input classes. Welch t-test on cycle counts. |t| < 4.5 after
+  >= 10^7 measurements per operation and key class. In addition, RTL/gate-level information-flow analysis
+  shows no secret-dependent control flow or memory addressing (method A).
+- **Network level (remote timing).** Distribution of DUT response time for valid vs invalid records and
+  Finished values, measured at the TOPO-6 hardware timestamp point. Kolmogorov-Smirnov test with
+  p > 0.01 after >= 10^6 samples per class.
+- **First-silicon lab evaluation (SHOULD).** TVLA as in SV-16.
+
+### 15.4 Secret-disclosure scanning
+
+All harness captures (host memory snapshots, register dumps, IF-20 traces, line captures, MGT logs) from
+SEC-level tests are scanned for the byte patterns of every key the harness provisioned or derived
+(through RM-TLS using test-provisioned credentials). A single match is a Sev-1 failure.
+
+---
+
+## 16. Testability review
+
+### 16.1 Checklist (applied to every module file)
+
+| Chk | Question | Expected answer |
+|-----|----------|-----------------|
+| TR-01 | Does every MUST/MUST NOT/REQUIRED/SHALL have a unique EN-<MOD>-NNN ID, with one testable obligation per ID? | Yes |
+| TR-02 | Does each requirement state an observable outcome (at an IFC interface, the wire, the host API, a counter, or an event), rather than an internal intention? | Yes, or a named A/I method |
+| TR-03 | Are all numeric parameters (timeouts, limits, sizes, rates) given values or named configuration parameters with defaults and ranges? No TBDs on MUSTs | Yes |
+| TR-04 | Are state machines given as tables (state x event -> action, next state), including illegal/ignored events? | Yes |
+| TR-05 | Are error behaviors specified for each input class (malformed, out of range, resource exhaustion), with exact status codes or alerts? | Yes |
+| TR-06 | Are terms, block names, interface IDs, and feature tags aligned with ARCH/IFC? | Yes |
+| TR-07 | Are requirements gated by an optional feature marked with the ARCH feature tag (EN-ARCH-001)? | Yes |
+| TR-08 | Is RFC 2119 language used correctly (no "MAY" in prohibitions, no MUST on definitions, no lowercase "may/must" inside normative sentences)? | Yes |
+| TR-09 | Are counters and events defined for every drop, error, and exhaustion (EN-ARCH-008), with names that VER can reference? | Yes |
+| TR-10 | Are performance claims stated with metric, conditions, and methodology? | Yes |
+| TR-11 | Does the module accept or reject each relevant DFT proposal in Section 9? | Recorded |
+| TR-12 | Is every cross-module dependency an IFC interface, or a tracked OI? | Yes |
+| TR-13 | Can each requirement be observed on silicon (P-SIL), or is a pre-silicon-only method declared? | Declared |
+| TR-14 | For security requirements: is there a negative condition that can be tested (what must be refused/zeroized/locked)? | Yes |
+
+### 16.2 Findings on landed sibling files (Draft 1 review, 2026-12-04)
+
+Findings use IDs `TF-<MOD>-NN`. Each finding names the requirement, the problem, and the proposed fix.
+The owners decide. Until resolved, the affected rows in Appendix A carry status `blocked-spec`, or a note.
+
+**ARCH (00-architecture.md v0.2)**
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-ARCH-01 | EN-ARCH-004 | TR-10 | "Sustain full-duplex line rate" has no loss criterion, frame/record size mix, connection count, duration, or measurement method | "...measured per RFC 6349 with 1, 16, and `N_SOCK` connections for 60 s, the aggregate goodput MUST be >= 99% of the theoretical maximum for the MSS/record size in each direction simultaneously, with 0 frames dropped inside the device." VER maps it to PM-04/05/06 |
+| TF-ARCH-02 | EN-ARCH-007 | TR-08 | "No block ... MAY leave reset" uses MAY in a prohibition | Change to "MUST NOT leave reset" |
+| TF-ARCH-03 | EN-ARCH-013 | TR-08 | "No interface other than IF-11 MAY carry ... no CSR ... MAY expose" uses MAY in a prohibition | "MUST NOT carry / MUST NOT expose" |
+| TF-ARCH-04 | EN-ARCH-010 | TR-02/TR-03 | "Without unbounded internal queuing" is not measurable | State the bound: e.g. "per-connection device-internal buffering MUST NOT exceed (SOCK pool quota + 1 max record) bytes"; plus an observable: the advertised rwnd reaches 0 within X ms of the host reader stalling |
+| TF-ARCH-05 | Section 7.4 | TR-01 | "Every drop MUST be counted" has no requirement ID | Give it an ID (or fold it explicitly into EN-ARCH-008), and require a drop-reason code per drop point (DFT-08) |
+| TF-ARCH-06 | EN-ARCH-014 vs SEC Section 9 | TR-06 | "Test mode" (a runtime DFT state, ARCH) and lifecycle state `TEST` (a factory state, SEC) are different concepts with confusable names. SEC does not yet define the runtime test-mode procedure that EN-ARCH-014 delegates to it | Rename one (e.g. "DFT mode") and have SEC define its entry protocol, scope (deterministic DRBG, ephemeral-key injection, error injection, time acceleration), and taint/zeroization behavior (OI-VER-08) |
+| TF-ARCH-07 | EN-ARCH-012 | TR-02 | "Release all PBM buffers the block owned" is observable only with buffer accounting | Accept DFT-07 (per-owner PBM accounting snapshot) so the requirement is testable on silicon |
+
+**IFC (01-interfaces.md v0.1, skeleton)**
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-IFC-01 | (all) | TR-01/TR-02 | No requirement IDs or per-interface protocol rules yet; VER cannot define assertion sets (EN-VER-017) | For each IF-nn: transactions in IDL, handshake/credit rules, ordering, error status set, idle/reset state (Section 3.9), and requirement IDs `EN-IFC-NNN` per rule |
+| TF-IFC-02 | IF-20 | TR-11 | Trace interface exists (good, matches DFT-04), but it lacks a record format, a timestamp source, and a security filter | Define the trace record format and the secret-exclusion rule (no key bytes or plaintext) |
+| TF-IFC-03 | Section 3.10 (referenced by ARCH) | TR-06 | ARCH cites "IFC 01 Section 3.10" monitorability, but the section does not exist yet | Add it: every interface MUST be passively monitorable at its binding (signal or message tap) in simulation/emulation |
+
+**L3 (20-network-layer.md v0.1)**
+
+The L3 file is highly testable: RFC trace tags on every requirement, state tables, parameter tables
+with defaults, and IDs on SHOULD/MAY. Findings:
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-L3-01 | EN-L3-003 | TR-08 | Tagged MUST but is a definition (what a LIF is); no behavior to verify | Make it a definition (no ID), or reword: "L3 MUST keep addresses, neighbor entries, routes and DHCP/SLAAC state separately per LIF; state on one LIF MUST NOT affect another" (testable with `L3.LIF_MAX` > 1) |
+| TF-L3-02 | EN-L3-106 / `L3.REASM_BYTES_MAX` | TR-03 | Bound is TBD; boundary tests cannot be written | Fix a default (the proposal of 32 KiB is fine) and a range |
+| TF-L3-03 | EN-L3-062 | TR-02/TR-03 | "Unique within the maximum datagram lifetime" with MDL unspecified; uniqueness is unobservable without a bound | Define MDL (e.g. `L3.IPV4_MDL_S` default 120 s) and state the testable form: "no ID repeats for the same (src, dst, proto) within 65,535 consecutive DF=0 datagrams or MDL, whichever is first; IDs for two destinations are not correlated" |
+| TF-L3-04 | EN-L3-500 | TR-02/TR-08 | "No L3 code path may allocate unbounded memory" (lowercase "may" in a normative sentence) can only be verified by analysis | Mark verification method A plus T (stress with each table at its bound); change "may" to "MUST NOT" |
+| TF-L3-05 | EN-L3-530 | TR-02/TR-13 | "MUST come from the SEC CSPRNG" is not observable at the wire | Accept verification by I (code/RTL inspection) + BLK monitor on IF-12 `rng` call counts + statistical tests of IDs/ports on the wire; note this in the requirement |
+| TF-L3-06 | EN-L3-561, EN-L3-501 | TR-09 | Events lack event codes and a delivery-latency bound | Reference MGT event IDs when MGT lands; add a bound (e.g. within 100 ms of the state change) |
+| TF-L3-07 | All interfaces (Section 3) | TR-06 | Uses provisional interface names (`l3_deliver`, `l3_ctl_notify`) and module names (MEM, SEC RNG, "TCP/UDP engine") instead of IFC IF-03/04/05/06/12/16 and ARCH block names (NET, XPT, PBM, CRY) | Re-key to IFC IDs (OI-L3-02 already tracks this) |
+
+**TLS (30-tls.md v0.1)**
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-TLS-01 | Section 16 `TLS_MAX_SESSIONS` = 64 | TR-06 | Conflicts with ARCH `N_TLS` baseline 16 (A-ARCH-05) | Use `N_TLS` from ARCH; state limits as functions of build parameters |
+| TF-TLS-02 | `FEAT_TLS12` | TR-06/TR-07 | Feature tag name differs from ARCH `TLS12` | Use `TLS12` |
+| TF-TLS-03 | Section 15 (IF-TLS-TCP, IF-SOCK-TLS, IF-TLS-CE) | TR-06 | Interface names predate IFC; IFC defines IF-07 `xpt_svc`, IF-08 `tls_svc`, IF-09 `cry_job`, IF-10 `key_svc`, IF-12 `rng` | Re-key to IFC IDs (OI-TLS-10 tracks this) |
+| TF-TLS-04 | EN-TLS-133 | TR-02 | "4 consecutive warnings without progress": "progress" undefined | Define progress (e.g. "receipt of a handshake message or >= 1 byte of application data") |
+| TF-TLS-05 | EN-TLS-150 | TR-02 | "Enforce all limits deterministically" is ambiguous (deterministic in which sense?) | "...the (N+1)th concurrent request for any limited resource MUST fail with EN_TLS_ERR_RESOURCE, and established sessions' goodput MUST NOT drop by more than 10% during the rejection" |
+| TF-TLS-06 | RFC 8448 replay (EN-TLS-160/161 spirit; VER EN-VER-029) | TR-11/TR-13 | Byte-exact replay of RFC 8448 needs a deterministic DRBG and injected ephemeral keys. TLS/SEC define key logging only in lifecycle TEST (EN-TLS-062) and forbid other PRNGs (EN-SEC-026) | SEC/TLS to accept DFT-05 as a test-mode feature, or VER verifies RFC 8448 only at BLK against the firmware model with hooks (weaker) |
+| TF-TLS-07 | EN-TLS-160 | TR-01 | "Subset applicable to supported features (list maintained in VER/50)": the owner of the BoGo subset is VER; accepted | VER keeps the BoGo/tlsfuzzer subset list as a matrix artifact (Section 13.4). No change needed; noted for clarity |
+| TF-TLS-07a | EN-TLS-162 | TR-06 | Requires Go crypto/tls as an interop peer; VER's draft peer matrix did not include it | VER has added it (Section 7.6, mandatory). No change needed in TLS |
+| TF-TLS-08 | Section 16 handshake-rate target (>= 50/s) | TR-10 | Stated in a table without an ID or test conditions (group, cert type, concurrency) | Give it an ID with conditions, e.g. "X25519 key share + ECDSA P-256 server certificate, 8 concurrent handshakes, measured at the server role" |
+| TF-TLS-09 | EN-TLS-164 | TR-03 | "≥ 24 CPU-hours per release" on the firmware model; no coverage target | Add "and until branch coverage of the parsers plateaus (< 0.1% gain over the last 4 CPU-hours)"; VER adopts it in Section 13.5 |
+| TF-TLS-10 | EN-TLS-165 | TR-02 | Process requirement on VER placed in the TLS file | Fine to keep, but verification method is I (matrix audit). VER traces it as such |
+
+**SEC (31-security.md)**
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-SEC-01 | Block/interface names | TR-06 | Uses CE, PKA, KS, TRNG, DRBG, OTP, SROM, SCTL and IF-CE/IF-KS/IF-RNG; ARCH/IFC use blocks CRY, KEY, BOOT and IF-09/10/11/12/22/24 | Map sub-blocks to ARCH blocks (e.g. CE+PKA+TRNG+DRBG in CRY; KS in KEY; SROM+BL2+SCTL in BOOT) and re-key interfaces (OI-SEC-09 tracks this) |
+| TF-SEC-02 | EN-SEC-100 / EN-SEC-124 | TR-02/TR-03 | "Constant-time" verification has no numeric pass threshold | Adopt Section 15.3 criteria (|t| < 4.5 at >= 10^7 samples; remote KS p > 0.01 at >= 10^6) or state SEC's own |
+| TF-SEC-03 | EN-SEC-103 | TR-03 | Sensor trip thresholds and response latency are not specified, so a pass condition cannot be defined | Specify voltage/clock/temperature trip points (or named parameters with ranges) and the maximum time from trip to zeroization |
+| TF-SEC-04 | EN-SEC-104 | TR-02 | "Fault-hardened" is a design property | Mark method I + A (code review + fault simulation campaign with stated fault model, e.g. single instruction skip, single-bit flip), and the expected outcome ("no single fault results in execution of an unverified image") |
+| TF-SEC-05 | EN-SEC-025 | TR-13 | Reseed every 2^20 requests / 60 s is not observable on silicon | Expose a DRBG reseed counter and a generate counter (read-only, no secrets) via MGT telemetry |
+| TF-SEC-06 | EN-SEC-123 | TR-13 | "Every lifecycle state" requires parts in RAW/TEST/PROVISIONING/RMA/DECOMMISSIONED; no plan for obtaining or emulating them | Define an OTP emulation mode for pre-silicon and a sacrificial-part plan for PSI (joint with MEM, OI-VER-21) |
+| TF-SEC-07 | Test mode (EN-ARCH-014) | TR-11 | SEC has no runtime test-mode definition (see TF-ARCH-06); DFT-03, DFT-05, DFT-06 depend on it | Add a section defining test-mode entry (authenticated), permitted features, zeroization on entry, sticky taint, attestation reflection |
+| TF-SEC-08 | EN-SEC-121 | TR-13 | Requires raw TRNG data access for SP 800-90B assessment; the access path and its lifecycle gating are not defined | Define the raw-noise access path (TEST lifecycle only) and its output format |
+| TF-SEC-09 | EN-SEC-072 | TR-02 | "Signed test image (debug features, key logging)": the image type and its markers are not defined, so a test cannot check that it is refused in SECURED | Define the image-type field value for test images in the Section 10.2 header and the refusal behavior |
+| TF-SEC-10 | Section 12 timing note | TR-08 | "Must not differ observably" uses lowercase "must", without an ID | Either drop it (covered by EN-SEC-100, as the text says) or give it an ID with the Section 15.3 criteria |
+
+### 16.3 Modules not yet reviewed
+
+PHY, MAC, HIF, MEM, TCP, REG, API, and MGT had not landed at the end of this draft. Each will be reviewed
+against Section 16.1 when it lands. Findings will be appended here and sent to the owners (OI-VER-01).
+
+---
+
+## 17. Open issues
+
+Each open issue names the module or person whose decision is needed. "Proposal" items are VER's
+design-for-test asks (Section 9) and spec-format asks. They become binding only when the owner adopts them.
+
+| ID | Issue | VER assumption in this draft | Needs (owner) |
+|----|-------|------------------------------|---------------|
+| OI-VER-01 | The conformance matrix must be populated as modules land. At this draft: ARCH, IFC, PHY, L3, TLS, SEC are traced in Appendix A; TCP is traced as far as the partial file allowed; MAC, HIF, MEM, REG, API, MGT are placeholders (Section 12.5). Every MUST in every module must map to >= 1 verification item (EN-VER-050) | Re-trace on every spec change (EN-VER-051) | All module owners (land files); VER (trace) |
+| OI-VER-02 | Terminology alignment with ARCH/IFC. This draft adopts the ARCH block names and IFC IF-IDs (OI-ARCH-14 closed from VER's side). The remaining provisional names are in sibling files (L3, TCP, TLS, SEC, PHY) | IFC Section 4.3 mapping is authoritative for traceability | L3, TCP, TLS, SEC, PHY owners (rename); Systems Architect |
+| OI-VER-03 | Interface assertion properties: EN-IFC-023 says owners SHOULD define assertion properties. VER proposes MUST, so that each IF-NN has an owner-approved assertion set (EN-VER-017) | VER writes assertion sets from IFC + owner prose; owners review | Systems Architect (IFC); all interface owners |
+| OI-VER-04 | DFT-01 loopbacks. PHY has accepted (EN-PHY-220..222). Still needed: MAC internal loopback (MAC 11), HIF DMA loopback (HIF 12), NET/XPT on-device socket loopback (L3/TCP) | Tests requiring them are `blocked-dft` | Hardware Engineer (MAC, HIF); Protocol Stack Engineer |
+| OI-VER-05 | DFT-02/DFT-08 counters and drop-reason codes. L3 (EN-L3-560) and PHY have them; IFC EN-IFC-023 has per-channel counters. Still needed: MAC, TCP (Section 17 pending), TLS (counter set in Section 15.4 has no IDs), PBM, HIF, plus a uniform drop-reason enumeration | Oracle O4 uses whatever counters exist | Hardware Engineer; Protocol Stack Engineer; Security Engineer; Host SW Interface Engineer (MGT) |
+| OI-VER-06 | DFT-03 error-injection registers. PHY has `PHY_FAULT_INJ`. Needed: PBM ECC injection, HIF DMA error forcing, CRY tag-fail/engine-error/RNG-health forcing, MAC TX FCS corruption, REG mailbox timeout, all gated by test mode | FI at DEV via BFMs only until accepted | Hardware Engineer (MEM, HIF, MAC); Security Engineer (SEC); Host SW Interface Engineer (REG) |
+| OI-VER-07 | DFT-04 trace. IF-20 (owner MGT) exists and is lossy by design. VER asks for a test-mode lossless (backpressure) option, a timestamp source shared with IF-19, and per-block source masks | Lossy trace used only for triage, never as an oracle | Host SW Interface Engineer (MGT) |
+| OI-VER-08 | Runtime test mode. ARCH EN-ARCH-014 delegates it to SEC, but SEC defines only lifecycle states (where TEST is a factory state). VER needs: an authenticated entry protocol in SECURED parts, zeroization on entry, a sticky taint, attestation reflection, and enabled features (IF-12 deterministic seeded DRBG, ephemeral-key injection for RFC 8448, IF-17 time acceleration, DFT-03 error injection, full IF-20 trace). Also: rename one of "test mode" / lifecycle "TEST" | RFC 8448 byte-exact replay is `blocked-dft` at DEV/P-SIL; done at BLK on the model | Security Engineer (SEC); Systems Architect (ARCH naming) |
+| OI-VER-09 | DFT-06 time acceleration on IF-17 `tmr` (IFC already lists it as a VER ask). Need: factor range, which timers it applies to (TCP, NET, TLS, SCE, MGT), how `utc_now` behaves under it, and test-mode gating | Long-timer tests (2 h keepalive, leases, 2MSL) run only on P-SIM/P-EMU with harness time until accepted | Hardware Engineer (PLT/MEM, IF-17 owner) |
+| OI-VER-10 | DFT-07 state snapshots. TCP exposes `tsi_info` (good). Needed: PBM per-owner buffer accounting, NET neighbor/DHCP/DNS state, TLS session state (no secrets), SCE socket table, plus REG/MGT opcodes to read them | End-of-test leak check (EN-VER-007 c) only pre-silicon until accepted | Hardware Engineer (PBM); Protocol Stack Engineer; Security Engineer; Host SW Interface Engineer |
+| OI-VER-11 | Performance targets. Only EN-ARCH-004 (line rate) and TLS Section 16 (1 Gb/s AES-GCM, >= 50 hs/s, >= 200 resumptions/s) exist. Section 10.3 proposes the full PM-01..PM-13 target set, which needs adoption as requirements with IDs | PERF verdicts are "measured vs proposed" | Scott / Project Lead; Systems Architect |
+| OI-VER-12 | SCE ownership and firmware runtime have no module (OI-ARCH-01/02, OI-IFC-02). The SCE block testbench, IF-13/IF-07/IF-08 SCE-side agents, and firmware structural coverage depend on them | TB-SCE planned under API (41) | Project Lead |
+| OI-VER-13 | IFC `Status` / TLS error code to host errno mapping (OI-IFC-03, OI-TLS-02). Needed for HDRV oracle O8 | HDRV checks the status class only until the mapping exists | Host Software Interface Engineer (API) |
+| OI-VER-14 | Recovery-time bounds for FI oracle O5. ARCH 6.4 defines escalation but no time bounds | Default bounds in Section 13.9 (1 s link-level, 5 s device-level) | Host Software Interface Engineer (MGT); Hardware Engineer (MEM) |
+| OI-VER-15 | Threat model maintenance. VER maps T1..T23 to SV-01..SV-23. SEC should add L3 residual risks (OI-L3-07) and test-mode abuse as T-IDs, and keep T-IDs stable | SV-22, SV-23 added without T-IDs | Security Engineer |
+| OI-VER-16 | Host software coding/static-analysis rule set (e.g. MISRA-C subset for the MCU library) | Generic static analysis + sanitizers | Host Software Interface Engineer (API) |
+| OI-VER-17 | Socket library memory-footprint and host CPU budgets on the reference MCU | PM-11 proposal only | Host Software Interface Engineer (API); Scott |
+| OI-VER-18 | Requirement markup differs between files: `**EN-X-NNN** (KEYWORD)` in L3/PHY/TCP; backticked IDs in ARCH/IFC/VER; bold without keyword in TLS/SEC; some files give IDs to SHOULD/MAY. Automated tracing (EN-VER-051) needs one machine-parseable form | The tracer accepts all three forms and infers the keyword from the text | Project Lead (charter amendment) |
+| OI-VER-19 | Infrastructure: defect tracker, CI system, compute farm, emulation platform | Tool-neutral plan | Scott / Project Lead |
+| OI-VER-20 | Machine-readable register map as the single source for RTL, DEMU, driver, and tests (EN-VER-012) | Assumed | Host Software Interface Engineer (REG) |
+| OI-VER-21 | Lab equipment and parts: Windows/macOS licenses, hardware traffic generator, impairment emulator, PCIe exerciser, sacrificial parts in each lifecycle state, OTP emulation mode for pre-silicon (TF-SEC-06) | Listed in Section 7 | Scott (budget); Hardware Engineer and Security Engineer (OTP emulation) |
+| OI-VER-22 | Side-channel numeric pass criteria (Section 15.3) and funding for an external first-silicon SCA/FI lab evaluation (EN-SEC-124 SHOULD) | Section 15.3 proposal | Security Engineer; Scott |
+| OI-VER-23 | DFT-12 capability register reporting feature tags and parameters. Feature-tag naming must be unified: TLS uses `FEAT_TLS12` and PHY uses `FEAT_EEE`, while ARCH has `TLS12` and no EEE tag | Test selection uses ARCH names; `EEE` treated as a tag | Host Software Interface Engineer (REG/MGT); Systems Architect (ARCH tag list) |
+| OI-VER-24 | Firmware structural coverage (Section 11.5) needs the firmware language/toolchain/runtime choice (OI-ARCH-02) | Targets stated tool-neutrally | Project Lead |
+| OI-VER-25 | Production test (scan/ATPG/BIST/OTP programming) and board-level hooks (DFT-10/11) have no owning module | VER consumes results only | Hardware Engineer; Project Lead |
+| OI-VER-26 | Requirement-ID stability rule (EN-VER-052): IDs never reused for different behavior | Proposed charter rule | Project Lead |
+| OI-VER-27 | IF-11 (secret plane) cannot be monitored on production silicon (EN-IFC-025). Its verification is pre-silicon (P-SIM/P-EMU), plus negative tests on silicon (SV-08) | Accepted unless SEC objects | Security Engineer |
+| OI-VER-28 | TCP (21) was still being written when this draft finished (sections after 9 absent: counters, UDP, timers, congestion control, resource limits) | Appendix A traces the IDs present; the rest are traced as the file completes | Protocol Stack Engineer |
 

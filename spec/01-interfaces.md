@@ -7,7 +7,7 @@
 | Owner | Systems Architect |
 | Reports to | Project Lead |
 | Status | Draft 1 (first cut; IDs, names, endpoints and owners are stable to design against) |
-| Version | 0.4 |
+| Version | 0.5 |
 | Last updated | 2026-12-04 |
 | Companion | spec/00-architecture.md (ARCH): blocks, data/control paths, glossary |
 
@@ -183,7 +183,7 @@ lower layers prepend headers without chaining.
 |---|---|---|
 | Transaction | `Status` in the `op` response | `EN-IFC-012` Every `op` MUST complete with exactly one response, including on abort or reset (`ST_ABORTED`). |
 | Stream element | `flags.err` / per-descriptor `status` field | `EN-IFC-013` A consumer receiving a poisoned element MUST NOT deliver its data to the host or the network and MUST report it via IF-19. |
-| Connection/session | `event` on the owning interface (e.g. `conn_event`, `sess_event`) | Delivered to the attached consumer only. |
+| Connection/session | `event` on the owning interface (e.g. `tsi_event`, `sess_event`) | Delivered to the attached consumer only. |
 | Block | IF-19 `evt` with severity INFO/WARN/ERROR/FATAL | `EN-IFC-014` Every interface protocol violation detected by a block (bad handle, credit overrun, malformed descriptor) MUST be reported on IF-19 with the interface ID. |
 | Fatal | IF-19 FATAL + `signal` to PLT | Device enters FAULT (ARCH 6.4). |
 
@@ -346,6 +346,7 @@ interface net_xpt version 0.1 {
   op route_query(in IpAddr dst, in IpAddr src_or_any) -> (Status st, out RouteInfo r) ctx any;
                                                               // RouteInfo { u32 route_hint; IpAddr src; u16 pmtu; u8 lif; u16 adv_mss_hint; }
   event addr_event(IpAddr a, u8 e);                           // ADDED | DEPRECATED | REMOVED | DUPLICATE
+  post nbr_confirm(in u32 route_hint);                        // XPT forward-progress hint (TCP EN-TCP-004, RFC 4861 7.3.1)
   type L4RxDesc struct { BufChain data; IpAddr src; IpAddr dst; u8 proto; u8 l4_offset; bits<8> status; // l4_csum_status[2], reassembled
                          u8 tclass; u8 ecn; u8 hop_limit; u8 lif; u32 flow_label; u64 timestamp; }
   type L4TxDesc struct { BufChain data; IpAddr src_opt; IpAddr dst; u8 proto; u8 tclass; u8 ecn; bits<8> flags; // csum_offload, df, frag_allow
@@ -356,7 +357,7 @@ interface net_xpt version 0.1 {
   by NET in a bounded hold queue; overflow -> `TxStatus{ST_UNREACH|ST_LIMIT}`.
 - Errors: `TxStatus` with `ST_UNREACH` (no route / neighbor failed), `ST_NO_BUF`, `ST_LIMIT`, and owner-range codes
   `MSG_TOO_BIG(pmtu)`, `NO_SRC_ADDR`, `NEIGH_PENDING_QUEUED` (informational); `IcmpInd` per RFC 1122/4443.
-- Alignment: matches L3 (20) Section 3.3 `l3_send`/`l3_route_query`/`l3_deliver`/`l3_ctl_notify`/`l3_addr_event`.
+- Alignment: matches L3 (20) Section 3.3 `l3_send`/`l3_route_query`/`l3_deliver`/`l3_ctl_notify`/`l3_addr_event`/`l3_nbr_confirm` (TCP 21 Section 3.1).
   L3 models `l3_send` as a synchronous status return; on the HW_STREAM binding the status arrives on `tx_status`
   keyed by `ctx`. Both are the same transaction (EN-IFC-005).
 
@@ -390,42 +391,54 @@ interface net_cfg version 0.1 {
 ```
 - Errors: `ST_INVAL`, `ST_ADDR_IN_USE` (DAD), `ST_LIMIT`.
 
-#### IF-07 xpt_svc - transport service
-- Owner: XPT. Consumers: SCE (all sockets: control and plain data), TLS (data of attached connections), NET (internal
-  DHCP and DNS clients over UDP/TCP, from a reserved internal connection pool so host sockets cannot starve them;
-  L3 EN-L3-503).
-- Binding: control ops FW_MSG; data channels HW_STREAM (fast path) or RING.
+#### IF-07 xpt_svc - transport service (TSI + UDI)
+- Owner: XPT (Protocol Stack Engineer, spec/21-transport.md, where it is detailed as TSI Section 3.2 and UDI
+  Section 3.4). Consumers: SCE (plain sockets and all socket control), TLS (connections opened with
+  `owner = TLS`), NET (internal DHCP and DNS clients over UDP/TCP, from a reserved internal pool so host sockets
+  cannot starve them; L3 EN-L3-503).
+- Binding: control ops FW_MSG; data ops (`send`, `recv`, `recv_done`) HW_STREAM or RING on the fast path.
 ```
 interface xpt_svc version 0.1 {
-  op conn_alloc(in u8 proto /*TCP|UDP*/, in SockOpts o) -> (Status st, out ConnId c);
-  op bind    (in ConnId c, in Endpoint local) -> (Status st);
-  op listen  (in ConnId c, in u16 backlog) -> (Status st);
-  op connect (in ConnId c, in Endpoint remote) -> (Status st);         // completes on established or failure
-  op accept  (in ConnId listener) -> (Status st, out ConnId c, out Endpoint remote);
+  // TCP stream service (TSI) - RFC 9293 3.9.1 user commands
+  op open    (in TsiOpenReq r) -> (Status st, out ConnId c);   // mode ACTIVE|PASSIVE, local/remote Endpoint, backlog,
+                                                                // sndbuf, rcvbuf, cc_algo, flags, user_timeout_ms,
+                                                                // owner SCE|TLS|NET (receives events and data)
+  op accept  (in ConnId listener) -> (Status st, out ConnId c, out Endpoint remote);   // ST_AGAIN if queue empty
+  op send    (in ConnId c, in BufChain data, in u8 flags /*PUSH, MORE*/) -> (Status st, out u32 accepted);
+  op recv    (in ConnId c, in u32 max) -> (Status st, out BufChain data, out u8 flags /*FIN_REACHED*/);
+  post recv_done(in ConnId c, in u32 bytes);                    // consumer released bytes -> window credit
   op shutdown(in ConnId c, in u8 how) -> (Status st);
-  op close   (in ConnId c, in bool abort) -> (Status st);
-  op setopt / getopt (in ConnId c, in u16 opt, in opaque<64> val) -> (Status st, out opaque<64> val);
-  op attach  (in ConnId c, in u8 consumer /*SCE|TLS|NET*/) -> (Status st); // who receives rx/events; MAY precede connect/listen
-                                                                        // so TLS sees `established` (TFO/0-RTT, OI-TLS-01)
-  channel stream_tx : SCE|TLS -> XPT stream StreamTx  { credits per-conn bytes (send buffer space); error ST in tx_space; }
-  channel tx_space  : XPT -> SCE|TLS event TxSpace coalesce;            // bytes freed in send buffer (credit return)
-  channel stream_rx : XPT -> SCE|TLS stream StreamRx { credits per-conn bytes granted by consumer via rx_credit; }
-                                                                        // in-order bytes; ownership passes to consumer
-  post rx_credit(in ConnId c, in u32 bytes);                            // consumer freed space; XPT opens rwnd
-  channel dgram_tx : SCE -> XPT stream DgramTx { credits per-conn datagrams; }
-  channel dgram_rx : XPT -> SCE stream DgramRx { credits per-conn datagrams; error drop+count on no credit; }
-  event conn_event(ConnId c, ConnEvt e, Status reason);  // established, peer_fin, reset, timeout, closed, accept_ready
-  type StreamTx struct { ConnId c; BufChain data; bits<8> flags; }      // push, urgent(rsvd), more
+  op close   (in ConnId c) -> (Status st);
+  op abort   (in ConnId c) -> (Status st);                      // RST, free
+  op status  (in ConnId c) -> (Status st, out TsiInfo i);       // state, mss, cwnd, srtt, pmtu, in-flight ...
+  op setopt  (in ConnId c, in u16 opt, in opaque<16> v) -> (Status st);  // NODELAY, KEEPALIVE, CORK, sizes ...
+  event tsi_event(ConnId c, TsiEv e, Status reason);
+     // CONNECTED | INCOMING | DATA_AVAILABLE(bytes) | SEND_SPACE(bytes) | PEER_FIN | CLOSED | RESET |
+     // ERROR(code) | MSS_CHANGED(mss) | SOFT_ERROR(icmp)
+  // UDP datagram service (UDI)
+  op udp_open    (in Endpoint local, in u32 flags) -> (Status st, out ConnId ep);
+  op udp_connect (in ConnId ep, in Endpoint remote) -> (Status st);
+  op udp_sendto  (in ConnId ep, in Endpoint dst, in BufChain d, in u8 tos, in u8 ttl, in u8 df) -> (Status st);
+  op udp_recvfrom(in ConnId ep) -> (Status st, out Endpoint src, out IpAddr dst_local, out u8 tos_ecn, out u8 lif,
+                                    out BufChain d, out bool truncated);
+  op udp_join / udp_leave(in ConnId ep, in IpAddr group, in u8 lif, in SrcFilter f) -> (Status st);
+  op udp_close   (in ConnId ep) -> (Status st);
+  event udp_event(ConnId ep, UdpEv e);                          // DATA_AVAILABLE | ICMP_ERROR | PMTU_CHANGED
 }
 ```
-- Flow control: TX credits = send-buffer bytes per connection (EN-IFC-020). RX is push with consumer-granted byte
-  credits: XPT MUST NOT deliver beyond granted credit and MUST base the advertised receive window on credit plus its
-  own receive buffer (TLS EN-TLS-140). Exactly one consumer is attached per connection at a time.
-- Alignment: TLS (30) Section 15.1 IF-TLS-TCP maps 1:1: `tcp_tx_data`=`stream_tx`, `tcp_rx_data`=`stream_rx`,
-  `tcp_rx_credit`=`rx_credit`, `tcp_tx_space`=`tx_space`, `tcp_established/rx_fin/reset`=`conn_event`,
-  `tcp_shutdown_wr`=`shutdown`, `tcp_abort`=`close(abort)`, `tcp_set_nodelay`=`setopt(NODELAY)`. XPT (21) owns.
-- Errors: op `Status`; asynchronous `conn_event` reasons `ST_CONN_RESET`, `ST_TIMEOUT`, `ST_CONN_REFUSED`,
-  `ST_UNREACH`.
+- Flow control: TX - `send` accepts at most free send-buffer space and returns `accepted`; `SEND_SPACE` returns
+  credit (TCP EN-TCP-008). RX - event-driven pull: on `DATA_AVAILABLE` the consumer calls `recv`; ownership of the
+  returned `BufChain` passes to the consumer; the advertised window opens only on `recv_done` (TCP EN-TCP-007),
+  which satisfies TLS EN-TLS-140 (TLS releases bytes only as its record buffer frees). Per-connection credits, no
+  head-of-line blocking (EN-IFC-020).
+- Errors: op `Status` and `tsi_event` reasons, at least `ST_CONN_REFUSED`, `ST_CONN_RESET`, `ST_TIMEOUT`,
+  `ST_UNREACH`, `ST_ADDR_IN_USE`, `ST_NO_BUF`, `ST_INVAL`, plus owner-range ADDRNOTAVAIL (TCP EN-TCP-009). On RST,
+  timeout or abort of a TLS-owned connection XPT signals TLS before freeing the TCB (EN-TCP-012).
+- Alignment / arbitration: TLS (30) Section 15.1 IF-TLS-TCP proposed a push model (`tcp_rx_data`). XPT owns this
+  interface, so its TSI pull model is adopted; mapping: `tcp_tx_data`=`send`, `tcp_rx_data`=`DATA_AVAILABLE` + `recv`,
+  `tcp_rx_credit`=`recv_done`, `tcp_tx_space`=`SEND_SPACE`, `tcp_established/rx_fin/reset`=`CONNECTED/PEER_FIN/RESET`,
+  `tcp_shutdown_wr`=`shutdown(WR)`, `tcp_abort`=`abort`, `tcp_set_nodelay`=`setopt(NODELAY)`; TLS association is the
+  `owner = TLS` field at `open` (before establishment, as TLS requested). See OI-IFC-05.
 
 #### IF-08 tls_svc - TLS session service
 - Owner: TLS (Security Engineer, spec/30-tls.md). Consumer: SCE.
@@ -434,8 +447,11 @@ interface xpt_svc version 0.1 {
 interface tls_svc version 0.1 {
   op sess_create(in TlsConfig cfg) -> (Status st, out SessId s);  // role, versions, suites, groups, SNI, ALPN,
                                                                    // trust_set id, cert chain ref, KeyHandle priv, verify mode
-  op sess_attach(in SessId s, in ConnId c) -> (Status st);        // TLS then calls IF-07 attach(c, TLS)
-  op handshake (in SessId s) -> (Status st, out PeerInfo p);       // completes when done or failed
+  op connect   (in SessId s, in Endpoint remote, in Endpoint local_opt) -> (Status st, out PeerInfo p);
+                                     // TLS opens IF-07 (ACTIVE, owner=TLS); completes after the handshake or on failure
+  op listen    (in SessId tmpl, in Endpoint local, in u16 backlog) -> (Status st);  // passive IF-07 open, owner=TLS
+  op accept    (in SessId tmpl) -> (Status st, out SessId s, out Endpoint remote, out PeerInfo p); // post-handshake (default)
+  op handshake (in SessId s) -> (Status st, out PeerInfo p);       // explicit (re)drive, e.g. deferred-handshake option
   op shutdown  (in SessId s) -> (Status st);                       // close_notify
   op sess_free (in SessId s) -> (Status st);
   op key_update(in SessId s, in bool request_peer) -> (Status st);
@@ -666,7 +682,7 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 | `l3_send`, `l3_route_query`, `l3_deliver`, `l3_ctl_notify`, `l3_addr_event` (L3 §3.3); IF-L3-L4 (VER) | IF-04 |
 | `dns_query`, `dns_cancel`, `dns_result` (L3 §3.4); IF-L3-RES (VER) | IF-05 |
 | L3 configuration objects to MGT (L3 §3.4) | IF-06 (functional), IF-18 (counters) |
-| IF-TLS-TCP (TLS 30 §15.1); IF-TCP-TLS (VER) | IF-07 |
+| IF-TLS-TCP (TLS 30 §15.1); TSI `tsi_*` and UDI `udp_*` (TCP 21 §3.2-3.4); IF-TCP-TLS (VER) | IF-07 |
 | IF-SOCK-TLS (TLS §15.2) | IF-08 |
 | IF-FW-STACK (VER) | IF-07 + IF-08 (SCE-facing), IF-13 |
 | PHY `phy_irq` to "IF-23 hif_irq / MGT" (PHY 10 §2-3.3) | IF-26 `cpu_irq` (IF-23 is host-only, EN-IFC-027) |
@@ -707,7 +723,7 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 | OI-IFC-02 | Firmware runtime (RTOS, task model, FW_MSG transport) has no owning module (ARCH OI-ARCH-02). | Section 3.8 provisional model. | Project Lead |
 | OI-IFC-03 | Status code set (Section 3.5) must map onto host errno values. | API (41) defines the mapping. | Host SW Interface Engineer |
 | OI-IFC-04 | IF-15 command encoding (REG) vs semantics (MGT) split within one role. | REG encodes, MGT defines semantics. | Host SW Interface Engineer |
-| OI-IFC-05 | IF-07/IF-08 RX model. | Revised in v0.2 to push + consumer-granted byte credits, adopting TLS (30) IF-TLS-TCP proposal. | Protocol Stack Engineer to confirm in TCP (21) |
+| OI-IFC-05 | **Arbitrated conflict:** RX model at the TCP/TLS boundary. TCP (21) TSI uses event + `recv` pull + `recv_done` credit; TLS (30) IF-TLS-TCP proposes push `tcp_rx_data` + `tcp_rx_credit`. | IF-07 adopts the owner's (XPT) TSI pull model; TLS requirements EN-TLS-140/141 remain satisfiable. IF-08 (owned by TLS) keeps TLS's push + `rx_credit`; SCE handles both. Converging IF-08 to pull is invited for v0.2. | Security Engineer accept; Project Lead confirm |
 | OI-IFC-06 | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated. | Owning modules |
 | OI-IFC-07 | IF-25 L2 pass-through reserved pending ARCH OI-ARCH-09. | Not in baseline. | Project Lead / Scott |
 | OI-IFC-08 | Whether CRY should own derived TLS traffic keys or KEY (IF-09 hkdf returns `KeyHandle`). | Derived keys live in KEY via IF-11 `key_store`. | Security Engineer |
@@ -716,3 +732,4 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 | OI-IFC-11 | SEC (31) uses finer sub-blocks (CE, PKA, TRNG, DRBG, KS, OTP, SROM, SCTL). | ARCH blocks CRY = CE+PKA+TRNG+DRBG, KEY = KS+OTP, BOOT = SROM+SCTL; interfaces among them are SEC-internal except IF-11. | Security Engineer confirm |
 | OI-IFC-12 | PHY (10) Section 3.3 routes `phy_irq` through IF-23 `hif_irq`; IFC v0.3 adds IF-26 `cpu_irq` for internal firmware interrupts and keeps IF-23 host-only. | PHY to re-point `phy_irq` to IF-26. | Hardware Engineer |
 | OI-IFC-13 | Common RTL conventions (HW-CONV) are being placed in MEM (13) Section 3.1 by the Hardware Engineer (cited by PHY 10); they must not contradict Section 3.3 HW_STREAM. | IFC states the contract, MEM 13 the RTL detail. | Hardware Engineer |
+| OI-IFC-14 | IF-08 connect/listen/accept ops: ARCH has TLS open the XPT connection itself (`owner = TLS`, TCP 21 Section 3.3) rather than SCE opening it and attaching TLS. | As written. | Security Engineer, Host SW Interface Engineer |

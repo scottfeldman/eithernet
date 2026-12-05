@@ -7,7 +7,7 @@
 | Owner | Systems Architect |
 | Reports to | Project Lead |
 | Status | Draft 1 (first cut, being refined in place) |
-| Version | 0.4 |
+| Version | 0.5 |
 | Last updated | 2026-12-04 |
 | Companion | spec/01-interfaces.md (IFC): interface conventions and the internal interface catalog |
 | Sibling state at drafting | VER (50), L3 (20), TLS (30), SEC (31) drafts present (all written before ARCH/IFC). ARCH adopts VER's feature tags and test-mode asks (Section 9); IFC 01 Section 4.3 maps their provisional interface names to IF IDs. |
@@ -230,7 +230,7 @@ sequenceDiagram
   SCE->>TLS: data_tx(sess_id, buf_chain) (IF-08)
   TLS->>CRY: aead_seal(key_h, nonce, aad=hdr, buf) (IF-09)
   CRY-->>TLS: ciphertext+tag in PBM buffer
-  TLS->>XPT: stream_tx(conn_id, record bufs) (IF-07)
+  TLS->>XPT: send(conn_id, record bufs, PUSH) -> accepted (IF-07)
   TLS-->>SCE: data_tx_done(credits) (IF-08)
   SCE-->>HIF: completion + credit return (IF-13)
   HIF-->>LIB: CQ entry / IRQ (moderated)
@@ -243,7 +243,7 @@ sequenceDiagram
 Step notes:
 1. Host-side copy semantics: `send()` completes when the device has accepted the bytes into PBM (ownership
    transfer of host ring entry back to host). Zero-copy host semantics are an API (41) option (OI-ARCH-08).
-2. SCE looks up `sock_id` -> `sess_id`. For a plain TCP socket SCE calls XPT IF-07 `stream_tx` directly; TLS is
+2. SCE looks up `sock_id` -> `sess_id`. For a plain TCP socket SCE calls XPT IF-07 `send` directly; TLS is
    bypassed.
 3. TLS coalesces plaintext into records of up to the negotiated record size limit, builds the 5-byte record header
    and 12-byte nonce from the per-direction sequence number, and submits an AEAD job. Keys are referenced by
@@ -275,7 +275,8 @@ sequenceDiagram
   NET->>NET: IP validate, checksum, reassembly if fragmented
   NET->>XPT: seg_rx(desc, l3 meta, l4 offset, csum ok) (IF-04)
   XPT->>XPT: 5-tuple lookup, seq check, reorder, ACK scheduling
-  XPT->>TLS: stream_rx(conn_id, ciphertext bufs) within granted credit (IF-07)
+  XPT->>TLS: tsi_event DATA_AVAILABLE(conn_id, bytes) (IF-07)
+  TLS->>XPT: recv(conn_id, max) -> ciphertext bufs (IF-07)
   TLS->>CRY: aead_open(key_h, nonce, aad=hdr, buf) (IF-09)
   CRY-->>TLS: plaintext + tag status
   TLS->>SCE: data_rx(sess_id, buf_chain) (IF-08)
@@ -284,7 +285,7 @@ sequenceDiagram
   LIB-->>HIF: RX credit return (host consumed)
   HIF-->>SCE: credit (IF-13)
   SCE-->>TLS: credit (IF-08)
-  TLS-->>XPT: rx_credit(conn_id, bytes) -> rwnd opens (IF-07)
+  TLS-->>XPT: recv_done(conn_id, bytes) -> rwnd opens (IF-07)
 ```
 
 Step notes:
@@ -292,7 +293,7 @@ Step notes:
    corruption except when the descriptor `err` flag is set for diagnostics (MGT-configurable).
 2. NET forwards ARP, ND, ICMP, DHCP and DNS-response traffic to its slow path; TCP/UDP to XPT.
 3. XPT delivers in-order bytes only. For a TLS connection the consumer of the receive stream is TLS (the
-   connection is *attached* to a session, IF-07 `attach`), otherwise SCE.
+   connection was opened by TLS with `owner = TLS`, IF-07 `open`), otherwise SCE.
 4. TLS waits for a complete record (header length field), opens it via CRY, checks the tag. On tag failure TLS
    MUST raise `bad_record_mac` and abort the session (TLS 30). Non-application content types (handshake,
    alert, KeyUpdate, NewSessionTicket) go to the TLS slow path.
@@ -302,8 +303,8 @@ Step notes:
 ### 5.4 Plain TCP and UDP
 
 - Plain TCP: identical to 5.2/5.3 with TLS and CRY removed; SCE <-> XPT via IF-07.
-- RX on IF-07/IF-08 is push with consumer-granted byte credits (`rx_credit`), so the TCP window tracks the consumer
-  (TLS EN-TLS-140).
+- RX on IF-07 is event + pull (`recv`) with explicit release (`recv_done`); on IF-08 it is push with consumer credits
+  (`rx_credit`). In both cases the TCP window tracks the consumer (TCP EN-TCP-007, TLS EN-TLS-140).
 - UDP: SCE -> XPT `dgram_tx` (IF-07) -> NET -> MAC. RX: XPT demuxes by local port/address to the socket and calls
   `dgram_rx`; datagrams that cannot be delivered for lack of credit are dropped and counted (UDP drop point,
   Section 7.4). DTLS is out of scope (OI-ARCH-11).
@@ -325,24 +326,24 @@ sequenceDiagram
   participant KEY
   participant CRY
   LIB->>SCE: CMD socket(AF_INET6, STREAM, TLS) (IF-13 SQ)
-  SCE->>XPT: conn_alloc(TCP) (IF-07)
   SCE->>TLS: sess_create(role=client, cfg: SNI, ALPN, trust_anchor_set, cert/key handles) (IF-08)
   SCE-->>LIB: CQE sock_id
   LIB->>SCE: CMD getaddrinfo(name) (optional)
   SCE->>NET: resolve(name, family) (IF-05)
   NET-->>SCE: addresses
   LIB->>SCE: CMD connect(sock_id, addr)
-  SCE->>XPT: connect(conn_id, addr) (IF-07)
-  XPT-->>SCE: evt established
-  SCE->>TLS: attach(sess_id, conn_id) + handshake_start (IF-08)
-  TLS->>XPT: attach(conn_id, consumer=TLS) (IF-07)
+  SCE->>TLS: connect(sess_id, addr) + handshake (IF-08)
+  TLS->>XPT: open(ACTIVE, remote=addr, owner=TLS) (IF-07)
+  XPT-->>TLS: tsi_event CONNECTED (IF-07)
   TLS->>CRY: X25519 keygen, HKDF, signature verify (IF-09)
   TLS->>KEY: derive/import traffic secrets, verify chain vs trust anchors (IF-10)
   TLS-->>SCE: evt handshake_done(peer info) (IF-08)
   SCE-->>LIB: CQE connect complete
 ```
 
-TLS server sockets: `listen` on XPT; each accepted connection gets a session cloned from the listening socket's TLS
+Note: for TLS sockets SCE asks TLS to connect and TLS opens the XPT connection with `owner = TLS` (TCP 21
+Section 3.3), so TLS is the only consumer of that connection's events (OI-IFC-14 tracks the exact IF-08 op).
+TLS server sockets: passive `open` on XPT; each accepted connection gets a session cloned from the listening socket's TLS
 template; `accept` completes to the host only after the handshake finishes (default) or immediately (option, API 41).
 
 ### 6.2 Management path
@@ -506,7 +507,7 @@ in MEM (13).
 | D-03 | Shared packet memory with descriptor/handle passing, refcounts | Zero-copy across layers; retransmit without copy | Per-block private buffers (copies, memory fragmentation) |
 | D-04 | Credit-based flow control on every queue; reserved CTRL pool | Bounded memory, deadlock freedom, per-connection isolation | Drop-on-full (breaks TCP semantics internally) |
 | D-05 | Lower layer owns vertical data-path interfaces; server owns request/response; producer owns events | One owner per interface (charter rule) with a deterministic assignment | Architect owns all (bottleneck) |
-| D-06 | TLS sits between SCE and XPT and *attaches* to a connection | Plain and TLS sockets share XPT and SCE; TLS can be enabled per socket | TLS inside XPT (couples owners), TLS on host (defeats purpose) |
+| D-06 | TLS sits between SCE and XPT and owns (opens) the XPT connection of a TLS socket | Plain and TLS sockets share XPT and SCE; TLS can be enabled per socket | TLS inside XPT (couples owners), TLS on host (defeats purpose) |
 | D-07 | Keys by handle; KEY<->CRY private secret plane | Minimises secret exposure; simplifies threat model | Keys in TLS session table (exposed to CPU) |
 | D-08 | Both PCIe and SPI/QSPI behind one HIF queue model | Same SCE and socket semantics for PC and MCU hosts; one driver model | Separate device variants with different command sets |
 | D-09 | Socket send = copy into device buffer (baseline) | Simple host buffer lifetime, fits SPI hosts | Zero-copy only (OI-ARCH-08 keeps as option) |
