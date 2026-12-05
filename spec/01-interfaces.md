@@ -1,11 +1,15 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.8 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.9 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_TLS12`, `FEAT_EEE`, and the rest). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04.
+Last updated 2026-12-04 19:25 PT (America/Los_Angeles).
+
+v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
+urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
+ARCH EN-ARCH-023); IF-25 and OI-IFC-07 no longer provisional (decided by Scott, 2026-12-04 19:14 PT).
 
 This document is **specification only**; it contains no source code. The IDL below is a specification notation,
 not a programming language. Keywords per RFC 2119 / RFC 8174; every MUST carries an ID `EN-IFC-NNN`.
@@ -207,8 +211,8 @@ raw at X-02 unless REG defines them as such.
   | Class | Typical ops | Max response | Basis |
   |---|---|---|---|
   | `HW_FAST` | IF-14 and IF-18 register access; IF-16 `alloc`/`ref`/`free`; IF-23 notify | 1 µs | 250 cycles at `clk_core` = 250 MHz, including CSR-bus contention |
-  | `FW_FAST` | IF-12 `get` when not `ST_AGAIN`; IF-17 `arm`/`cancel`/`now`; IF-07 `send`/`recv`/`recv_done`; IF-08 `data_*` | 10 µs | RTL path or a short ISR-to-task handoff, not a scheduling wait |
-  | `FW_TASK` | IF-06; IF-07 `open`/`close`/`setopt`; IF-08 `sess_create`; IF-10 in-RAM key ops; IF-02 non-MDIO config | 1 ms | One task wakeup plus bounded work, no NVM or MDIO |
+  | `FW_FAST` | IF-12 `get` when not `ST_AGAIN`; IF-17 `arm`/`cancel`/`now`; IF-07 `send`/`recv`/`recv_done`, `udp_sendto`/`udp_recvfrom`; IF-08 `data_*` | 10 µs | RTL path or a short ISR-to-task handoff, not a scheduling wait |
+  | `FW_TASK` | IF-06; IF-07 `open`/`accept`/`shutdown`/`close`/`abort`/`status`/`setopt` and `udp_open`/`udp_connect`/`udp_join`/`udp_leave`/`udp_close`; IF-08 `sess_create`; IF-10 in-RAM key ops; IF-02 non-MDIO config | 1 ms | One task wakeup plus bounded work, no NVM or MDIO |
   | `EXT_IO` | IF-02 `mdio_*`; IF-24; IF-27 | MDIO 10 ms; NVM read 1 ms, write 10 ms, erase 200 ms; I2C 20 ms | Bus time at typical MDC / flash / I2C clocks, with margin |
   | `CRYPTO_BULK` | IF-09 `aead_*` and hash of at most 16 KiB | 20 µs | 16 KiB at 32 Gb/s = 4.1 µs, plus 16 µs of queueing |
   | `CRYPTO_PKA` | IF-09 `ecdh_*`, `sign`, `verify` | 5 ms for P-256, X25519, ECDSA and RSA verify; 20 ms for RSA sign | Typical PKA at 200-250 MHz |
@@ -287,7 +291,7 @@ is normative for EN-VER-017. *Ref:* VER OI-VER-03, TF-IFC-03.
 | IF-24 | nvm | PLT | Hardware Eng. | BOOT, KEY, MGT -> PLT | op | FW_MSG, CSR | 0.1 |
 | IF-26 | cpu_irq | PLT | Hardware Eng. | any RTL block -> PLT interrupt controller -> control CPU (firmware consumers) | signal | WIRE | 0.1 |
 | IF-27 | i2c | PLT | Hardware Eng. | MGT -> PLT (generic I2C master: SFP EEPROM/DDM, board sensors) | op | CSR | 0.1 |
-| IF-25 | (reserved) l2pt | MAC | Hardware Eng. | MAC <-> HIF raw L2 pass-through, feature `FEAT_L2PT`; not in v1 (ARCH OI-ARCH-09: provisional, pending Scott) | stream | - | - |
+| IF-25 | (reserved) l2pt | MAC | Hardware Eng. | MAC <-> HIF raw L2 pass-through, feature `FEAT_L2PT`; not in v1 (ARCH OI-ARCH-09 resolved by Scott, 2026-12-04 19:14 PT) | stream | - | - |
 
 ### 4.2 Entries
 
@@ -357,10 +361,10 @@ interface mac_net version 0.1 {
   the RX buffer starts at the L2 header (`l3_offset`) or at the L3 header is a MAC (11) decision (OI-IFC-09).
 
 #### IF-04 net_xpt - L4 segment/datagram service
-- Owner: NET. Consumer: XPT (Protocol Stack Engineer, spec/21-transport.md).
+- Owner: NET. Consumer: XPT (Protocol Stack Engineer, spec/21-transport.md). Detailed by the owner in spec/20-network-layer.md Section 3.2.
 - Binding: HW_STREAM (fast path), RING (slow-path exception channel).
 ```
-interface net_xpt version 0.1 {
+interface net_xpt version 0.2 {
   channel rx      : NET -> XPT stream L4RxDesc { credits ready; error L4RxDesc.status; }
   channel tx      : XPT -> NET stream L4TxDesc { credits per-class (data, ctrl); error tx_status; }
   channel tx_status : NET -> XPT event TxStatus coalesce;     // neighbor unresolved/failed, no route
@@ -370,33 +374,49 @@ interface net_xpt version 0.1 {
                                                               // RouteInfo { u32 route_hint; IpAddr src; u16 pmtu; u8 lif; u16 adv_mss_hint; }
   event addr_event(IpAddr a, u8 e);                           // ADDED | DEPRECATED | REMOVED | DUPLICATE
   post nbr_confirm(in u32 route_hint);                        // XPT forward-progress hint (TCP EN-TCP-004, RFC 4861 7.3.1)
-  type L4RxDesc struct { BufChain data; IpAddr src; IpAddr dst; u8 proto; u8 l4_offset; bits<8> status; // l4_csum_status[2], reassembled
+  type L4RxDesc struct { BufChain data; IpAddr src; IpAddr dst; u8 proto; u8 l4_offset; bits<8> status;
                          u8 tclass; u8 ecn; u8 hop_limit; u8 lif; u32 flow_label; u64 timestamp; }
-  type L4TxDesc struct { BufChain data; IpAddr src_opt; IpAddr dst; u8 proto; u8 tclass; u8 ecn; bits<8> flags; // csum_offload, df, frag_allow
+                         // status: [1:0] l4_csum_status (0 not checked, 1 ok, 2 bad), [2] reassembled, [3] lif_mcast, [7:4] rsvd
+  type L4TxDesc struct { BufChain data; IpAddr src_opt; IpAddr dst; u8 proto; u8 tclass; u8 ecn; bits<8> flags;
                          u8 hop_limit; u32 flow_label; u32 route_hint; ConnId ctx; }
+                         // flags: [0] df, [1] frag_allow, [3:2] csum_offload (0 none, 1 full L4), [4] ctrl_class, [7:5] rsvd
+  type NetStatus enum u8 { ST_NET_MSG_TOO_BIG = 128,          // datagram > PMTU and DF / IPv6 / !frag_allow; TxStatus.pmtu carries PMTU
+                           ST_NET_NO_SRC_ADDR = 129,          // no usable source address for dst
+                           ST_NET_NEIGH_PENDING = 130,        // informational: queued on an INCOMPLETE neighbor
+                           ST_NET_ROUTE_STALE = 131 }         // route_hint invalidated; XPT re-issues route_query
+  type TxStatus struct { u32 ctx; Status st; u16 pmtu; u16 rsvd; }            // keyed by L4TxDesc.ctx (ConnId)
+  type IcmpInd  struct { u8 kind; u8 family; u8 icmp_type; u8 icmp_code; bool hard; u8 proto; u16 mtu;
+                         Endpoint local; Endpoint remote; u32 quoted_seq; u32 pointer; }
+                         // kind: DEST_UNREACH | PKT_TOO_BIG | TIME_EXCEEDED | PARAM_PROBLEM | SRC_ADDR_GONE; field detail in L3 20 Section 3.2
 }
 ```
-- Flow control: credits per class; TX `ctrl` class (ACK/RST) never blocked by `data`. Neighbor-miss packets are held
-  by NET in a bounded hold queue; overflow -> `TxStatus{ST_UNREACH|ST_LIMIT}`.
-- Errors: `TxStatus` with `ST_UNREACH` (no route / neighbor failed), `ST_NO_BUF`, `ST_LIMIT`, and owner-range codes
-  `MSG_TOO_BIG(pmtu)`, `NO_SRC_ADDR`, `NEIGH_PENDING_QUEUED` (informational); `IcmpInd` per RFC 1122/4443.
-- Alignment: matches L3 (20) Section 3.3 `l3_send`/`l3_route_query`/`l3_deliver`/`l3_ctl_notify`/`l3_addr_event`/`l3_nbr_confirm` (TCP 21 Section 3.1).
-  L3 models `l3_send` as a synchronous status return; on the HW_STREAM binding the status arrives on `tx_status`
-  keyed by `ctx`. Both are the same transaction (EN-IFC-005).
+- Flow control: credits per class (data and ctrl); TX `ctrl` class (ACK/RST, `ctrl_class` flag) never blocked by `data`. Neighbor-miss
+  packets are held by NET in a bounded hold queue; overflow -> `TxStatus{ST_UNREACH|ST_LIMIT}`.
+- Errors: `TxStatus` with `ST_UNREACH` (no route / neighbor failed), `ST_NO_BUF`, `ST_LIMIT` and the owner-range codes of `NetStatus`
+  above; `IcmpInd` per RFC 1122/4443. Owner-range codes (128..255) are scoped to the interface: the same number may mean
+  different things on different interfaces, so a decoder keys on the interface ID (EN-IFC-015).
+- Alignment: matches L3 (20) Section 3.2 and TCP (21) Section 3.1. L3 models `l3_send` as a synchronous status return; on the
+  HW_STREAM binding the status arrives on `tx_status` keyed by `ctx`. Both are the same transaction (EN-IFC-005).
+  v0.2 reflects the L3 v0.4 definitions of `NetStatus`, `TxStatus`, `IcmpInd`, `ctrl_class` and `lif_mcast` (OI-L3-02 (a) accepted).
 
 #### IF-05 net_dns - name resolution
-- Owner: NET. Consumer: SCE.
+- Owner: NET. Consumer: SCE (and NET-internal clients).
 - Binding: FW_MSG.
 ```
-interface net_dns version 0.1 {
-  op resolve(in opaque<253> name, in u16 qtype /*A|AAAA|ANY_ADDR*/, in u8 flags, in u32 timeout_ms)
+interface net_dns version 0.2 {
+  op resolve(in JobTag tag, in opaque<253> name, in u16 qtype /*A=1|AAAA=28|ANY_ADDR=0xFF00*/, in u8 flags /*bit0 NO_SEARCH, bit1 NO_CACHE*/,
+             in u32 timeout_ms)
      -> (Status st, out seq<IpAddr, DNS_MAX_ADDRS> addrs, out u32 ttl_s, out opaque<253> canonical_name) ctx task;
-  op cancel(in JobTag tag) -> (Status st);
+     // `name` may be a domain name or an IPv4/IPv6 literal (returned as is, no query); `addrs` are returned already ordered by
+     // RFC 6724 Section 6 destination selection (L3 EN-L3-361). The response carries the requester's `tag`.
+  op cancel(in JobTag tag) -> (Status st);          // the cancelled resolve still completes exactly once (L3 EN-L3-025)
 }
 ```
-- Flow control: max `N_DNS_OUTSTANDING` (owner-defined, baseline 8) requests; excess -> `ST_BUSY`.
-- Errors: `ST_NOT_FOUND` (NXDOMAIN/NODATA), `ST_TIMEOUT`, `ST_UNREACH` (no server), `ST_INVAL` (bad name),
-  `ST_PROTO` (SERVFAIL). Matches L3 (20) Section 3.4 `dns_query`/`dns_result` (async op with tag = `req_id`).
+- Flow control: max `N_DNS_OUTSTANDING` (= `L3.DNS_QUEUE_MAX`, baseline 8) accepted requests, of which `L3.DNS_INFLIGHT_MAX` (4) are on the network;
+  excess -> `ST_BUSY`.
+- Errors: `ST_NOT_FOUND` (NXDOMAIN/NODATA), `ST_TIMEOUT`, `ST_UNREACH` (no server configured or reachable), `ST_INVAL` (bad name),
+  `ST_PROTO` (SERVFAIL/REFUSED from all servers), `ST_BUSY`. Matches L3 (20) Section 3.3 (OI-L3-02 (b) and (e) accepted: literals and RFC 6724
+  ordering are part of `resolve`; the requester supplies the `JobTag`, so `cancel(tag)` has something to name).
 
 #### IF-06 net_cfg - network configuration and state
 - Owner: NET. Consumer: MGT.
@@ -417,46 +437,64 @@ interface net_cfg version 0.1 {
 #### IF-07 xpt_svc - transport service (TSI + UDI)
 - Owner: XPT (Protocol Stack Engineer, spec/21-transport.md, where it is detailed as TSI Section 3.2 and UDI
   Section 3.4). Consumers: SCE (plain sockets and all socket control), TLS (connections opened with
-  `owner = TLS`), NET (internal DHCP and DNS clients over UDP/TCP, from a reserved internal pool so host sockets
-  cannot starve them; L3 EN-L3-503).
+  `owner = TLS`), NET (internal DHCP, DNS and SNTP clients over UDP/TCP, from the `N_INT_CONN` reserved internal
+  entries so host sockets cannot starve them; L3 EN-L3-503, ARCH EN-ARCH-022).
 - Binding: control ops FW_MSG; data ops (`send`, `recv`, `recv_done`) HW_STREAM or RING on the fast path.
 ```
-interface xpt_svc version 0.1 {
+interface xpt_svc version 0.2 {
   // TCP stream service (TSI) - RFC 9293 3.9.1 user commands
-  op open    (in TsiOpenReq r) -> (Status st, out ConnId c);   // mode ACTIVE|PASSIVE, local/remote Endpoint, backlog,
-                                                                // sndbuf, rcvbuf, cc_algo, flags, user_timeout_ms,
-                                                                // owner SCE|TLS|NET (receives events and data)
+  op open    (in TsiOpenReq r) -> (Status st, out ConnId c);   // fields below
   op accept  (in ConnId listener) -> (Status st, out ConnId c, out Endpoint remote);   // ST_AGAIN if queue empty
-  op send    (in ConnId c, in BufChain data, in u8 flags /*PUSH, MORE*/) -> (Status st, out u32 accepted);
-  op recv    (in ConnId c, in u32 max) -> (Status st, out BufChain data, out u8 flags /*FIN_REACHED*/);
+  op send    (in ConnId c, in BufChain data, in u8 flags) -> (Status st, out u32 accepted);   // flags: bit0 PUSH, bit1 MORE
+  op recv    (in ConnId c, in u32 max) -> (Status st, out BufChain data, out u8 flags);       // flags: bit0 FIN_REACHED, bit1 URG_MARK
   post recv_done(in ConnId c, in u32 bytes);                    // consumer released bytes -> window credit
   op shutdown(in ConnId c, in u8 how) -> (Status st);
   op close   (in ConnId c) -> (Status st);
   op abort   (in ConnId c) -> (Status st);                      // RST, free
-  op status  (in ConnId c) -> (Status st, out TsiInfo i);       // state, mss, cwnd, srtt, pmtu, in-flight ...
+  op status  (in ConnId c) -> (Status st, out TsiInfo i);       // state, mss, cwnd, srtt, pmtu, in-flight, urg_offset ...
   op setopt  (in ConnId c, in u16 opt, in opaque<16> v) -> (Status st);  // NODELAY, KEEPALIVE, CORK, sizes ...
-  event tsi_event(ConnId c, TsiEv e, Status reason);
+  event tsi_event(ConnId c, u32 owner_ctx, TsiEv e, Status reason);
      // CONNECTED | INCOMING | DATA_AVAILABLE(bytes) | SEND_SPACE(bytes) | PEER_FIN | CLOSED | RESET |
-     // ERROR(code) | MSS_CHANGED(mss) | SOFT_ERROR(icmp)
+     // ERROR(code) | MSS_CHANGED(mss) | SOFT_ERROR(icmp); owner_ctx is the value given at `open` (inherited on accept)
+  type TsiOpenReq struct { TsiMode mode /*ACTIVE|PASSIVE*/; ConnOwner owner /*SCE|TLS|NET*/; CcAlgo cc_algo; Endpoint local; Endpoint remote;
+                           u16 backlog; u32 sndbuf; u32 rcvbuf; bits<32> flags; u32 user_timeout_ms;
+                           u32 owner_ctx;            // opaque, echoed in every tsi_event
+                           BufChain early_data; }    // FEAT_TFO only, ACTIVE only: sent with the SYN; empty otherwise
+  type XptStatus enum u8 { ST_XPT_ADDR_NOT_AVAIL = 128, ST_XPT_MSG_TOO_BIG = 129, ST_XPT_CLOSING = 130 }   // owner range, scoped to IF-07
+  // open flags: bit0 NODELAY, bit1 KEEPALIVE, bit2 REUSEADDR, bit3 ECN, bit4 LINGER0, bit5 NO_SACK, bit6 NO_TS, bit7 NO_WS, bit8 TFO (FEAT_TFO)
   // UDP datagram service (UDI)
-  op udp_open    (in Endpoint local, in u32 flags) -> (Status st, out ConnId ep);
+  op udp_open    (in Endpoint local, in u32 flags, in ConnOwner owner, in u32 owner_ctx) -> (Status st, out ConnId ep);   // flags: bit2 REUSEADDR as for TCP
   op udp_connect (in ConnId ep, in Endpoint remote) -> (Status st);
   op udp_sendto  (in ConnId ep, in Endpoint dst, in BufChain d, in u8 tos, in u8 ttl, in u8 df) -> (Status st);
   op udp_recvfrom(in ConnId ep) -> (Status st, out Endpoint src, out IpAddr dst_local, out u8 tos_ecn, out u8 lif,
                                     out BufChain d, out bool truncated);
   op udp_join / udp_leave(in ConnId ep, in IpAddr group, in u8 lif, in SrcFilter f) -> (Status st);
   op udp_close   (in ConnId ep) -> (Status st);
-  event udp_event(ConnId ep, UdpEv e);                          // DATA_AVAILABLE | ICMP_ERROR | PMTU_CHANGED
+  event udp_event(ConnId ep, u32 owner_ctx, UdpEv e);           // DATA_AVAILABLE | ICMP_ERROR(type, code) | PMTU_CHANGED(mtu)
 }
 ```
 - Flow control: TX - `send` accepts at most free send-buffer space and returns `accepted`; `SEND_SPACE` returns
-  credit (TCP EN-TCP-008). RX - event-driven pull: on `DATA_AVAILABLE` the consumer calls `recv`; ownership of the
-  returned `BufChain` passes to the consumer; the advertised window opens only on `recv_done` (TCP EN-TCP-007),
+  credit (TCP EN-TCP-008). RX - event-driven pull: on `DATA_AVAILABLE` the consumer calls `recv` (TCP) or `udp_recvfrom` (UDP);
+  ownership of the returned `BufChain` passes to the consumer; the TCP advertised window opens only on `recv_done` (TCP EN-TCP-007),
   which satisfies TLS EN-TLS-140 (TLS releases bytes only as its record buffer frees). Per-connection credits, no
-  head-of-line blocking (EN-IFC-020).
+  head-of-line blocking (EN-IFC-020). UDP datagrams that cannot be queued are dropped and counted (ARCH Section 7.4).
 - Errors: op `Status` and `tsi_event` reasons, at least `ST_CONN_REFUSED`, `ST_CONN_RESET`, `ST_TIMEOUT`,
-  `ST_UNREACH`, `ST_ADDR_IN_USE`, `ST_NO_BUF`, `ST_INVAL`, plus owner-range ADDRNOTAVAIL (TCP EN-TCP-009). On RST,
-  timeout or abort of a TLS-owned connection XPT signals TLS before freeing the TCB (EN-TCP-012).
+  `ST_UNREACH`, `ST_ADDR_IN_USE`, `ST_NO_BUF`, `ST_LIMIT`, `ST_INVAL`, `ST_NOT_CONN`, `ST_ABORTED`, plus the owner-range codes
+  `ST_XPT_ADDR_NOT_AVAIL` (ephemeral ports exhausted or local address not ours or removed), `ST_XPT_MSG_TOO_BIG` (UDP datagram larger than the PMTU with DF,
+  or than `UDP.MAX_DGRAM`) and `ST_XPT_CLOSING` (send after `shutdown(WR)` or `close`). The error mapping table is TCP 21 Section 3.2.
+  On RST, timeout or abort of a TLS-owned connection XPT signals TLS before freeing the TCB (EN-TCP-012).
+- Rulings in v0.2 (answers TCP OI-TCP-02): (1) `owner_ctx` and `early_data` are adopted as above; `early_data` with `FEAT_TFO` off, on a
+  PASSIVE open or with a non-empty chain and no `bit8 TFO` flag is rejected with `ST_UNSUPP`, and on any failed `open` the chain is
+  returned to the requester (EN-IFC-011). (2) The flag bit assignments above are adopted; reserved bits MUST be zero; `cc_algo` = `CC_CUBIC` needs `FEAT_CUBIC` (else `ST_UNSUPP`). `NO_SACK`, `NO_TS`
+  and `NO_WS` are protocol-conformance options, not test-mode operations: they are available in every lifecycle state (EN-ARCH-021).
+  (3) REUSEADDR is an `open`/`udp_open` flag (bit2) with BSD semantics, enforced by XPT, which is the authority (TCP EN-TCP-062):
+  a bind of an in-use (address, port) fails with `ST_ADDR_IN_USE` unless every conflicting entry is in TIME-WAIT, or all conflicting entries
+  and the new one are non-listening with bit2 set. SCE maps `SO_REUSEADDR` to the flag and MAY pre-check at bind (SCE EN-SCE-015) but
+  MUST NOT be more permissive than XPT. (4) Urgent data is always delivered inline (RFC 6093); the receive flag `URG_MARK` and `TsiInfo.urg_offset`
+  report the mark; XPT does not send urgent data in v1 (no `send` flag for it), so `MSG_OOB` send is `ST_UNSUPP` at the API. (5) `udp_open`
+  and `udp_event` carry `owner` and `owner_ctx` like TCP, because NET's internal DNS/DHCP/SNTP endpoints are IF-07 consumers. (6) Latency: `send`, `recv`, `recv_done`,
+  `udp_sendto` and `udp_recvfrom` are class `FW_FAST` (10 us); `open` ACTIVE, `accept`, `close`, `setopt`, `status`, `shutdown` and `abort` are `FW_TASK` (1 ms);
+  connection establishment is `BOUNDED_TO`. TCP's tighter "TBD, target < 2 us / < 100 us" figures are allowed as owner tightening (EN-IFC-017) once TCP states them as requirement IDs.
 - Alignment / arbitration: TLS (30) Section 15.1 IF-TLS-TCP proposed a push model (`tcp_rx_data`). XPT owns this
   interface, so its TSI pull model is adopted; mapping: `tcp_tx_data`=`send`, `tcp_rx_data`=`DATA_AVAILABLE` + `recv`,
   `tcp_rx_credit`=`recv_done`, `tcp_tx_space`=`SEND_SPACE`, `tcp_established/rx_fin/reset`=`CONNECTED/PEER_FIN/RESET`,
@@ -654,13 +692,22 @@ interface tmr version 0.1 {
   op tm_freeze(in bool frozen) -> (Status st);                   // freeze or unfreeze monotonic time (expire queue held while frozen)
 }
 ```
-- Resolution and capacity are owner-defined (baseline 10 us granularity for TCP, >= 4 x `N_SOCKETS` + 2 x `N_TLS_SESSIONS` timers).
+- Resolution is owner-defined (baseline 10 us granularity for TCP). Capacity is the derived `TMR_CAP` (EN-IFC-030), the sum of per-consumer budgets
+  published in ARCH Section 7.5 (EN-ARCH-023): XPT `3 x (N_SOCKETS + N_INT_CONN) + 4` (TCP EN-TCP-420), NET `L3.TMR_MAX` = `16 + 4 x L3.LIF_MAX` (L3 EN-L3-027),
+  TLS `2 x N_TLS_SESSIONS + 4`, SCE 4, MGT 8, plus 4 slack. At the defaults (8/4) this is 100 timers; at 64/32 it is 324; at the range
+  maximum 1024/256 it is 3,652. Consumers multiplex per-object deadlines onto their budget (an expiry-ordered list behind one timer is the
+  intended technique); `expiry_us` is `u32`, so deadlines beyond about 71.6 minutes re-arm.
 - Scale bound 1000x: a 60 s TIME-WAIT becomes 60 ms of wall-clock, which is enough for soak-style protocol tests without
   an unbounded time base (Architect default). `utc_now` is not warped unless MGT also advances wall clock; certificate
   tests that need wall-clock control use `utc_set`.
 - Errors: `ST_LIMIT` (no timers); `ST_PERM` on `tm_*` when test mode is not active; `ST_INVAL` if `tm_scale` is out of
   range; `utc_now` returns `trusted=false` until set. Covers TLS (30) IF-TLS-TIME and SEC (31) IF-TIME; trusted time is
   host-set via MGT, on-device SNTP is a MAY (OI-IFC-10 resolved, 2026-12-04).
+- **EN-IFC-030** [MUST] PLT MUST provide at least `TMR_CAP` concurrently armed IF-17 timers, where `TMR_CAP` is computed for the build as defined in
+  ARCH EN-ARCH-023 (`TMR_XPT` + `TMR_NET` + `TMR_TLS` + `TMR_SCE` + `TMR_MGT` + `TMR_SPARE`); PLT MAY round the capacity up. `arm` beyond the
+  capacity MUST return `ST_LIMIT` and PLT MUST report it on IF-19. Each consumer MUST NOT hold more armed timers than its budget, so `ST_LIMIT` is a
+  defect, not a runtime condition, and the IF-17 monitor MUST record the per-consumer maximum. A fixed timer count MUST NOT be used as a requirement.
+  *Ref:* ARCH EN-ARCH-023; TCP EN-TCP-420; L3 EN-L3-027; OI-IFC-21. *Verify:* BLK: IF-17 monitor during VER ST-03 stress at the default and at the largest supported build; per-consumer maximum <= budget, total <= `TMR_CAP`, no `ST_LIMIT`.
 
 #### IF-18 cfg - internal CSR bus
 - Owner: PLT. Masters: REG (host path), MGT (firmware). Slaves: every block.
@@ -777,8 +824,7 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 
 ## 6. Open issues
 
-Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, pending Scott** (Project Lead ruled provisionally,
-2026-12-04), **Architect default** (decision delegated to the Systems Architect by the Project Lead, 2026-12-04), **OPEN**.
+Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect default** (decision delegated to the Systems Architect by the Project Lead, 2026-12-04), **OPEN**.
 
 | ID | Status | Issue | Ruling / default and rationale | Needs |
 |---|---|---|---|---|
@@ -787,8 +833,8 @@ Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, 
 | OI-IFC-03 | Architect default | Status codes (Section 3.5) vs host errno. | API (41) / SCE (43) define the mapping; the IFC set is the internal set and is reserved 0-127 (EN-IFC-015). Rationale: the host-visible error surface belongs to the socket API owner. | Host SW Interface Engineer |
 | OI-IFC-04 | Architect default | IF-15 command encoding (REG) vs semantics (MGT) in one role. | REG owns encoding, MGT owns semantics. Rationale: both are the same role, which avoids a cross-role dependency. | Host SW Interface Engineer |
 | OI-IFC-05 | RESOLVED (Project Lead, 2026-12-04) | RX model at the TCP/TLS boundary. | Pull on IF-07 (event, `recv`, `recv_done`), push on IF-08 (`data_rx` with `rx_credit`). TLS accepts IF-07 as TCP (21) defines it; SCE handles both. | none |
-| OI-IFC-06 | Architect default | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated in each entry; owning modules replace them in their files. Timers: at least 4 x `N_SOCKETS` + 2 x `N_TLS_SESSIONS`. `TX_HEADROOM` 128 B inside a 256 B cell. | Owning modules |
-| OI-IFC-07 | PROVISIONAL, pending Scott (ruled by Project Lead, 2026-12-04) | IF-25 raw L2 pass-through. | Out of v1; IF-25 stays reserved (ARCH OI-ARCH-09). | Scott confirms |
+| OI-IFC-06 | Architect default | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated in each entry; owning modules replace them in their files. Timers: capacity is the derived `TMR_CAP` (EN-IFC-030, ARCH EN-ARCH-023), not a fixed multiple of `N_SOCKETS`. `TX_HEADROOM` 128 B inside a 256 B cell. | Owning modules |
+| OI-IFC-07 | RESOLVED (Scott, 2026-12-04 19:14 PT, relayed by Project Lead) | IF-25 raw L2 pass-through. | Out of v1; IF-25 stays reserved (ARCH OI-ARCH-09 resolved). | none |
 | OI-IFC-08 | Architect default | CRY or KEY owns derived TLS traffic keys. | Derived keys live in KEY and move to CRY via IF-11 `key_store`; IF-09 `hkdf` returns a `KeyHandle`. Rationale: keeps all secrets under one policy and one zeroization path. | Security Engineer |
 | OI-IFC-09 | Architect default | MAC RX buffer start and checksum offload split (L3 OI-L3-04). | RX buffer starts at the L2 header as received (VLAN tag stripped into `vlan_tci`, FCS removed); `l3_offset` gives the L3 start. MAC reports IPv4 header and TCP/UDP checksum status (`l3_csum_status`, `l4_csum_status`: none/ok/bad) for unfragmented frames; NET MUST compute when status is `none`. On TX, MAC inserts the IPv4 header and L4 checksum when `csum_offload` is set. Rationale: MAC sees the whole frame, NET stays correct without offload. | Hardware Engineer, Protocol Stack Engineer |
 | OI-IFC-10 | RESOLVED (Project Lead, 2026-12-04) | Trusted wall-clock time. | Host-set via MGT (IF-17 `utc_set`); on-device SNTP is a MAY, default disabled. Same as OI-ARCH-15. | none |
@@ -800,3 +846,6 @@ Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, 
 | OI-IFC-16 | Architect default | Default `op` latencies were placeholders (VER asked for numbers or a TBD+OI). | The seven classes and numbers in EN-IFC-017 (v0.7). Basis is in that table. Owners may tighten, not loosen, without an IFC change. | Owning modules |
 | OI-IFC-17 | Architect default (answers VER OI-VER-03 / TF-IFC-02) | EN-IFC-023 said owners SHOULD define assertion properties. | Changed to MUST in v0.7: the owner defines them or reviews and approves a VER-drafted set; the approved set is normative. | Interface owners; Verification Engineer |
 | OI-IFC-18 | Architect default, gating updated to match OI-ARCH-21 (Project Lead, 2026-12-04 19:10 PT) | IF-12 / IF-17 test-mode operations. | IDL unchanged: IF-12 `tm_seed` / `tm_reseed` / `tm_status`; IF-17 `tm_scale` / `tm_warp` / `tm_freeze`. Gating is EN-IFC-029 as rewritten in v0.8: they require test mode active, which implies lifecycle `TEST`; `ST_PERM` otherwise; permanently unavailable after `TEST`. Entry/exit procedure is in SEC (31). Non-security diagnostics are not these ops (EN-ARCH-021). | Security Engineer |
+| OI-IFC-19 | Architect default (answers TCP OI-TCP-02) | IF-07 v0.2 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR, urgent data. | All adopted as written in the IF-07 entry (rulings 1-6). Owner-range codes are scoped per interface. | Protocol Stack Engineer (restate TCP 21 Section 3.2 as "adopted in IFC v0.2"; state the tighter latency targets as IDs); Host SW Interface Engineer (SCE/API: REUSEADDR mapping, no `MSG_OOB` send) |
+| OI-IFC-20 | Architect default (answers L3 OI-L3-02) | Residual IF-04/IF-05/IF-06 mismatches. | (a) IF-04 `NetStatus` 128-131, `TxStatus`, `IcmpInd`, `ctrl_class`, `lif_mcast` adopted (IF-04 v0.2); (b) and (e) IF-05 literals, RFC 6724 order and requester-supplied `JobTag` adopted (IF-05 v0.2); (c) IF-06 stays functional and `L3.*` parameters are IF-18 CSRs (no generic get/set op); (d) UDP naming fixed in ARCH Section 5.4. | Protocol Stack Engineer |
+| OI-IFC-21 | Architect default (answers TCP OI-TCP-04, L3 OI-L3-16; TLS term OPEN) | IF-17 capacity. | EN-IFC-030 and ARCH EN-ARCH-023: derived `TMR_CAP`, 100 at 8/4. XPT and NET terms as the owners wrote them; the `2 x N_TLS_SESSIONS + 4` TLS term is TCP's proposal and needs the Security Engineer's confirmation; SCE (4) and MGT (8) are Architect defaults. PLT implements; `u32` `expiry_us` is kept (re-arm). | Hardware Engineer (PLT); Security Engineer; Host SW Interface Engineer |

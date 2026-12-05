@@ -1,17 +1,16 @@
 # 40 - Register Map and Command/Completion Protocol (REG)
 
-| Field | Value |
-|---|---|
-| Module ID | REG (requirement IDs `EN-REG-NNN`, open issues `OI-REG-NN`) |
-| File | spec/40-register-map.md |
-| Owner | Host Software Interface Engineer |
-| Reports to | Project Lead |
-| Status | Draft 1 |
-| Version | 0.1 |
-| Last updated | 2026-12-04 |
-| Depends on | ARCH (00), IFC (01) v0.5, SCE (43), HIF (12, not yet written), MEM (13, not yet written), L3 (20) draft, TCP (21) draft, TLS (30) v0.1, SEC (31) draft |
-| Consumed by | API (41), MGT (42), SCE (43), HIF (12), VER (50), host driver, device emulator (DEMU), RTL register block |
-| Companions | API (41) host socket API, library contract and per-call mapping; SCE (43) device-side socket engine; MGT (42) configuration keys, counters, logs, reset and update flows |
+| Module | REG | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
+
+File spec/40-register-map.md. Requirement IDs `EN-REG-NNN`, open issues `OI-REG-NN`. Reports to Project Lead.
+Aligned with ARCH (00) v0.8 and IFC (01) v0.8. Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
+driver, the device emulator (DEMU) and the RTL register block. Last updated 2026-12-04.
+
+Change log: v0.2 (2026-12-04) adopts the binding document conventions (header, `[MUST]` requirement markup, no ID reuse),
+the capacity defaults `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4 (Scott via Project Lead), canonical `FEAT_*` tags,
+IFC v0.8 (latency classes, ungated IF-20 trace, test-mode gating), the strict machine-readable table grammar (Section 4.1),
+the build-configuration registers `CAP_FEAT` / `CAP_BUILD`, drop-reason counters and test-mode error-injection registers
+(Section 4.5), SNAPSHOT_GET and the TRACE_CONFIG lossless option. EN-REG-109 is deleted (superseded by EN-REG-126).
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY
 are used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-REG-NNN`. Byte = 8 bits; **registers and all
@@ -72,14 +71,15 @@ IFC IF-13 `hif_sce` delivers host SQ entries (`HostCmd` = REG-defined SQE + qid)
 carries mailbox commands from REG to MGT. Management opcodes (Table 9.3 ranges 0x00-0x3F, 0xC0-0xEF) may also
 arrive on the admin SQ. This draft assumes HIF steers each fetched SQE by opcode range: socket and data-path opcodes
 (0x40-0xBF) to SCE over IF-13 `cmd`; management, credential, firmware and debug opcodes to REG, which dispatches
-them to MGT over IF-15 exactly as for the mailbox and returns the completion through HIF to the CQ. IFC v0.5 lists
+them to MGT over IF-15 exactly as for the mailbox and returns the completion through HIF to the CQ. IFC v0.8 lists
 only SCE as the IF-13 consumer, so this needs either a second IF-13 consumer (REG) or a new interface (OI-REG-08,
 Systems Architect and Hardware Engineer). Management events (Section 12) reach the host the same way: MGT raises
 IF-15 `async_event`, REG formats the event CQE and HIF posts it to the selected event CQ.
 
-Capacity parameters used throughout REG, API, MGT and SCE: `N_SOCKETS` (socket handles, default 64) and
-`N_TLS_SESSIONS` (concurrent TLS sessions, default 32), as in ARCH 2 and 7.5, reported in CAP2. TLS 30 Section 16 still
-assumes 64 sessions (OI-REG-09).
+Capacity parameters used throughout REG, API, MGT and SCE: `N_SOCKETS` (host-visible socket handles, default 8) and
+`N_TLS_SESSIONS` (concurrent TLS sessions, default 4). Both are build-time parameters (charter Document conventions,
+Scott via Project Lead 2026-12-04) and are reported to the host in `CAP2` and IDENTIFY page 1; no host or test may assume
+the defaults (Section 4.5). ARCH 2 / 7.5 still list 64 / 32 (OI-REG-21); TLS 30 Section 16 assumes 64 sessions (OI-REG-09).
 
 ---
 
@@ -101,12 +101,12 @@ assumes 64 sessions (OI-REG-09).
 Reset value codes: a hex value; `IMPL` (implementation constant, documented in the device datasheet and reported by
 IDENTIFY); `STRAP` (latched from pins at POR); `FW` (written by firmware during BOOT; 0 until then); `X` (undefined).
 
-- **EN-REG-001** (MUST) The host MUST write 0 to every RSVD bit and to every reserved byte of an SQE, and the device MUST return 0 on reads of every RSVD bit.
-- **EN-REG-002** (MUST) The device MUST ignore (not act on) the value written to RSVD bits of a register, and MUST reject an SQE whose reserved bytes or reserved flag bits are non-zero with status `INVALID_FIELD`.
-- **EN-REG-003** (MUST) All registers MUST be 32 bits wide and 32-bit aligned. A 64-bit quantity MUST be split into `_LO` (bits 31:0) at offset N and `_HI` (bits 63:32) at offset N+4.
-- **EN-REG-004** (MUST) No register read other than `UPTIME_LO` (latching side effect, Section 4.3) MUST have a side effect. Rationale: an SPI host must be able to retry a read after a transport CRC error.
-- **EN-REG-005** (MUST) The device MUST complete a 32-bit register access as a single atomic operation: a host read MUST NOT observe a partially updated register, and a write MUST take effect for all bits at once.
-- **EN-REG-006** (MUST) A read of an unimplemented offset inside the 64 KiB window MUST return 0 and a write to it MUST be ignored without error; neither MUST disturb device state.
+- **EN-REG-001** [MUST] The host MUST write 0 to every RSVD bit and to every reserved byte of an SQE, and the device MUST return 0 on reads of every RSVD bit.
+- **EN-REG-002** [MUST] The device MUST ignore (not act on) the value written to RSVD bits of a register, and MUST reject an SQE whose reserved bytes or reserved flag bits are non-zero with status `INVALID_FIELD`.
+- **EN-REG-003** [MUST] All registers MUST be 32 bits wide and 32-bit aligned. A 64-bit quantity MUST be split into `_LO` (bits 31:0) at offset N and `_HI` (bits 63:32) at offset N+4.
+- **EN-REG-004** [MUST] No register read other than `UPTIME_LO` (latching side effect, Section 4.3) MUST have a side effect. Rationale: an SPI host must be able to retry a read after a transport CRC error.
+- **EN-REG-005** [MUST] The device MUST complete a 32-bit register access as a single atomic operation: a host read MUST NOT observe a partially updated register, and a write MUST take effect for all bits at once.
+- **EN-REG-006** [MUST] A read of an unimplemented offset inside the 64 KiB window MUST return 0 and a write to it MUST be ignored without error; neither MUST disturb device state.
 
 ### 2.2 Requirement testability
 
@@ -131,26 +131,28 @@ The device exposes one 64 KiB host address window (`REGWIN`).
 | 0x0400-0x04FF | 256 | AQ | Admin queue configuration | Both |
 | 0x0500-0x05FF | 256 | DMEM | Device-memory window control and region descriptors | Both |
 | 0x0600-0x06FF | 256 | HLTH | Firmware status, fatal error capture, health | Both |
-| 0x0700-0x07FF | 256 | L2PT | Reserved for raw L2 pass-through registers (feature `L2PT`, IF-25, ARCH OI-ARCH-09); reads 0 | `L2PT` |
-| 0x0800-0x0FFF | 2048 | - | Reserved | - |
+| 0x0700-0x07FF | 256 | L2PT | Reserved for raw L2 pass-through registers (`FEAT_L2PT`, IF-25, ARCH OI-ARCH-09); reads 0 | `FEAT_L2PT` |
+| 0x0800-0x08FF | 256 | DROP | Drop-reason counters (Section 4.5) | Both |
+| 0x0900-0x09FF | 256 | DIAG | Drop-counter control and test-mode error injection (Section 4.5) | Both |
+| 0x0A00-0x0FFF | 1536 | - | Reserved | - |
 | 0x1000-0x11FF | 512 | DB | Doorbells, 64 queue ids x 8 bytes | Both |
 | 0x1200-0x1FFF | 3584 | - | Reserved | - |
-| 0x2000-0x2FFF | 4096 | MSIX | MSI-X table (PCI Local Bus / PCIe Base spec format) | `PCIE` |
-| 0x3000-0x3FFF | 4096 | PBA | MSI-X pending bit array | `PCIE` |
+| 0x2000-0x2FFF | 4096 | MSIX | MSI-X table (PCI Local Bus / PCIe Base spec format) | `FEAT_PCIE` |
+| 0x3000-0x3FFF | 4096 | PBA | MSI-X pending bit array | `FEAT_PCIE` |
 | 0x4000-0x7FFF | 16384 | - | Reserved | - |
 | 0x8000-0xFFFF | 32768 | WIN | Device-memory window (pages device memory selected by `DMW_BASE`) | Both (size per CAP6) |
 
-- **EN-REG-007** (MUST) The register window MUST occupy exactly 64 KiB with the layout above on every host-interface variant; register offsets MUST be identical on PCIe and SPI/QSPI.
-- **EN-REG-008** (MUST) The doorbell block MUST start on a 4 KiB boundary (0x1000) and contain no register other than doorbells, so that a PCIe host can map it separately (for example write-combining off, user-space mapping).
+- **EN-REG-007** [MUST] The register window MUST occupy exactly 64 KiB with the layout above on every host-interface variant; register offsets MUST be identical on PCIe and SPI/QSPI.
+- **EN-REG-008** [MUST] The doorbell block MUST start on a 4 KiB boundary (0x1000) and contain no register other than doorbells, so that a PCIe host can map it separately (for example write-combining off, user-space mapping).
 
-### 3.2 PCIe mapping (`PCIE`)
+### 3.2 PCIe mapping (`FEAT_PCIE`)
 
-- **EN-REG-009** (MUST) On PCIe the register window MUST be exposed as BAR0, a 64-bit non-prefetchable memory BAR of 64 KiB; offset 0 of BAR0 is offset 0x0000 of `REGWIN`.
-- **EN-REG-010** (MUST) On PCIe the device MUST accept 32-bit aligned 4-byte memory reads and writes to all registers. It MUST accept larger aligned reads and writes only within the MBOX SQE/CQE ranges, the doorbell block and the WIN range; behaviour of other access sizes is defined by HIF (12) (OI-REG-03).
-- **EN-REG-011** (MUST) The MSI-X table and PBA MUST follow the PCIe Base Specification layout, with at least `CAP1.MAX_VECTORS` entries.
+- **EN-REG-009** [MUST] On PCIe the register window MUST be exposed as BAR0, a 64-bit non-prefetchable memory BAR of 64 KiB; offset 0 of BAR0 is offset 0x0000 of `REGWIN`.
+- **EN-REG-010** [MUST] On PCIe the device MUST accept 32-bit aligned 4-byte memory reads and writes to all registers. It MUST accept larger aligned reads and writes only within the MBOX SQE/CQE ranges, the doorbell block and the WIN range; behaviour of other access sizes is defined by HIF (12) (OI-REG-03).
+- **EN-REG-011** [MUST] The MSI-X table and PBA MUST follow the PCIe Base Specification layout, with at least `CAP1.MAX_VECTORS` entries.
 - On PCIe, rings and data buffers are normally in host memory (HOST location); DEV location MAY be used on PCIe if CAP6.DMEM_WINDOW_KIB is non-zero.
 
-### 3.3 SPI/QSPI mapping (`QSPI`)
+### 3.3 SPI/QSPI mapping (`FEAT_QSPI`)
 
 SPI/QSPI framing (command byte, address phase, dummy cycles, CRC, chip-select rules, IRQ pin electricals) is owned by
 HIF (12). REG assumes the following minimum transport contract (A-REG-01, OI-REG-03):
@@ -163,9 +165,9 @@ HIF (12). REG assumes the following minimum transport contract (A-REG-01, OI-REG
 | Integrity | Every frame CRC-protected; a CRC failure on a write means the write is discarded by the device; on a read the host retries |
 | Interrupt | One IRQ output pin, polarity/mode per `IRQ_PIN_CTRL` |
 
-- **EN-REG-012** (MUST) On SPI/QSPI all rings and all data buffers referenced by SQEs MUST be in DEV location; the device MUST reject an SQE or queue-creation request that specifies HOST location with status `BUFFER_ERROR` (SQE) or `QUEUE_ADDR_INVALID` (queue creation).
-- **EN-REG-013** (MUST) On SPI/QSPI the device MUST implement the WIN range with at least 16 KiB (CAP6.DMEM_WINDOW_KIB >= 16).
-- **EN-REG-014** (MUST) The host MUST verify `ENDIAN_PATTERN` reads as 0x12345678 before any other access is trusted; any other value means a transport or byte-order fault (MGT 42 Section 3).
+- **EN-REG-012** [MUST] On SPI/QSPI all rings and all data buffers referenced by SQEs MUST be in DEV location; the device MUST reject an SQE or queue-creation request that specifies HOST location with status `BUFFER_ERROR` (SQE) or `QUEUE_ADDR_INVALID` (queue creation).
+- **EN-REG-013** [MUST] On SPI/QSPI the device MUST implement the WIN range with at least 16 KiB (CAP6.DMEM_WINDOW_KIB >= 16).
+- **EN-REG-014** [MUST] The host MUST verify `ENDIAN_PATTERN` reads as 0x12345678 before any other access is trusted; any other value means a transport or byte-order fault (MGT 42 Section 3).
 
 ### 3.4 Device memory window
 
@@ -174,9 +176,9 @@ memory regions that the host may touch are described by the DMEM block (Section 
 rings and a **staging region** for DEV-located buffers. The host allocates within these regions; the device never
 allocates from them (A-REG-02).
 
-- **EN-REG-015** (MUST) Host accesses through WIN outside the queue region and staging region MUST be ignored on write and return 0 on read, and the device MUST count each such access (MGT counter `hif.win_violation`).
-- **EN-REG-016** (MUST) `DMW_BASE` writes MUST take effect before the device accepts the next host access, so that a host write to `DMW_BASE` followed by a WIN access always hits the new page.
-- **EN-REG-017** (MUST) The device MUST guarantee that a host burst read of one 32-byte aligned CQE through WIN returns a consistent snapshot (no mix of old and new bytes) of that CQE (see Section 7.4).
+- **EN-REG-015** [MUST] Host accesses through WIN outside the queue region and staging region MUST be ignored on write and return 0 on read, and the device MUST count each such access (MGT counter `hif.win_violation`).
+- **EN-REG-016** [MUST] `DMW_BASE` writes MUST take effect before the device accepts the next host access, so that a host write to `DMW_BASE` followed by a WIN access always hits the new page.
+- **EN-REG-017** [MUST] The device MUST guarantee that a host burst read of one 32-byte aligned CQE through WIN returns a consistent snapshot (no mix of old and new bytes) of that CQE (see Section 7.4).
 
 ### 3.5 IF-14 `hif_reg` - host register access (owned by REG)
 
@@ -202,16 +204,16 @@ interface hif_reg version 0.1 {
 | Address | `addr[15:0]` = REGWIN byte offset (Section 3.1); `addr[1:0]` = 0. WIN-range accesses (0x8000-0xFFFF) are forwarded by REG to PBM/device memory via IF-16 `read`/`write` at `DMW_BASE + (addr - 0x8000)`. |
 | Byte enables | `be[i]` enables byte i of the 32-bit word. Registers (0x0000-0x7FFF) require `be` = 0xF; WIN accepts any `be`. |
 | Flow control | One outstanding op per host channel (credits = 1). HIF issues a new op only after the previous response. |
-| Latency | `reg_read` and `reg_write` respond within 64 `clk_core` cycles for 0x0000-0x7FFF and within 256 cycles for WIN (bound chosen to stay well inside the PCIe completion timeout and the SPI dummy-cycle budget; OI-REG-03). |
+| Latency | `reg_read` and `reg_write` respond within 64 `clk_core` cycles (256 ns at 250 MHz) for 0x0000-0x7FFF and within 250 cycles (1 us) for WIN. This is latency class `HW_FAST` (IFC EN-IFC-017), tightened for registers, and stays well inside the PCIe completion timeout and the SPI dummy-cycle budget (OI-REG-03). |
 | Status | `ST_OK`; `ST_INVAL` for `addr[1:0]` != 0, `addr[31:16]` != 0, or `be` != 0xF on a register; `ST_PERM` for a write blocked by `ADMIN_LOCK` or SEC lifecycle policy. Unimplemented offsets return `ST_OK` with data 0 (Section 2.1). HIF maps `ST_INVAL`/`ST_PERM` to PCIe UR or an SPI error status (HIF 12). |
 | Side effects | Exactly those in Table 4.2, executed once per accepted `reg_write`; `reg_read` has no side effect except `UPTIME_LO`. |
 | Ordering | Ops are executed in arrival order; a `reg_write` response is returned only after its side effect is visible to a subsequent `reg_read` (read-after-write coherence). |
 | Reset | On R2/R3 HIF completes any outstanding op with `ST_ABORTED` (EN-IFC-021); registers in the ID block remain readable throughout (Section 4.4). |
 | Observability | REG exposes counters `reg.reads`, `reg.writes`, `reg.inval`, `reg.perm` through IF-18 (EN-IFC-023). |
 
-- **EN-REG-018** (MUST) REG MUST respond to every IF-14 op exactly once with the Status defined above, within the stated latency bound, including during BOOT and FAULT.
-- **EN-REG-019** (MUST) A `reg_write` that is rejected with `ST_INVAL` or `ST_PERM` MUST have no side effect, and REG MUST report it on IF-19 `evt` (block REG, severity WARN, `if_id` 14) and increment the matching counter (EN-IFC-014).
-- **EN-REG-020** (MUST) REG MUST present the HW_STREAM interface versions it implements in `HWIF_VER[n]` (Section 4.2), as required by EN-IFC-024.
+- **EN-REG-018** [MUST] REG MUST respond to every IF-14 op exactly once with the Status defined above, within the stated latency bound, including during BOOT and FAULT.
+- **EN-REG-019** [MUST] A `reg_write` that is rejected with `ST_INVAL` or `ST_PERM` MUST have no side effect, and REG MUST report it on IF-19 `evt` (block REG, severity WARN, `if_id` 14) and increment the matching counter (EN-IFC-014).
+- **EN-REG-020** [MUST] REG MUST present the HW_STREAM interface versions it implements in `HWIF_VER[n]` (Section 4.2), as required by EN-IFC-024.
 
 ---
 
@@ -219,106 +221,151 @@ interface hif_reg version 0.1 {
 
 ### 4.1 Table schema (machine-readable)
 
-Tables 4.2 and 4.3 are the single normative source for the register map (EN-VER-012, OI-VER-20). Generators are
-expected to consume them as-is: every row of Table 4.2 has exactly the columns
-`Offset | Name | Width | Access | Reset | Side effects | Variant | Description`, and every row of Table 4.3 has exactly
-`Register | Bits | Field | Access | Reset | Description`. Offsets are hex byte offsets into `REGWIN`. A register whose
-Access column says `fields` takes its access per field from Table 4.3. Replicated registers use `[n]` with the
-replication rule in the Description.
+Tables 4.2 and 4.3 are the single normative source for the register map (VER EN-VER-012, OI-VER-20). They are written
+in a strict grammar so that a generator (RTL register block, DEMU model, driver header, test generator) can parse this
+Markdown file directly; no separate data file exists.
 
-- **EN-REG-021** (MUST) The RTL register block, DEMU register model and host driver register definitions MUST be generated from or checked field-by-field against Tables 4.2 and 4.3 (offset, width, access, reset value, side effects).
-- **EN-REG-022** (MUST) Every field not listed in Table 4.3 for a listed register MUST be RSVD.
+Locating the tables: each table is the first Markdown table after an HTML comment marker line, exactly
+`<!-- regmap:registers v1 -->` (Table 4.2) or `<!-- regmap:fields v1 -->` (Table 4.3). The table ends at the first line
+that does not start with `|`. Its first line is the header (exact column names and order below), the second is the
+`|---|` separator, every further line is one row. Cells are trimmed of spaces and backticks; no cell contains `|`.
+
+Table 4.2 columns (exact order): `Offset | Name | Count | Stride | Width | Access | Reset | Variant | Feat | Side effects | Description`
+
+| Column | Grammar | Meaning |
+|---|---|---|
+| Offset | `0x[0-9A-F]{3,4}` | Byte offset of instance 0 in `REGWIN`. |
+| Name | `[A-Z][A-Z0-9_]*` | Register name, unique in the table. |
+| Count | decimal >= 1 | Number of instances. |
+| Stride | decimal | Byte distance between instances; `0` when Count = 1. Instance n is at Offset + n x Stride. |
+| Width | `32` | Register width in bits (EN-REG-003). |
+| Access | `RO`, `RW`, `WO`, `W1C`, `W1S`, `DB`, `RO-S`, `fields`, `EXT` | Section 2.1. `fields`: per field from Table 4.3. `EXT`: defined by an external standard named in Description (MSI-X). |
+| Reset | `0x[0-9A-F]{8}`, `IMPL`, `STRAP`, `FW`, `X`, `EXT` | Reset value codes of Section 2.1. |
+| Variant | `ALL`, `HOST_PCIE`, `HOST_SPI` | Active host interface for which the register exists: always; only when `HOSTIF.ACTIVE` = 0; only when `HOSTIF.ACTIVE` = 1 or 2. Elsewhere it reads 0 and ignores writes. |
+| Feat | `-` or a canonical ARCH Section 2 tag | Feature tag that must be built for the register to exist (absent: reads 0, writes ignored). |
+| Side effects | free text; `None` if none | Effects of writes (and of the one side-effecting read, `UPTIME_LO`). |
+| Description | free text | Purpose. |
+
+Table 4.3 columns (exact order): `Register | Bits | Field | Access | Reset | Description`
+
+| Column | Grammar | Meaning |
+|---|---|---|
+| Register | `[A-Z][A-Z0-9_]*` optionally followed by `[n]` or `[q]` | Register name from Table 4.2; the suffix means the row applies to every instance. |
+| Bits | `\d+` or `\d+:\d+` (high:low) | Bit position(s), LSB = bit 0; ranges never overlap within a register. |
+| Field | `[A-Z][A-Z0-9_]*` | Field name, unique within the register. |
+| Access | `RO`, `RW`, `WO`, `W1C`, `W1S`, `DB`, `RO-S` | Section 2.1. |
+| Reset | decimal, `0x[0-9A-F]+`, `IMPL`, `STRAP`, `FW`, `X` | Field reset value. |
+| Description | free text | Encoding and meaning. |
+
+Bits of a listed register that have no Table 4.3 row are RSVD. Rows of Table 4.2 whose Access is not `fields` and that
+have no Table 4.3 row form a single field spanning bits 31:0 with the register's access and reset.
+
+- **EN-REG-021** [MUST] The RTL register block, DEMU register model and host driver register definitions MUST be generated from or checked field-by-field against Tables 4.2 and 4.3 (offset, width, access, reset value, side effects).
+- **EN-REG-022** [MUST] Every field not listed in Table 4.3 for a listed register MUST be RSVD.
+- **EN-REG-130** [MUST] Every row of Tables 4.2 and 4.3 MUST conform to the grammar of this section, so that a parser applying it to this file accepts both tables without error or manual edits. *Verify:* STA parse of this file on every change (VER EN-VER-012).
 
 ### 4.2 Register summary
 
-| Offset | Name | Width | Access | Reset | Side effects | Variant | Description |
-|---|---|---|---|---|---|---|---|
-| 0x000 | DEV_MAGIC | 32 | RO | 0x45485445 | None | Both | Bytes "ETHE" in address order. Host probe signature. |
-| 0x004 | DEV_ID | 32 | RO | IMPL | None | Both | Vendor and device identifiers. |
-| 0x008 | HW_REV | 32 | RO | IMPL | None | Both | Silicon revision. |
-| 0x00C | SPEC_VER | 32 | RO | 0x00000001 | None | Both | Version of this REG specification implemented (major 0, minor 1). |
-| 0x010 | FW_VER | 32 | RO | FW | None | Both | Running firmware version; 0 until STATE >= READY. |
-| 0x014 | FW_BUILD_ID | 32 | RO | FW | None | Both | Firmware build identifier (opaque). |
-| 0x018 | SERIAL_LO | 32 | RO | IMPL | None | Both | Device serial number bits 31:0. |
-| 0x01C | SERIAL_HI | 32 | RO | IMPL | None | Both | Device serial number bits 63:32. |
-| 0x020 | MAC_ADDR_LO | 32 | RO | IMPL | None | Both | Factory MAC address octets 0-3. |
-| 0x024 | MAC_ADDR_HI | 32 | RO | IMPL | None | Both | Factory MAC address octets 4-5. |
-| 0x028 | HOSTIF | 32 | RO | STRAP | None | Both | Active host interface and build presence. |
-| 0x030 | ENDIAN_PATTERN | 32 | RO | 0x12345678 | None | Both | Byte-order and transport sanity pattern. |
-| 0x040 | CAP0 | 32 | RO | IMPL | None | Both | Feature capability bits. |
-| 0x044 | CAP1 | 32 | RO | IMPL | None | Both | Queue and interrupt limits. |
-| 0x048 | CAP2 | 32 | RO | IMPL | None | Both | Socket and TLS limits. |
-| 0x04C | CAP3 | 32 | RO | IMPL | None | Both | Command and boot timing bounds. |
-| 0x050 | CAP4 | 32 | RO | IMPL | None | Both | Transfer limits and reset timing bound. |
-| 0x054 | CAP5 | 32 | RO | IMPL | None | Both | Credential object limits. |
-| 0x058 | CAP6 | 32 | RO | IMPL | None | Both | Memory sizes. |
-| 0x05C | CAP7 | 32 | RO | IMPL | None | Both | Miscellaneous limits. |
-| 0x060 | HWIF_VER[4] | 32 | RO | IMPL | None | Both | HW_STREAM interface versions (EN-IFC-024); entry n at 0x060 + 4n, n = 0..3; unused entries read 0. |
-| 0x100 | DEV_CTRL | 32 | RW | 0x00000000 | ENABLE 0->1 starts queue enable; ENABLE 1->0 performs a function reset (R2) | Both | Global control. |
-| 0x104 | DEV_STATUS | 32 | RO | 0x00000000 | None (changes of STATE set INT_STATUS.STATE_CHANGE) | Both | Global status and device state. |
-| 0x108 | RESET_CTRL | 32 | WO | 0x00000000 | Write with valid KEY and LEVEL triggers the reset level; read returns 0 | Both | Host-initiated reset. |
-| 0x10C | RESET_STATUS | 32 | fields | 0x00000000 | RESET_DONE set at end of any reset sets INT_STATUS.RESET_DONE | Both | Last reset level, cause, completion. Sticky except as noted. |
-| 0x110 | HOST_HEARTBEAT | 32 | RW | 0x00000000 | Any write restarts the host watchdog timer | Both | Host liveness heartbeat. |
-| 0x114 | DEV_HEARTBEAT | 32 | RO | 0x00000000 | None | Both | Firmware liveness counter. |
-| 0x118 | HOST_WDT_CTRL | 32 | fields | 0x00000000 | Writing TIMEOUT restarts the host watchdog; expiry performs ACTION | Both | Host watchdog control. |
-| 0x11C | SCRATCH0 | 32 | RW | 0x00000000 | None | Both | Host scratch; no device meaning. |
-| 0x120 | SCRATCH1 | 32 | RW | 0x00000000 | None | Both | Host scratch; no device meaning. |
-| 0x124 | UPTIME_LO | 32 | RO | 0x00000000 | Read latches the current UPTIME bits 63:32 into UPTIME_HI | Both | Milliseconds since last R3/POR, bits 31:0. |
-| 0x128 | UPTIME_HI | 32 | RO | 0x00000000 | None (returns value latched by last UPTIME_LO read) | Both | Milliseconds since last R3/POR, bits 63:32. |
-| 0x12C | IRQ_PIN_CTRL | 32 | RW | 0x00000000 | Takes effect on the IRQ pin within 1 us | `QSPI` | IRQ pin polarity and mode. |
-| 0x200 | INT_STATUS | 32 | fields | 0x00000000 | W1C bits clear the latched cause; IRQ deasserts when no unmasked cause remains | Both | Interrupt cause (latched). |
-| 0x204 | INT_MASK | 32 | RW | 0x000001FF | Unmasking a pending cause asserts the interrupt | Both | Interrupt mask (1 = masked). |
-| 0x208 | INT_MASK_SET | 32 | W1S | 0x00000000 | Sets INT_MASK bits; read returns INT_MASK | Both | Atomic mask set. |
-| 0x20C | INT_MASK_CLR | 32 | W1C | 0x00000000 | Clears INT_MASK bits; read returns INT_MASK | Both | Atomic mask clear (enable). |
-| 0x210 | INT_RAW | 32 | RO | 0x00000000 | None | Both | INT_STATUS before masking (same bits). |
-| 0x214 | INT_TEST | 32 | WO | 0x00000000 | Writing 1 to a bit sets the same INT_STATUS bit (except bit 1) | Both | Interrupt self-test for harness and driver probe. |
-| 0x218 | INT_MODE | 32 | RW | 0x00000000 | Writable only while DEV_CTRL.ENABLE = 0 | Both | Interrupt delivery mode, misc vector. |
-| 0x220 | CQ_INT_STATUS0 | 32 | W1C | 0x00000000 | W1C re-sets the bit at once if the CQ still holds unconsumed entries | Both | Per-CQ interrupt pending, CQ 0-31. |
-| 0x224 | CQ_INT_STATUS1 | 32 | W1C | 0x00000000 | As CQ_INT_STATUS0 | Both | Per-CQ interrupt pending, CQ 32-63. |
-| 0x228 | CQ_INT_MASK0 | 32 | RW | 0x00000000 | None | Both | Per-CQ interrupt mask, CQ 0-31 (1 = masked). |
-| 0x22C | CQ_INT_MASK1 | 32 | RW | 0x00000000 | None | Both | Per-CQ interrupt mask, CQ 32-63. |
-| 0x300 | MBOX_SQE[16] | 32 | RW | 0x00000000 | Writes ignored while MBOX_CTRL.BUSY = 1 (sets MBOX_CTRL.ERR) | Both | Mailbox command, 64 bytes; word n at 0x300 + 4n, n = 0..15; SQE layout Section 8.1. |
-| 0x340 | MBOX_CQE[8] | 32 | RO | 0x00000000 | None | Both | Mailbox completion, 32 bytes; word n at 0x340 + 4n, n = 0..7; CQE layout Section 8.2. |
-| 0x360 | MBOX_CTRL | 32 | fields | 0x00000000 | GO write starts command execution (doorbell); DONE/ERR are W1C | Both | Mailbox control and status. |
-| 0x364 | MBOX_BUF_ADDR | 32 | RO | FW | None | Both | Device address of the mailbox staging buffer (in the staging region). |
-| 0x368 | MBOX_BUF_SIZE | 32 | RO | FW | None | Both | Size of the mailbox staging buffer, >= 4096. |
-| 0x400 | ASQ_BASE_LO | 32 | RW | 0x00000000 | Writes ignored while DEV_CTRL.ENABLE = 1 | Both | Admin SQ base address bits 31:0 (64-byte aligned). |
-| 0x404 | ASQ_BASE_HI | 32 | RW | 0x00000000 | As ASQ_BASE_LO | Both | Admin SQ base address bits 63:32 (0 for DEV location). |
-| 0x408 | ACQ_BASE_LO | 32 | RW | 0x00000000 | As ASQ_BASE_LO | Both | Admin CQ base address bits 31:0 (64-byte aligned). |
-| 0x40C | ACQ_BASE_HI | 32 | RW | 0x00000000 | As ASQ_BASE_LO | Both | Admin CQ base address bits 63:32. |
-| 0x410 | AQ_ATTR | 32 | RW | 0x00000000 | As ASQ_BASE_LO | Both | Admin queue sizes, locations, interrupt enable. |
-| 0x414 | AQ_VECTOR | 32 | RW | 0x00000000 | As ASQ_BASE_LO | Both | Admin CQ interrupt vector and coalescing. |
-| 0x500 | DMW_BASE | 32 | RW | 0x00000000 | Write re-maps the WIN range before the next host access | Both | Device-memory window base. |
-| 0x504 | DMEM_Q_BASE | 32 | RO | FW | None | Both | Device address of the queue region (64-byte aligned). |
-| 0x508 | DMEM_Q_SIZE | 32 | RO | FW | None | Both | Size of the queue region in bytes. |
-| 0x50C | DMEM_STAGE_BASE | 32 | RO | FW | None | Both | Device address of the staging region (64-byte aligned). |
-| 0x510 | DMEM_STAGE_SIZE | 32 | RO | FW | None | Both | Size of the staging region in bytes. |
-| 0x600 | FW_STATUS | 32 | RO | 0x00000000 | None | Both | Boot stage, firmware slots, boot error. |
-| 0x604 | FATAL_CODE | 32 | RO-S | 0x00000000 | None | Both | First fatal error code since last clear. |
-| 0x608 | FATAL_INFO0 | 32 | RO-S | 0x00000000 | None | Both | Fatal error argument 0 (code-specific). |
-| 0x60C | FATAL_INFO1 | 32 | RO-S | 0x00000000 | None | Both | Fatal error argument 1 (code-specific). |
-| 0x610 | FATAL_CLEAR | 32 | WO | 0x00000000 | Write of KEY 0x0000C1EA clears FATAL_CODE/INFO0/INFO1; other values ignored | Both | Fatal capture clear. |
-| 0x614 | CRASHDUMP_STATUS | 32 | RO-S | 0x00000000 | None (cleared by CRASHDUMP_CLEAR command) | Both | Firmware crash dump availability. |
-| 0x618 | HEALTH_STATUS | 32 | RO | 0x00000000 | Rising edge of any bit sets INT_STATUS.HEALTH | Both | Live health conditions. |
-| 0x61C | TEMPERATURE | 32 | RO | 0x00000000 | None | Both | Die temperature. |
-| 0x620 | SEC_STATUS | 32 | RO | FW | None | Both | SEC lifecycle state and lock status (SEC 31 Section 9, EN-ARCH-014). |
-| 0x624 | ADMIN_LOCK | 32 | W1S | 0x00000000 | Setting a bit is irreversible until R3 or POR; locked privilege classes are rejected with PERMISSION | Both | Host privilege locks (SEC 31 EN-SEC-039, EN-SEC-084). |
-| 0x1000 | SQ_TAIL_DB[64] | 32 | DB | 0x00000000 | Write publishes new SQ tail for queue q and triggers fetch; read returns device SQ head | Both | Queue q at 0x1000 + 8q, q = 0..63. |
-| 0x1004 | CQ_HEAD_DB[64] | 32 | DB | 0x00000000 | Write publishes new CQ head (frees entries) for queue q; read returns device CQ tail | Both | Queue q at 0x1004 + 8q, q = 0..63. |
-| 0x2000 | MSIX_TABLE | - | per PCIe | per PCIe | per PCIe | `PCIE` | MSI-X table, 16 bytes per vector. |
-| 0x3000 | MSIX_PBA | - | per PCIe | per PCIe | per PCIe | `PCIE` | MSI-X pending bit array. |
-| 0x8000 | WIN | - | RW | X | Accesses device memory at DMW_BASE + (offset - 0x8000) | Both | Device-memory window. |
+<!-- regmap:registers v1 -->
+
+| Offset | Name | Count | Stride | Width | Access | Reset | Variant | Feat | Side effects | Description |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0x000 | DEV_MAGIC | 1 | 0 | 32 | RO | 0x45485445 | ALL | - | None | Bytes "ETHE" in address order. Host probe signature. |
+| 0x004 | DEV_ID | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Vendor and device identifiers. |
+| 0x008 | HW_REV | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Silicon revision. |
+| 0x00C | SPEC_VER | 1 | 0 | 32 | RO | 0x00000002 | ALL | - | None | Version of this REG specification implemented (major 0, minor 2). |
+| 0x010 | FW_VER | 1 | 0 | 32 | RO | FW | ALL | - | None | Running firmware version; 0 until STATE >= READY. |
+| 0x014 | FW_BUILD_ID | 1 | 0 | 32 | RO | FW | ALL | - | None | Firmware build identifier (opaque). |
+| 0x018 | SERIAL_LO | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Device serial number bits 31:0. |
+| 0x01C | SERIAL_HI | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Device serial number bits 63:32. |
+| 0x020 | MAC_ADDR_LO | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Factory MAC address octets 0-3. |
+| 0x024 | MAC_ADDR_HI | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Factory MAC address octets 4-5. |
+| 0x028 | HOSTIF | 1 | 0 | 32 | RO | STRAP | ALL | - | None | Active host interface and build presence. |
+| 0x030 | ENDIAN_PATTERN | 1 | 0 | 32 | RO | 0x12345678 | ALL | - | None | Byte-order and transport sanity pattern. |
+| 0x040 | CAP0 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Protocol and implementation capability bits (feature tags are in CAP_FEAT). |
+| 0x044 | CAP1 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Queue and interrupt limits. |
+| 0x048 | CAP2 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Socket and TLS session build parameters. |
+| 0x04C | CAP3 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Command and boot timing bounds. |
+| 0x050 | CAP4 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Transfer limits and reset timing bound. |
+| 0x054 | CAP5 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Credential object limits. |
+| 0x058 | CAP6 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Memory sizes. |
+| 0x05C | CAP7 | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Miscellaneous limits. |
+| 0x060 | HWIF_VER | 4 | 4 | 32 | RO | IMPL | ALL | - | None | HW_STREAM interface versions (EN-IFC-024); entry n at 0x060 + 4n; unused entries read 0. |
+| 0x070 | CAP_FEAT | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Built feature tags, one bit per canonical ARCH Section 2 tag (Section 4.5). |
+| 0x074 | CAP_BUILD | 1 | 0 | 32 | RO | IMPL | ALL | - | None | Numeric build parameters other than those in CAP2 and CAP6 (Section 4.5). |
+| 0x100 | DEV_CTRL | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | ENABLE 0->1 starts queue enable; ENABLE 1->0 performs a function reset (R2) | Global control. |
+| 0x104 | DEV_STATUS | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None (changes of STATE set INT_STATUS.STATE_CHANGE) | Global status and device state. |
+| 0x108 | RESET_CTRL | 1 | 0 | 32 | WO | 0x00000000 | ALL | - | Write with valid KEY and LEVEL triggers the reset level; read returns 0 | Host-initiated reset. |
+| 0x10C | RESET_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | RESET_DONE set at end of any reset sets INT_STATUS.RESET_DONE | Last reset level, cause, completion. Sticky except as noted. |
+| 0x110 | HOST_HEARTBEAT | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | Any write restarts the host watchdog timer | Host liveness heartbeat. |
+| 0x114 | DEV_HEARTBEAT | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | Firmware liveness counter. |
+| 0x118 | HOST_WDT_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | Writing TIMEOUT restarts the host watchdog; expiry performs ACTION | Host watchdog control. |
+| 0x11C | SCRATCH0 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None | Host scratch; no device meaning. |
+| 0x120 | SCRATCH1 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None | Host scratch; no device meaning. |
+| 0x124 | UPTIME_LO | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | Read latches the current UPTIME bits 63:32 into UPTIME_HI | Milliseconds since last R3/POR, bits 31:0. |
+| 0x128 | UPTIME_HI | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None (returns value latched by last UPTIME_LO read) | Milliseconds since last R3/POR, bits 63:32. |
+| 0x12C | IRQ_PIN_CTRL | 1 | 0 | 32 | RW | 0x00000000 | HOST_SPI | FEAT_QSPI | Takes effect on the IRQ pin within 1 us | IRQ pin polarity and mode. |
+| 0x200 | INT_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | W1C bits clear the latched cause; IRQ deasserts when no unmasked cause remains | Interrupt cause (latched). |
+| 0x204 | INT_MASK | 1 | 0 | 32 | RW | 0x000001FF | ALL | - | Unmasking a pending cause asserts the interrupt | Interrupt mask (1 = masked). |
+| 0x208 | INT_MASK_SET | 1 | 0 | 32 | W1S | 0x00000000 | ALL | - | Sets INT_MASK bits; read returns INT_MASK | Atomic mask set. |
+| 0x20C | INT_MASK_CLR | 1 | 0 | 32 | W1C | 0x00000000 | ALL | - | Clears INT_MASK bits; read returns INT_MASK | Atomic mask clear (enable). |
+| 0x210 | INT_RAW | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | INT_STATUS before masking (same bits). |
+| 0x214 | INT_TEST | 1 | 0 | 32 | WO | 0x00000000 | ALL | - | Writing 1 to a bit sets the same INT_STATUS bit (except bit 1) | Interrupt self-test for harness and driver probe. |
+| 0x218 | INT_MODE | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | Writable only while DEV_CTRL.ENABLE = 0 | Interrupt delivery mode, misc vector. |
+| 0x220 | CQ_INT_STATUS0 | 1 | 0 | 32 | W1C | 0x00000000 | ALL | - | W1C re-sets the bit at once if the CQ still holds unconsumed entries | Per-CQ interrupt pending, CQ 0-31. |
+| 0x224 | CQ_INT_STATUS1 | 1 | 0 | 32 | W1C | 0x00000000 | ALL | - | As CQ_INT_STATUS0 | Per-CQ interrupt pending, CQ 32-63. |
+| 0x228 | CQ_INT_MASK0 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None | Per-CQ interrupt mask, CQ 0-31 (1 = masked). |
+| 0x22C | CQ_INT_MASK1 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None | Per-CQ interrupt mask, CQ 32-63. |
+| 0x300 | MBOX_SQE | 16 | 4 | 32 | RW | 0x00000000 | ALL | - | Writes ignored while MBOX_CTRL.BUSY = 1 (sets MBOX_CTRL.ERR) | Mailbox command, 64 bytes; word n at 0x300 + 4n; SQE layout Section 8.1. |
+| 0x340 | MBOX_CQE | 8 | 4 | 32 | RO | 0x00000000 | ALL | - | None | Mailbox completion, 32 bytes; word n at 0x340 + 4n; CQE layout Section 8.2. |
+| 0x360 | MBOX_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | GO write starts command execution (doorbell); DONE/ERR are W1C | Mailbox control and status. |
+| 0x364 | MBOX_BUF_ADDR | 1 | 0 | 32 | RO | FW | ALL | - | None | Device address of the mailbox staging buffer (in the staging region). |
+| 0x368 | MBOX_BUF_SIZE | 1 | 0 | 32 | RO | FW | ALL | - | None | Size of the mailbox staging buffer, >= 4096. |
+| 0x400 | ASQ_BASE_LO | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | Writes ignored while DEV_CTRL.ENABLE = 1 | Admin SQ base address bits 31:0 (64-byte aligned). |
+| 0x404 | ASQ_BASE_HI | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | As ASQ_BASE_LO | Admin SQ base address bits 63:32 (0 for DEV location). |
+| 0x408 | ACQ_BASE_LO | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | As ASQ_BASE_LO | Admin CQ base address bits 31:0 (64-byte aligned). |
+| 0x40C | ACQ_BASE_HI | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | As ASQ_BASE_LO | Admin CQ base address bits 63:32. |
+| 0x410 | AQ_ATTR | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | As ASQ_BASE_LO | Admin queue sizes, locations, interrupt enable. |
+| 0x414 | AQ_VECTOR | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | As ASQ_BASE_LO | Admin CQ interrupt vector and coalescing. |
+| 0x500 | DMW_BASE | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | Write re-maps the WIN range before the next host access | Device-memory window base. |
+| 0x504 | DMEM_Q_BASE | 1 | 0 | 32 | RO | FW | ALL | - | None | Device address of the queue region (64-byte aligned). |
+| 0x508 | DMEM_Q_SIZE | 1 | 0 | 32 | RO | FW | ALL | - | None | Size of the queue region in bytes. |
+| 0x50C | DMEM_STAGE_BASE | 1 | 0 | 32 | RO | FW | ALL | - | None | Device address of the staging region (64-byte aligned). |
+| 0x510 | DMEM_STAGE_SIZE | 1 | 0 | 32 | RO | FW | ALL | - | None | Size of the staging region in bytes. |
+| 0x600 | FW_STATUS | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | Boot stage, firmware slots, boot error. |
+| 0x604 | FATAL_CODE | 1 | 0 | 32 | RO-S | 0x00000000 | ALL | - | None | First fatal error code since last clear. |
+| 0x608 | FATAL_INFO0 | 1 | 0 | 32 | RO-S | 0x00000000 | ALL | - | None | Fatal error argument 0 (code-specific). |
+| 0x60C | FATAL_INFO1 | 1 | 0 | 32 | RO-S | 0x00000000 | ALL | - | None | Fatal error argument 1 (code-specific). |
+| 0x610 | FATAL_CLEAR | 1 | 0 | 32 | WO | 0x00000000 | ALL | - | Write of KEY 0x0000C1EA clears FATAL_CODE/INFO0/INFO1; other values ignored | Fatal capture clear. |
+| 0x614 | CRASHDUMP_STATUS | 1 | 0 | 32 | RO-S | 0x00000000 | ALL | - | None (cleared by CRASHDUMP_CLEAR command) | Firmware crash dump availability. |
+| 0x618 | HEALTH_STATUS | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | Rising edge of any bit sets INT_STATUS.HEALTH | Live health conditions. |
+| 0x61C | TEMPERATURE | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | Die temperature. |
+| 0x620 | SEC_STATUS | 1 | 0 | 32 | RO | FW | ALL | - | None | SEC lifecycle state and lock status (SEC 31 Section 9, EN-ARCH-014). |
+| 0x624 | ADMIN_LOCK | 1 | 0 | 32 | W1S | 0x00000000 | ALL | - | Setting a bit is irreversible until R3 or POR; locked privilege classes are rejected with PERMISSION | Host privilege locks (SEC 31 EN-SEC-039, EN-SEC-084). |
+| 0x800 | DROP_CNT | 64 | 4 | 32 | RO | 0x00000000 | ALL | - | None | Drop counter for drop reason r at 0x800 + 4r, r = 0..63 (Table 4.7); saturating; frozen copy while DROP_CTRL.FREEZE = 1. |
+| 0x900 | DROP_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | FREEZE 0->1 latches all DROP_CNT values; CLEAR zeroes all drop counters | Drop-counter freeze and clear. |
+| 0x910 | ERRINJ_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | ARM arms the selected fault only while DEV_STATUS.TEST_MODE = 1, else rejected; DISARM cancels | Test-mode error-injection control (Section 4.5). |
+| 0x914 | ERRINJ_PARAM0 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None (sampled at ARM) | Fault parameter 0 (MGT 42 Table 7.6). |
+| 0x918 | ERRINJ_PARAM1 | 1 | 0 | 32 | RW | 0x00000000 | ALL | - | None (sampled at ARM) | Fault parameter 1 (MGT 42 Table 7.6). |
+| 0x91C | ERRINJ_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | REJECTED is W1C | Error-injection state and firing count. |
+| 0x1000 | SQ_TAIL_DB | 64 | 8 | 32 | DB | 0x00000000 | ALL | - | Write publishes new SQ tail for queue q and triggers fetch; read returns device SQ head | Queue q at 0x1000 + 8q, q = 0..63; queues >= CAP1.MAX_SQ / MAX_CQ read 0 and ignore writes. |
+| 0x1004 | CQ_HEAD_DB | 64 | 8 | 32 | DB | 0x00000000 | ALL | - | Write publishes new CQ head (frees entries) for queue q; read returns device CQ tail | Queue q at 0x1004 + 8q, q = 0..63; queues >= CAP1.MAX_SQ / MAX_CQ read 0 and ignore writes. |
+| 0x2000 | MSIX_TABLE | 256 | 4 | 32 | EXT | EXT | HOST_PCIE | FEAT_PCIE | Per PCIe Base Specification | MSI-X table, 16 bytes (4 words) per vector, 64 vectors maximum; entries beyond CAP1.MAX_VECTORS read 0. |
+| 0x3000 | MSIX_PBA | 2 | 4 | 32 | EXT | EXT | HOST_PCIE | FEAT_PCIE | Per PCIe Base Specification | MSI-X pending bit array, 1 bit per vector. |
+| 0x8000 | WIN | 8192 | 4 | 32 | RW | X | ALL | - | Accesses device memory at DMW_BASE + (offset - 0x8000) | Device-memory window; implemented size per CAP6.DMEM_WINDOW_KIB, words beyond it read 0. |
 
 ### 4.3 Field map
 
+<!-- regmap:fields v1 -->
+
 | Register | Bits | Field | Access | Reset | Description |
 |---|---|---|---|---|---|
-| DEV_ID | 15:0 | VENDOR_ID | RO | IMPL | PCI vendor ID (also reported in PCI config space on `PCIE`). |
+| DEV_ID | 15:0 | VENDOR_ID | RO | IMPL | PCI vendor ID (also reported in PCI config space on `FEAT_PCIE`). |
 | DEV_ID | 31:16 | DEVICE_ID | RO | IMPL | Device ID. |
 | HW_REV | 7:0 | STEPPING | RO | IMPL | Silicon stepping. |
 | HW_REV | 15:8 | MINOR | RO | IMPL | Hardware minor revision. |
 | HW_REV | 23:16 | MAJOR | RO | IMPL | Hardware major revision. |
-| SPEC_VER | 15:0 | MINOR | RO | 0x0001 | REG spec minor version; additions only. |
+| SPEC_VER | 15:0 | MINOR | RO | 0x0002 | REG spec minor version; additions only. |
 | SPEC_VER | 31:16 | MAJOR | RO | 0x0000 | REG spec major version; incompatible changes. |
 | FW_VER | 7:0 | PATCH | RO | FW | Firmware patch number. |
 | FW_VER | 15:8 | MINOR | RO | FW | Firmware minor version. |
@@ -333,18 +380,11 @@ replication rule in the Description.
 | MAC_ADDR_HI | 15:8 | OCTET5 | RO | IMPL | MAC octet 5. |
 | HOSTIF | 1:0 | ACTIVE | RO | STRAP | Active host interface: 0 PCIe, 1 SPI (1 lane), 2 QSPI (4 lanes), 3 reserved. Same encoding as ARCH `HOST_SEL[1:0]` (OI-ARCH-18). |
 | HOSTIF | 6:4 | PHY_IF_MODE | RO | STRAP | PHY interface mode latched at POR (`IF_MODE[2:0]`, PHY 10 enumeration). |
-| HOSTIF | 8 | PCIE_PRESENT | RO | IMPL | PCIe endpoint present in this build. |
-| HOSTIF | 9 | QSPI_PRESENT | RO | IMPL | SPI/QSPI target present in this build. |
+| HOSTIF | 8 | PCIE_PRESENT | RO | IMPL | PCIe endpoint present in this build; equals CAP_FEAT.FEAT_PCIE. |
+| HOSTIF | 9 | QSPI_PRESENT | RO | IMPL | SPI/QSPI target present in this build; equals CAP_FEAT.FEAT_QSPI. |
 | HOSTIF | 10 | OTP_OVERRIDE | RO | STRAP | 1 = ACTIVE and PHY_IF_MODE come from the SEC OTP strap-override field, not the pins (OI-ARCH-18). |
-| CAP0 | 0 | PCIE | RO | IMPL | Feature tag `PCIE` built. |
-| CAP0 | 1 | QSPI | RO | IMPL | Feature tag `QSPI` built. |
 | CAP0 | 2 | IPV6 | RO | IMPL | IPv6 supported (baseline: 1). |
 | CAP0 | 3 | TLS13 | RO | 1 | TLS 1.3 supported (always 1). |
-| CAP0 | 4 | TLS12 | RO | IMPL | Feature tag `TLS12`. |
-| CAP0 | 5 | TFO | RO | IMPL | Feature tag `TFO`. |
-| CAP0 | 6 | JUMBO | RO | IMPL | Feature tag `JUMBO`. |
-| CAP0 | 7 | ETH10G | RO | IMPL | Feature tag `10G`. |
-| CAP0 | 8 | ZEROCOPY | RO | IMPL | Feature tag `ZCOPY` (reserved, not in v1 per ARCH OI-ARCH-08; reads 0 in v1): zero-copy RX buffer pools (Section 10.4.4). PCIe only; 0 when HOSTIF.ACTIVE != 0. (Zero-copy TX is a host-library mode needing no device support, API 41 Section 7.) |
 | CAP0 | 9 | INLINE | RO | IMPL | Inline SQE data (Section 8.4). |
 | CAP0 | 10 | SGL | RO | IMPL | Scatter-gather buffer lists (Section 8.5). |
 | CAP0 | 11 | MSIX | RO | IMPL | MSI-X supported (PCIe). |
@@ -352,18 +392,16 @@ replication rule in the Description.
 | CAP0 | 13 | CRASHDUMP | RO | IMPL | Crash dump capture supported. |
 | CAP0 | 14 | PSK | RO | IMPL | External PSK credentials supported. |
 | CAP0 | 15 | EARLY_DATA | RO | IMPL | TLS 1.3 0-RTT supported. |
-| CAP0 | 16 | DHCPV6 | RO | IMPL | DHCPv6 client supported. |
-| CAP0 | 17 | SNTP | RO | IMPL | On-device SNTP client supported (OI-MGT-02). |
+| CAP0 | 16 | DHCPV6 | RO | IMPL | DHCPv6 client built (L3 SHOULD). No feature tag yet (OI-REG-17). |
+| CAP0 | 17 | SNTP | RO | IMPL | On-device SNTP client built (a MAY, disabled by default; ARCH OI-ARCH-15). No feature tag yet (OI-REG-17). |
 | CAP0 | 18 | PERSIST_CFG | RO | IMPL | Persistent configuration store present. |
 | CAP0 | 19 | TEST_MODE_CAP | RO | IMPL | SEC-gated test mode implemented (ARCH 9.2). |
-| CAP0 | 20 | L2PT | RO | 0 | Reserved for feature tag `L2PT` (ARCH OI-ARCH-09); 0 in this version. |
 | CAP1 | 7:0 | MAX_SQ | RO | IMPL | Number of SQ ids supported including the admin SQ (>= 2, <= 64); I/O SQs = `N_HQ` (ARCH 7.5). |
 | CAP1 | 15:8 | MAX_CQ | RO | IMPL | Number of CQ ids supported including the admin CQ (>= 2, <= 64). |
 | CAP1 | 19:16 | MAX_QE_LOG2 | RO | IMPL | Maximum entries per queue = 2^MAX_QE_LOG2 (>= 6, <= 12). |
 | CAP1 | 31:24 | MAX_VECTORS | RO | IMPL | Interrupt vectors (MSI-X entries; 1 for SPI/QSPI pin or INTx). |
-| CAP2 | 15:0 | MAX_SOCKETS | RO | IMPL | `N_SOCKETS`: concurrent socket handles (default 64). |
-| CAP2 | 23:16 | MAX_TLS_SESSIONS | RO | IMPL | `N_TLS_SESSIONS` (default 32), saturating at 255. |
-| CAP2 | 31:24 | MAX_HANDSHAKES | RO | IMPL | Concurrent TLS handshakes (TLS 30 Section 16 `TLS_MAX_HANDSHAKES`). |
+| CAP2 | 15:0 | MAX_SOCKETS | RO | IMPL | `N_SOCKETS` as built: concurrent host-visible socket handles (default 8). |
+| CAP2 | 31:16 | MAX_TLS_SESSIONS | RO | IMPL | `N_TLS_SESSIONS` as built: concurrent TLS sessions (default 4), 0..`N_SOCKETS`. |
 | CAP3 | 15:0 | CMD_TIMEOUT_MS | RO | IMPL | Upper bound for class I commands (Section 9.1). Baseline 100. |
 | CAP3 | 23:16 | EXT_CMD_TIMEOUT_S | RO | IMPL | Upper bound for class X commands, seconds. Baseline 30. |
 | CAP3 | 31:24 | READY_TIMEOUT | RO | IMPL | Bound from reset deassertion to STATE = READY, units of 100 ms. Baseline 20 (2 s). Readable as soon as the bus responds. |
@@ -383,6 +421,20 @@ replication rule in the Description.
 | HWIF_VER[n] | 7:0 | IF_ID | RO | IMPL | IFC interface number (e.g. 14 for IF-14); 0 = unused entry. |
 | HWIF_VER[n] | 15:8 | MAJOR | RO | IMPL | Interface major version. |
 | HWIF_VER[n] | 23:16 | MINOR | RO | IMPL | Interface minor version. |
+| CAP_FEAT | 0 | FEAT_10G | RO | IMPL | `FEAT_10G` built. |
+| CAP_FEAT | 1 | FEAT_PCIE | RO | IMPL | `FEAT_PCIE` built. |
+| CAP_FEAT | 2 | FEAT_QSPI | RO | IMPL | `FEAT_QSPI` built. |
+| CAP_FEAT | 3 | FEAT_TLS12 | RO | IMPL | `FEAT_TLS12` built. |
+| CAP_FEAT | 4 | FEAT_TFO | RO | IMPL | `FEAT_TFO` built. |
+| CAP_FEAT | 5 | FEAT_JUMBO | RO | IMPL | `FEAT_JUMBO` built. |
+| CAP_FEAT | 6 | FEAT_EEE | RO | IMPL | `FEAT_EEE` built. |
+| CAP_FEAT | 7 | FEAT_L2PT | RO | 0 | `FEAT_L2PT` (reserved, not in v1; reads 0). |
+| CAP_FEAT | 8 | FEAT_ZCOPY | RO | 0 | `FEAT_ZCOPY` (reserved, not in v1; reads 0). |
+| CAP_BUILD | 7:0 | N_INT_CONN | RO | IMPL | `N_INT_CONN`: internal connections for DHCP/DNS (ARCH 7.5). |
+| CAP_BUILD | 15:8 | N_HQ | RO | IMPL | `N_HQ`: I/O queue pairs for the active host interface (ARCH 7.5). |
+| CAP_BUILD | 19:16 | CELL_SIZE_LOG2 | RO | IMPL | `CELL_SIZE` = 2^CELL_SIZE_LOG2 bytes. |
+| CAP_BUILD | 23:20 | N_AEAD_LANES | RO | IMPL | `N_AEAD_LANES` (ARCH 7.5). |
+| CAP_BUILD | 31:24 | MAX_HANDSHAKES | RO | IMPL | Concurrent TLS handshakes (TLS 30 Section 16 `TLS_MAX_HANDSHAKES`). |
 | DEV_CTRL | 0 | ENABLE | RW | 0 | 1 = enable admin queue and queue processing. See Section 5. |
 | DEV_CTRL | 1 | SHUTDOWN_REQ | RW | 0 | 1 = request graceful shutdown: device stops accepting new connections, closes sockets gracefully, then sets DEV_STATUS.SHUTDOWN_DONE. |
 | DEV_CTRL | 8 | GLOBAL_INT_EN | RW | 0 | 0 = no interrupt is signalled regardless of masks (status still latches). |
@@ -468,10 +520,21 @@ replication rule in the Description.
 | TEMPERATURE | 31 | VALID | RO | 0 | TEMP is valid. |
 | SEC_STATUS | 2:0 | LIFECYCLE | RO | FW | 0 RAW, 1 TEST, 2 PROVISIONING, 3 SECURED, 4 RMA, 5 DECOMMISSIONED (SEC 31 Section 9). |
 | SEC_STATUS | 8 | DEBUG_UNLOCKED | RO | FW | Authenticated debug unlock active (SEC 31 Section 11). |
-| SEC_STATUS | 9 | TRACE_ENABLED | RO | FW | IF-20 trace export enabled (EN-IFC-026). |
+| SEC_STATUS | 9 | TRACE_ENABLED | RO | 0 | IF-20 trace export enabled by TRACE_CONFIG. Not gated by lifecycle or test mode (IFC EN-IFC-026, ARCH EN-ARCH-021). |
+| SEC_STATUS | 10 | TRACE_LOSSLESS | RO | 0 | IF-20 trace is in lossless (backpressure) mode; possible only while DEV_STATUS.TEST_MODE = 1 (MGT 42 Section 6.5). |
 | ADMIN_LOCK | 0 | CRED_LOCK | W1S | 0 | 1 = CRED_ADMIN opcodes (column P = C in Table 9.3) rejected until R3. |
 | ADMIN_LOCK | 1 | FW_LOCK | W1S | 0 | 1 = FW_ADMIN opcodes (column P = F in Table 9.3) rejected until R3. |
 | ADMIN_LOCK | 2 | CFG_LOCK | W1S | 0 | 1 = CONFIG_SET, CONFIG_SAVE, CONFIG_DEFAULTS rejected until R3. |
+| DROP_CTRL | 0 | FREEZE | RW | 0 | 1 = DROP_CNT reads return the values latched on the 0 -> 1 write; counting continues internally. |
+| DROP_CTRL | 1 | CLEAR | W1S | 0 | Writing 1 zeroes every drop counter (live and latched); reads 0. |
+| ERRINJ_CTRL | 15:0 | FAULT_ID | RW | 0 | Fault id (MGT 42 Table 7.6). |
+| ERRINJ_CTRL | 23:16 | COUNT | RW | 0 | Number of firings before auto-disarm; 0 = until DISARM. |
+| ERRINJ_CTRL | 24 | ARM | W1S | 0 | Arm FAULT_ID with ERRINJ_PARAM0/1; rejected unless DEV_STATUS.TEST_MODE = 1; reads 0. |
+| ERRINJ_CTRL | 25 | DISARM | W1S | 0 | Disarm; reads 0. |
+| ERRINJ_STATUS | 0 | ARMED | RO | 0 | An injection is armed. |
+| ERRINJ_STATUS | 1 | REJECTED | W1C | 0 | The last ARM was rejected. |
+| ERRINJ_STATUS | 3:2 | REJECT_REASON | RO | 0 | 0 none, 1 test mode not active, 2 unknown or not register-injectable fault id, 3 another injection armed. |
+| ERRINJ_STATUS | 31:16 | FIRED | RO | 0 | Firings since the last ARM (saturating). |
 | SQ_TAIL_DB[q] | 15:0 | TAIL | DB | 0 | Write: new SQ tail index. Read: device SQ head index. |
 | CQ_HEAD_DB[q] | 15:0 | HEAD | DB | 0 | Write: new CQ head index. Read: device CQ tail index (next slot the device will write). |
 
@@ -488,18 +551,86 @@ Table 4.5 - Reset cause codes (`RESET_STATUS.LAST_CAUSE`)
 
 ### 4.4 Register behaviour requirements
 
-- **EN-REG-023** (MUST) `DEV_MAGIC`, `ENDIAN_PATTERN`, `SPEC_VER`, `HOSTIF`, `CAP0`-`CAP7`, `DEV_STATUS`, `RESET_STATUS`, `FW_STATUS`, `FATAL_*` and `CRASHDUMP_STATUS` MUST be readable with their defined values from the moment the host bus responds after any reset, including during BOOT and FAULT (EN-ARCH-007).
-- **EN-REG-024** (MUST) Every RO-S field MUST retain its value across R1, R2 and R3 and MUST be cleared only by POR or its defined clear mechanism.
-- **EN-REG-025** (MUST) Writes to `ASQ_BASE_*`, `ACQ_BASE_*`, `AQ_ATTR`, `AQ_VECTOR` and `INT_MODE` while `DEV_CTRL.ENABLE` = 1 MUST be ignored.
-- **EN-REG-026** (MUST) A write to `RESET_CTRL` with KEY != 0x5A or LEVEL not in {1,2,3} MUST be ignored and MUST NOT change any state.
-- **EN-REG-027** (MUST) `INT_STATUS.STATE_CHANGE` MUST be set every time `DEV_STATUS.STATE` changes value, including transitions caused by resets.
-- **EN-REG-028** (MUST) `INT_TEST` MUST set the written INT_STATUS bits (except bit 1) exactly as if the cause had occurred, including interrupt signalling, with no other effect.
-- **EN-REG-029** (MUST) `DEV_HEARTBEAT` MUST stop incrementing within 1 s when the firmware scheduler stops making progress, so a host observing no change for 2 s may conclude the firmware is hung (MGT 42 Section 7).
-- **EN-REG-030** (MUST) When the host watchdog is enabled (TIMEOUT != 0), the device MUST perform ACTION if no write to `HOST_HEARTBEAT` or `HOST_WDT_CTRL` occurs for TIMEOUT x 100 ms (tolerance +10 %, -0 %).
-- **EN-REG-031** (MUST) The device MUST capture only the **first** fatal error in `FATAL_CODE`/`FATAL_INFO*` until the host clears them; later fatal errors MUST be logged (MGT 42 Section 6) but MUST NOT overwrite the capture.
+- **EN-REG-023** [MUST] `DEV_MAGIC`, `ENDIAN_PATTERN`, `SPEC_VER`, `HOSTIF`, `CAP0`-`CAP7`, `DEV_STATUS`, `RESET_STATUS`, `FW_STATUS`, `FATAL_*` and `CRASHDUMP_STATUS` MUST be readable with their defined values from the moment the host bus responds after any reset, including during BOOT and FAULT (EN-ARCH-007).
+- **EN-REG-024** [MUST] Every RO-S field MUST retain its value across R1, R2 and R3 and MUST be cleared only by POR or its defined clear mechanism.
+- **EN-REG-025** [MUST] Writes to `ASQ_BASE_*`, `ACQ_BASE_*`, `AQ_ATTR`, `AQ_VECTOR` and `INT_MODE` while `DEV_CTRL.ENABLE` = 1 MUST be ignored.
+- **EN-REG-026** [MUST] A write to `RESET_CTRL` with KEY != 0x5A or LEVEL not in {1,2,3} MUST be ignored and MUST NOT change any state.
+- **EN-REG-027** [MUST] `INT_STATUS.STATE_CHANGE` MUST be set every time `DEV_STATUS.STATE` changes value, including transitions caused by resets.
+- **EN-REG-028** [MUST] `INT_TEST` MUST set the written INT_STATUS bits (except bit 1) exactly as if the cause had occurred, including interrupt signalling, with no other effect.
+- **EN-REG-029** [MUST] `DEV_HEARTBEAT` MUST stop incrementing within 1 s when the firmware scheduler stops making progress, so a host observing no change for 2 s may conclude the firmware is hung (MGT 42 Section 7).
+- **EN-REG-030** [MUST] When the host watchdog is enabled (TIMEOUT != 0), the device MUST perform ACTION if no write to `HOST_HEARTBEAT` or `HOST_WDT_CTRL` occurs for TIMEOUT x 100 ms (tolerance +10 %, -0 %).
+- **EN-REG-031** [MUST] The device MUST capture only the **first** fatal error in `FATAL_CODE`/`FATAL_INFO*` until the host clears them; later fatal errors MUST be logged (MGT 42 Section 6) but MUST NOT overwrite the capture.
 
-- **EN-REG-032** (MUST) Once an `ADMIN_LOCK` bit is set it MUST stay set until R3 or POR, and every command in the locked privilege class (Table 9.3 column P) MUST complete with `PERMISSION` from any submission source, without side effect.
-- **EN-REG-033** (MUST) `SEC_STATUS.LIFECYCLE` MUST reflect the SEC lifecycle state from STATE = BOOT onward and MUST be readable in FAULT.
+- **EN-REG-032** [MUST] Once an `ADMIN_LOCK` bit is set it MUST stay set until R3 or POR, and every command in the locked privilege class (Table 9.3 column P) MUST complete with `PERMISSION` from any submission source, without side effect.
+- **EN-REG-033** [MUST] `SEC_STATUS.LIFECYCLE` MUST reflect the SEC lifecycle state from STATE = BOOT onward and MUST be readable in FAULT.
+
+### 4.5 Build configuration, drop counters and error injection
+
+**Build configuration (VER DFT-12, OI-VER-23).** A build configuration is the set of enabled `FEAT_*` tags plus the
+numeric build parameters (ARCH EN-ARCH-001). The device reports all of it in registers readable from the moment the bus
+responds: tags in `CAP_FEAT` (bit n = tag n in the order of the ARCH Section 2 table; future tags are appended, OI-REG-20),
+`N_SOCKETS` and `N_TLS_SESSIONS` in `CAP2`, `N_INT_CONN`, `N_HQ`, `CELL_SIZE`, `N_AEAD_LANES` and the handshake limit in
+`CAP_BUILD`, `PKT_MEM_SIZE` in `CAP6`, and versions in `SPEC_VER`, `FW_VER` and `HWIF_VER[n]`. IDENTIFY page 1 repeats
+`N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, the handshake limit and `CELL_SIZE` as u32s (EN-REG-091). Protocol and implementation capabilities that are not product feature tags stay in `CAP0`.
+
+- **EN-REG-116** [MUST] `CAP_FEAT` bit n MUST read 1 if and only if the feature tag assigned to bit n is built into the device; bits of tags reserved for later versions (`FEAT_L2PT`, `FEAT_ZCOPY` in v1) and unassigned bits MUST read 0. *Verify:* compare with the build manifest (VER EN-VER-060).
+- **EN-REG-117** [MUST] `CAP2.MAX_SOCKETS`, `CAP2.MAX_TLS_SESSIONS`, every `CAP_BUILD` field and `CAP6.PKT_MEM_KIB` MUST equal the build-time values of `N_SOCKETS`, `N_TLS_SESSIONS`, `N_INT_CONN`, `N_HQ`, `CELL_SIZE`, `N_AEAD_LANES`, `TLS_MAX_HANDSHAKES` and `PKT_MEM_SIZE` of the running build, and the device MUST enforce exactly those limits (for example the (`N_SOCKETS` + 1)th concurrent SOCK_OPEN fails with `SOCKET_LIMIT`). *Verify:* DEMU and P-SIL limit tests parameterized from the registers.
+- **EN-REG-118** [MUST] `CAP_FEAT` and `CAP_BUILD` MUST be readable with their defined values from the moment the host bus responds after any reset, including during BOOT and FAULT.
+
+**Drop counters (VER DFT-02 / DFT-08, OI-VER-05).** ARCH EN-ARCH-018 requires a counter per drop point with a reason
+code, readable through IF-18. REG exposes one uniform set of host-readable counters indexed by the drop-reason code of
+Table 4.7, so a test reads every drop reason with plain register reads in any lifecycle state (EN-ARCH-021). REG
+obtains each value from the owning block's IF-18 counters; the per-block counters and the mapping to these codes are
+owned by those blocks (OI-REG-18). MGT 42 counter group DROP returns the same values over a command.
+
+Table 4.7 - Drop reason codes (`DROP_CNT[r]`)
+
+| r | Name | Drop point (ARCH 7.4) | Owner block |
+|---|---|---|---|
+| 0 | ALL | Sum of all reasons 1..63 | REG |
+| 1 | MAC_FCS | MAC RX: FCS error | MAC |
+| 2 | MAC_LEN | MAC RX: runt, oversize or length error | MAC |
+| 3 | MAC_FILTER | MAC RX: destination address or VLAN filter miss | MAC |
+| 4 | MAC_NOBUF | MAC RX: RX_INGRESS pool exhausted | MAC |
+| 5 | MAC_PHY_ERR | MAC RX: frame with PHY receive error | MAC |
+| 16 | NET_HDR | NET RX: invalid IPv4/IPv6 header (version, length, options) | NET |
+| 17 | NET_CSUM | NET RX: IPv4 header checksum error | NET |
+| 18 | NET_NOT_LOCAL | NET RX: destination is not a local or joined multicast address | NET |
+| 19 | NET_PROTO | NET RX: unsupported protocol or next header | NET |
+| 20 | NET_REASM_TIMEOUT | NET RX: reassembly timeout | NET |
+| 21 | NET_REASM_LIMIT | NET RX: reassembly memory or fragment-count limit | NET |
+| 22 | NET_NO_ROUTE | NET: no route (including for an ICMP reply) | NET |
+| 23 | NET_NEIGH_HOLDQ | NET: neighbor hold-queue overflow | NET |
+| 24 | NET_ICMP_RATELIMIT | NET TX: ICMP error suppressed by rate limit | NET |
+| 25 | NET_POLICY | NET RX: policy drop (martian source, overlapping fragment, RA guard) | NET |
+| 32 | XPT_OOW | XPT RX: TCP segment outside the window (RFC 9293) | XPT |
+| 33 | XPT_CSUM | XPT RX: TCP or UDP checksum error | XPT |
+| 34 | XPT_NO_CONN | XPT RX: TCP segment for no connection or listener | XPT |
+| 35 | XPT_SYN_BACKLOG | XPT RX: SYN dropped, listen backlog full | XPT |
+| 36 | XPT_BAD_SEG | XPT RX: malformed TCP header or options | XPT |
+| 37 | XPT_UDP_NO_SOCKET | XPT RX: UDP datagram for an unbound port | XPT |
+| 38 | XPT_UDP_NO_CREDIT | XPT RX: UDP datagram dropped, socket receive queue full | XPT |
+| 44 | TLS_DISCARD | TLS RX: record discarded after a fatal alert or for a closed session | TLS |
+| 48 | HIF_DMA | HIF: data discarded after a host DMA error | HIF |
+| 49 | PBM_POISON | Any consumer: poisoned buffer discarded (IFC EN-IFC-013) | PBM |
+| 50 | SCE_EVENT | SCE: host event dropped on event-CQ overflow (Section 12.1) | SCE |
+
+Codes not listed are reserved; their counters read 0.
+
+- **EN-REG-119** [MUST] `DROP_CNT[r]` MUST count every drop with reason r since the last clear, saturating at 0xFFFFFFFF, and `DROP_CNT[0]` MUST equal the saturating sum of `DROP_CNT[1..63]` as of the same read. *Ref:* ARCH EN-ARCH-018. *Verify:* inject each drop cause (VER Section 8) and check the matching counter increments by the injected count.
+- **EN-REG-120** [MUST] While `DROP_CTRL.FREEZE` = 1, reads of `DROP_CNT[r]` MUST return the values latched by the FREEZE 0 -> 1 write, all latched in one instant, and drops occurring meanwhile MUST still be counted in the live counters.
+- **EN-REG-121** [MUST] Drop counters MUST be cleared only by `DROP_CTRL.CLEAR`, STATS_CLEAR of counter group DROP (MGT 42), R3 or POR; they MUST keep counting across R1 and R2.
+- **EN-REG-122** [MUST] Drop counters and `DROP_CTRL` MUST be available in every lifecycle state and MUST NOT be gated by test mode or lifecycle `TEST`. *Ref:* ARCH EN-ARCH-021.
+
+**Error injection (VER DFT-03, OI-VER-06).** The DIAG block gives the harness one register-level injector. Every
+register-armed injection is gated by ARCH test mode (which implies lifecycle `TEST`; ARCH EN-ARCH-014). The fault ids and
+their parameters are in MGT 42 Table 7.6; each id is class N (non-secret) or class S (could expose secrets, VER DFT-03s).
+Class N faults are also available outside test mode through the privileged TEST_INJECT command (Section 10.6,
+VER DFT-03n). REG drives the hook in the owning block through IF-18; the hooks are owned by those blocks (OI-REG-19).
+
+- **EN-REG-123** [MUST] A write of `ERRINJ_CTRL.ARM` = 1 MUST arm the fault only if `DEV_STATUS.TEST_MODE` = 1, the fault id is defined as register-injectable in MGT 42 Table 7.6, and no injection is armed; otherwise it MUST have no effect other than setting `ERRINJ_STATUS.REJECTED` = 1 and the matching `REJECT_REASON`. *Ref:* ARCH EN-ARCH-014, VER EN-VER-040. *Verify:* attempt ARM in every lifecycle state with test mode off and observe REJECTED with reason 1 and no fault.
+- **EN-REG-124** [MUST] When test mode becomes inactive, and on every reset (R1, R2, R3, POR), the device MUST disarm any armed injection and clear `ERRINJ_CTRL`, `ERRINJ_PARAM0/1` and `ERRINJ_STATUS.ARMED` before the next host access completes.
+- **EN-REG-125** [MUST] Every firing of an armed injection MUST increment `ERRINJ_STATUS.FIRED` and MUST be reported on IF-19 (block REG, code 0x4001, severity INFO, `ctx` = fault id) and in the MGT log, so that an FI test can correlate the injected fault with the detection it expects (VER oracle O1).
 
 ---
 
@@ -554,11 +685,11 @@ stateDiagram-v2
   FAULT --> RESETTING: R3 (RESET_CTRL or mailbox RESET)
 ```
 
-- **EN-REG-034** (MUST) The device MUST reach STATE = READY within `CAP3.READY_TIMEOUT` x 100 ms after reset deassertion (POR, R3, FW_ACTIVATE), or enter FAULT with a FATAL_CODE, or report FW_STATUS.BOOT_STAGE = 15.
-- **EN-REG-035** (MUST) On `DEV_CTRL.ENABLE` 0->1 the device MUST validate the admin queue registers (alignment, sizes within CAP1, DEV location inside the queue region, HOST location only on PCIe); if valid it MUST reach RUN within `CAP3.CMD_TIMEOUT_MS`, otherwise it MUST clear ENABLE, return to READY and log event `QUEUE_ERROR` with status `QUEUE_ADDR_INVALID` or `INVALID_QUEUE_SIZE` to the log (MGT 42 Section 6).
-- **EN-REG-036** (MUST) On `DEV_CTRL.ENABLE` 1->0 the device MUST perform an R2 function reset (MGT 42 Section 8) and return to READY within `CAP4.RESET_TIMEOUT` x 100 ms; it MUST NOT write to any host-memory queue or buffer after DEV_STATUS.ENABLED reads 0.
-- **EN-REG-037** (MUST) In FAULT the device MUST NOT perform DMA to host memory, MUST NOT fetch SQEs, and MUST keep the ID, CTRL, INT, HLTH register blocks and the mailbox (opcodes marked F) operational if the fault allows; if it cannot, `DEV_STATUS` MUST still read STATE = FAULT.
-- **EN-REG-038** (MUST) The device MUST accept a doorbell or register access in IDLE or SLEEP and act on it as in RUN; the only permitted difference is added latency, bounded in MEM 13.
+- **EN-REG-034** [MUST] The device MUST reach STATE = READY within `CAP3.READY_TIMEOUT` x 100 ms after reset deassertion (POR, R3, FW_ACTIVATE), or enter FAULT with a FATAL_CODE, or report FW_STATUS.BOOT_STAGE = 15.
+- **EN-REG-035** [MUST] On `DEV_CTRL.ENABLE` 0->1 the device MUST validate the admin queue registers (alignment, sizes within CAP1, DEV location inside the queue region, HOST location only on PCIe); if valid it MUST reach RUN within `CAP3.CMD_TIMEOUT_MS`, otherwise it MUST clear ENABLE, return to READY and log event `QUEUE_ERROR` with status `QUEUE_ADDR_INVALID` or `INVALID_QUEUE_SIZE` to the log (MGT 42 Section 6).
+- **EN-REG-036** [MUST] On `DEV_CTRL.ENABLE` 1->0 the device MUST perform an R2 function reset (MGT 42 Section 8) and return to READY within `CAP4.RESET_TIMEOUT` x 100 ms; it MUST NOT write to any host-memory queue or buffer after DEV_STATUS.ENABLED reads 0.
+- **EN-REG-037** [MUST] In FAULT the device MUST NOT perform DMA to host memory, MUST NOT fetch SQEs, and MUST keep the ID, CTRL, INT, HLTH register blocks and the mailbox (opcodes marked F) operational if the fault allows; if it cannot, `DEV_STATUS` MUST still read STATE = FAULT.
+- **EN-REG-038** [MUST] The device MUST accept a doorbell or register access in IDLE or SLEEP and act on it as in RUN; the only permitted difference is added latency, bounded in MEM 13.
 
 ---
 
@@ -589,13 +720,13 @@ sequenceDiagram
 
 ### 6.2 Rules
 
-- **EN-REG-039** (MUST) The host MUST NOT write `MBOX_SQE` or `MBOX_CTRL.GO` while `MBOX_CTRL.BUSY` = 1; if it does, the device MUST ignore the write, MUST set `MBOX_CTRL.ERR`, and MUST continue the command in progress unchanged.
-- **EN-REG-040** (MUST) On GO the device MUST latch all 64 SQE bytes atomically before setting BUSY, so later host writes cannot alter the executing command.
-- **EN-REG-041** (MUST) The device MUST write all of `MBOX_CQE` before it clears BUSY and sets DONE; a host that observes DONE = 1 MUST read a complete CQE.
-- **EN-REG-042** (MUST) The mailbox MUST produce exactly one CQE per GO, including for invalid opcodes (status `INVALID_OPCODE`) and opcodes not permitted on the mailbox (status `PERMISSION`). In the mailbox CQE, `SQ_ID` MUST be 0xFFFE and `SQ_HEAD` MUST be 0.
-- **EN-REG-043** (MUST) The mailbox MUST accept only opcodes marked M in Table 9.3, and in FAULT or RECOVERY_MODE only those also marked F or R respectively.
-- **EN-REG-044** (MUST) A mailbox command MUST complete within the bound of its class (Section 9.1); class L opcodes are not permitted on the mailbox.
-- **EN-REG-045** (MUST) Buffers referenced by a mailbox SQE on SPI/QSPI MUST lie in the staging region; the mailbox staging buffer at `MBOX_BUF_ADDR` is reserved for mailbox use and the device MUST NOT use it for anything else.
+- **EN-REG-039** [MUST] The host MUST NOT write `MBOX_SQE` or `MBOX_CTRL.GO` while `MBOX_CTRL.BUSY` = 1; if it does, the device MUST ignore the write, MUST set `MBOX_CTRL.ERR`, and MUST continue the command in progress unchanged.
+- **EN-REG-040** [MUST] On GO the device MUST latch all 64 SQE bytes atomically before setting BUSY, so later host writes cannot alter the executing command.
+- **EN-REG-041** [MUST] The device MUST write all of `MBOX_CQE` before it clears BUSY and sets DONE; a host that observes DONE = 1 MUST read a complete CQE.
+- **EN-REG-042** [MUST] The mailbox MUST produce exactly one CQE per GO, including for invalid opcodes (status `INVALID_OPCODE`) and opcodes not permitted on the mailbox (status `PERMISSION`). In the mailbox CQE, `SQ_ID` MUST be 0xFFFE and `SQ_HEAD` MUST be 0.
+- **EN-REG-043** [MUST] The mailbox MUST accept only opcodes marked M in Table 9.3, and in FAULT or RECOVERY_MODE only those also marked F or R respectively.
+- **EN-REG-044** [MUST] A mailbox command MUST complete within the bound of its class (Section 9.1); class L opcodes are not permitted on the mailbox.
+- **EN-REG-045** [MUST] Buffers referenced by a mailbox SQE on SPI/QSPI MUST lie in the staging region; the mailbox staging buffer at `MBOX_BUF_ADDR` is reserved for mailbox use and the device MUST NOT use it for anything else.
 - The mailbox and the queues are independent submission sources. There is no ordering between a mailbox command and any SQ command. The host library serializes its own mailbox use (normative in API 41 Section 9).
 - `MBOX_CTRL.DONE` remains set until cleared; a new GO while DONE = 1 and BUSY = 0 is legal and clears DONE when the new command starts.
 
@@ -615,9 +746,9 @@ sequenceDiagram
   - CQ: device produces (writes CQEs with phase tag); host consumes (advances head, rings `CQ_HEAD_DB[q]`).
 - A ring is **full** when `(tail + 1) mod size == head` and **empty** when `tail == head`. One slot is always unused.
 
-- **EN-REG-046** (MUST) Queue base addresses MUST be 64-byte aligned and the ring MUST be contiguous (physically contiguous in IOVA space on PCIe); the device MUST reject misaligned bases with `QUEUE_ADDR_INVALID`.
-- **EN-REG-047** (MUST) The host MUST NOT write an SQ tail that would make the SQ overflow (tail == head after the write) and MUST NOT write a value >= size. The device MUST treat either as a queue error: it MUST stop fetching from that SQ, post event `QUEUE_ERROR` (status `INVALID_FIELD`, RESULT1 = qid) and accept only `DELETE_SQ` for that id until it is deleted.
-- **EN-REG-048** (MUST) The host MUST NOT write a CQ head that passes the device tail or a value >= size; the device MUST treat it as a queue error for that CQ as above (event posted to another event CQ if one exists, otherwise to the log).
+- **EN-REG-046** [MUST] Queue base addresses MUST be 64-byte aligned and the ring MUST be contiguous (physically contiguous in IOVA space on PCIe); the device MUST reject misaligned bases with `QUEUE_ADDR_INVALID`.
+- **EN-REG-047** [MUST] The host MUST NOT write an SQ tail that would make the SQ overflow (tail == head after the write) and MUST NOT write a value >= size. The device MUST treat either as a queue error: it MUST stop fetching from that SQ, post event `QUEUE_ERROR` (status `INVALID_FIELD`, RESULT1 = qid) and accept only `DELETE_SQ` for that id until it is deleted.
+- **EN-REG-048** [MUST] The host MUST NOT write a CQ head that passes the device tail or a value >= size; the device MUST treat it as a queue error for that CQ as above (event posted to another event CQ if one exists, otherwise to the log).
 
 ### 7.2 Phase tag
 
@@ -626,23 +757,23 @@ sequenceDiagram
 - The host keeps an expected phase, initially 1, and consumes slot `head` while `CQE.PHASE.P == expected`; it inverts
   expected when its head wraps to 0.
 
-- **EN-REG-049** (MUST) The host MUST zero the entire CQ ring memory before creating the CQ (or before setting `DEV_CTRL.ENABLE` for the admin CQ).
-- **EN-REG-050** (MUST) The device MUST write the PHASE byte (offset 0x1F) such that it becomes visible to the host no earlier than every other byte of the same CQE (Section 7.4).
-- **EN-REG-051** (MUST) The device MUST NOT write a CQE into a slot that the host has not freed by a CQ head doorbell (no CQ overrun under any condition).
+- **EN-REG-049** [MUST] The host MUST zero the entire CQ ring memory before creating the CQ (or before setting `DEV_CTRL.ENABLE` for the admin CQ).
+- **EN-REG-050** [MUST] The device MUST write the PHASE byte (offset 0x1F) such that it becomes visible to the host no earlier than every other byte of the same CQE (Section 7.4).
+- **EN-REG-051** [MUST] The device MUST NOT write a CQE into a slot that the host has not freed by a CQ head doorbell (no CQ overrun under any condition).
 
 ### 7.3 Doorbells
 
-- **EN-REG-052** (MUST) The host MUST make all SQE bytes up to the new tail visible to the device before writing `SQ_TAIL_DB[q]` (PCIe: write barrier before the posted doorbell write; SPI: SQE writes complete before the doorbell frame).
-- **EN-REG-053** (MUST) The device MUST NOT fetch an SQE beyond the most recently written tail, and MUST fetch every SQE up to it in index order.
-- **EN-REG-054** (MUST) A doorbell write for a queue id that does not exist MUST be ignored and counted (MGT counter `hif.db_invalid`).
+- **EN-REG-052** [MUST] The host MUST make all SQE bytes up to the new tail visible to the device before writing `SQ_TAIL_DB[q]` (PCIe: write barrier before the posted doorbell write; SPI: SQE writes complete before the doorbell frame).
+- **EN-REG-053** [MUST] The device MUST NOT fetch an SQE beyond the most recently written tail, and MUST fetch every SQE up to it in index order.
+- **EN-REG-054** [MUST] A doorbell write for a queue id that does not exist MUST be ignored and counted (MGT counter `hif.db_invalid`).
 - The host MAY batch several SQEs per doorbell and MAY defer CQ head doorbells, but has to ring the CQ head doorbell
   before the CQ can fill (Section 7.6).
 
 ### 7.4 Memory ordering and visibility
 
-- **EN-REG-055** (MUST) The device MUST make all data it writes to a host or DEV buffer for a command visible before the CQE for that command is visible (PCIe: data writes and CQE write in the same posted-write stream, CQE last; SPI: same order in device memory).
-- **EN-REG-056** (MUST) On PCIe, the device MUST write each CQE as one 32-byte aligned memory write that does not cross a 32-byte boundary.
-- **EN-REG-057** (MUST) On SPI/QSPI the device MUST serialize its internal CQE writes against host WIN burst reads at 32-byte CQE granularity, so a host burst read of a CQE never observes a torn entry (A-REG-03, OI-REG-03).
+- **EN-REG-055** [MUST] The device MUST make all data it writes to a host or DEV buffer for a command visible before the CQE for that command is visible (PCIe: data writes and CQE write in the same posted-write stream, CQE last; SPI: same order in device memory).
+- **EN-REG-056** [MUST] On PCIe, the device MUST write each CQE as one 32-byte aligned memory write that does not cross a 32-byte boundary.
+- **EN-REG-057** [MUST] On SPI/QSPI the device MUST serialize its internal CQE writes against host WIN burst reads at 32-byte CQE granularity, so a host burst read of a CQE never observes a torn entry (A-REG-03, OI-REG-03).
 - The host reads the PHASE byte first (or reads the whole CQE in one burst on SPI), checks it, then (PCIe) issues a
   read barrier before using the other fields.
 
@@ -650,29 +781,29 @@ sequenceDiagram
 
 - A CQ created with interrupts enabled signals its vector (MSI/MSI-X) or the summary pin/INTx through
   `CQ_INT_STATUSn` and `INT_STATUS.CQ`, subject to coalescing (`COAL_COUNT`, `COAL_TIME_US`).
-- **EN-REG-058** (MUST) The device MUST set `CQ_INT_STATUSn` bit c and signal the CQ's vector when CQ c has CQEs that have not yet been signalled and either COAL_COUNT CQEs are pending or COAL_TIME_US has elapsed since the first un-signalled CQE (both 0 = signal every CQE).
-- **EN-REG-059** (MUST) When the host clears `CQ_INT_STATUSn` bit c (W1C) while CQ c still contains CQEs beyond the last CQ head doorbell value, the device MUST set the bit again immediately and re-signal (no lost wake-up).
-- **EN-REG-060** (MUST) The pin (SPI/QSPI) or INTx (PCIe) MUST be asserted (level mode) exactly while `DEV_CTRL.GLOBAL_INT_EN` = 1 and `(INT_STATUS AND NOT INT_MASK) != 0`.
-- **EN-REG-061** (MUST) In MSI-X mode the device MUST signal CQ interrupts on the vector given at CQ creation and non-CQ causes on `INT_MODE.MISC_VECTOR`; it MUST still update `INT_STATUS` and `CQ_INT_STATUSn` identically in all modes.
+- **EN-REG-058** [MUST] The device MUST set `CQ_INT_STATUSn` bit c and signal the CQ's vector when CQ c has CQEs that have not yet been signalled and either COAL_COUNT CQEs are pending or COAL_TIME_US has elapsed since the first un-signalled CQE (both 0 = signal every CQE).
+- **EN-REG-059** [MUST] When the host clears `CQ_INT_STATUSn` bit c (W1C) while CQ c still contains CQEs beyond the last CQ head doorbell value, the device MUST set the bit again immediately and re-signal (no lost wake-up).
+- **EN-REG-060** [MUST] The pin (SPI/QSPI) or INTx (PCIe) MUST be asserted (level mode) exactly while `DEV_CTRL.GLOBAL_INT_EN` = 1 and `(INT_STATUS AND NOT INT_MASK) != 0`.
+- **EN-REG-061** [MUST] In MSI-X mode the device MUST signal CQ interrupts on the vector given at CQ creation and non-CQ causes on `INT_MODE.MISC_VECTOR`; it MUST still update `INT_STATUS` and `CQ_INT_STATUSn` identically in all modes.
 - Recommended host ISR: read INT_STATUS (and CQ_INT_STATUSn), drain the CQs, ring CQ head doorbells, W1C the status
   bits, then re-check the CQs once. API 41 Section 9 makes this normative for the reference library.
 
 ### 7.6 Flow control and CQ reservation
 
-- **EN-REG-062** (MUST) The host MUST ensure that the number of outstanding commands that complete to CQ c, plus `EVT_RESERVE(c)`, never exceeds `size(c) - 1`. `EVT_RESERVE(c)` = 0 for a CQ with EVENTS = 0; for an event CQ it is defined in Section 12.1.
-- **EN-REG-063** (MUST) If a CQ is full, the device MUST stall (not drop) completions to it and MUST stop fetching from every SQ bound to it until space is freed; stalled work on other CQs MUST NOT be affected (VER 50 Section 8.3 O3 containment).
-- **EN-REG-064** (MUST) The device MUST NOT drop a command completion. Event CQEs MAY be coalesced or dropped only as defined in Section 12.1, and a drop MUST be reported by the OVERFLOW flag and the `EVENT_OVERFLOW` event.
+- **EN-REG-062** [MUST] The host MUST ensure that the number of outstanding commands that complete to CQ c, plus `EVT_RESERVE(c)`, never exceeds `size(c) - 1`. `EVT_RESERVE(c)` = 0 for a CQ with EVENTS = 0; for an event CQ it is defined in Section 12.1.
+- **EN-REG-063** [MUST] If a CQ is full, the device MUST stall (not drop) completions to it and MUST stop fetching from every SQ bound to it until space is freed; stalled work on other CQs MUST NOT be affected (VER 50 Section 8.3 O3 containment).
+- **EN-REG-064** [MUST] The device MUST NOT drop a command completion. Event CQEs MAY be coalesced or dropped only as defined in Section 12.1, and a drop MUST be reported by the OVERFLOW flag and the `EVENT_OVERFLOW` event.
 
 ### 7.7 Arbitration, ordering and concurrency
 
-- **EN-REG-065** (MUST) The device MUST fetch and start commands from one SQ in submission (index) order. It MAY complete them out of order; the host matches completions by (`SQ_ID`, `CMD_ID`).
-- **EN-REG-066** (MUST) The host MUST NOT reuse a `CMD_ID` on an SQ while a command with that id is outstanding on that SQ; the device MUST complete a duplicate with `CMD_ID_CONFLICT` if it detects one, without affecting the original.
-- **EN-REG-067** (MUST) For one socket handle and one SQ, the device MUST execute data-path commands of the same direction in submission order: SEND/SENDTO bytes enter the stream (or datagrams are sent) in SQE order, and RECV/RECVFROM buffers are filled in SQE order.
-- **EN-REG-068** (MUST) The FENCE flag MUST cause the device to start that command only after every earlier command from the same SQ has completed; later commands from that SQ MUST NOT start before the fenced command has started.
+- **EN-REG-065** [MUST] The device MUST fetch and start commands from one SQ in submission (index) order. It MAY complete them out of order; the host matches completions by (`SQ_ID`, `CMD_ID`).
+- **EN-REG-066** [MUST] The host MUST NOT reuse a `CMD_ID` on an SQ while a command with that id is outstanding on that SQ; the device MUST complete a duplicate with `CMD_ID_CONFLICT` if it detects one, without affecting the original.
+- **EN-REG-067** [MUST] For one socket handle and one SQ, the device MUST execute data-path commands of the same direction in submission order: SEND/SENDTO bytes enter the stream (or datagrams are sent) in SQE order, and RECV/RECVFROM buffers are filled in SQE order.
+- **EN-REG-068** [MUST] The FENCE flag MUST cause the device to start that command only after every earlier command from the same SQ has completed; later commands from that SQ MUST NOT start before the fenced command has started.
 - There is no ordering between different SQs or between the mailbox and SQs. A socket's data-path commands SHOULD all
   be submitted on one SQ; the reference library does so (API 41 Section 9).
-- **EN-REG-069** (MUST) Arbitration among SQs MUST be weighted round-robin by SQ priority (0 lowest .. 3 highest, weights 1:2:4:8) with the admin SQ always served first when it has work; no SQ with work MUST wait more than `sum(weights)` arbitration rounds.
-- **EN-REG-070** (MUST) A command that is blocked waiting for the network (class L, Section 9.1) MUST NOT block later commands on the same SQ that do not depend on it (no head-of-line blocking), except as required by the per-socket ordering rule and FENCE above.
+- **EN-REG-069** [MUST] Arbitration among SQs MUST be weighted round-robin by SQ priority (0 lowest .. 3 highest, weights 1:2:4:8) with the admin SQ always served first when it has work; no SQ with work MUST wait more than `sum(weights)` arbitration rounds.
+- **EN-REG-070** [MUST] A command that is blocked waiting for the network (class L, Section 9.1) MUST NOT block later commands on the same SQ that do not depend on it (no head-of-line blocking), except as required by the per-socket ordering rule and FENCE above.
 
 ### 7.8 Per-command lifecycle
 
@@ -691,8 +822,8 @@ stateDiagram-v2
   COMPLETED --> FREE: host consumes CQE, rings CQ_HEAD_DB
 ```
 
-- **EN-REG-071** (MUST) Every fetched SQE MUST produce exactly one completion CQE, unless the SQE carried SUPPRESS_CPL, the command succeeded, and the opcode permits suppression (Table 9.3 column S). A failed command MUST always complete.
-- **EN-REG-072** (MUST) The SQ slot of an SQE MUST be reusable by the host as soon as the device has reported an `SQ_HEAD` beyond it (the device copies what it needs at fetch); buffers referenced by the SQE MUST remain owned by the device until the command's CQE (or, for ZC sends, as defined in Section 10.4).
+- **EN-REG-071** [MUST] Every fetched SQE MUST produce exactly one completion CQE, unless the SQE carried SUPPRESS_CPL, the command succeeded, and the opcode permits suppression (Table 9.3 column S). A failed command MUST always complete.
+- **EN-REG-072** [MUST] The SQ slot of an SQE MUST be reusable by the host as soon as the device has reported an `SQ_HEAD` beyond it (the device copies what it needs at fetch); buffers referenced by the SQE MUST remain owned by the device until the command's CQE (or, for ZC sends, as defined in Section 10.4).
 
 ---
 
@@ -759,7 +890,7 @@ no terminator. Hostnames are ASCII (A-labels for IDNs), LEN <= 253.
 **EN_TLV** - configuration and option element: `u16 KEY`, `u16 LEN`, `LEN` value bytes, then 0-3 zero pad bytes to
 the next 4-byte boundary. Value byte order: little-endian for integers, **BE** for fields documented as network fields.
 
-- **EN-REG-073** (MUST) The device MUST reject an EN_ADDR with FAMILY not in {0,4,6}, with non-zero RSVD, or (FAMILY = 4) with non-zero bytes 12..23, with status `INVALID_FIELD`.
+- **EN-REG-073** [MUST] The device MUST reject an EN_ADDR with FAMILY not in {0,4,6}, with non-zero RSVD, or (FAMILY = 4) with non-zero bytes 12..23, with status `INVALID_FIELD`.
 
 ### 8.4 Inline data (CAP0.INLINE)
 
@@ -768,14 +899,14 @@ after the SQE, wrapping at the ring end; BUF_ADDR is 0. The device consumes thos
 `SQ_HEAD` advances past them. Inline data is permitted only for SEND, SENDTO, CRED_WRITE, CONFIG_SET, SOCK_SETOPT,
 DNS_RESOLVE (name) and LOOPBACK.
 
-- **EN-REG-074** (MUST) The host MUST ring the SQ doorbell only after the SQE and all its inline slots are written; the device MUST treat the SQE and inline slots as one unit and MUST reject INLINE with BUF_LEN > CAP4.MAX_INLINE or on a non-permitted opcode with `INVALID_FIELD` (consuming the slots indicated).
+- **EN-REG-074** [MUST] The host MUST ring the SQ doorbell only after the SQE and all its inline slots are written; the device MUST treat the SQE and inline slots as one unit and MUST reject INLINE with BUF_LEN > CAP4.MAX_INLINE or on a non-permitted opcode with `INVALID_FIELD` (consuming the slots indicated).
 
 ### 8.5 Scatter-gather list (CAP0.SGL)
 
 An SGL is an array of 16-byte entries `{u64 ADDR, u32 LEN, u32 RSVD}` in the same location (HOST/DEV) as indicated by
 BUF_DEV. BUF_AUX bits 7:0 carry the entry count when SGL = 1. The sum of LEN equals BUF_LEN.
 
-- **EN-REG-075** (MUST) The device MUST reject an SGL with more than CAP7.MAX_SGL_ENTRIES entries, a zero-length entry, or a LEN sum different from BUF_LEN, with `BUFFER_ERROR`.
+- **EN-REG-075** [MUST] The device MUST reject an SGL with more than CAP7.MAX_SGL_ENTRIES entries, a zero-length entry, or a LEN sum different from BUF_LEN, with `BUFFER_ERROR`.
 
 ### 8.6 Object handles
 
@@ -793,13 +924,13 @@ and PSKs use **host-chosen ids** per TLS 30 Section 12 (`CRED_ID`, `TRUST_ID`, `
 reboots when persisted: the handle has CLASS in bits 31:28, the id in bits 15:0 and GEN = 0. `CRED_ID 0` (device identity) and `TRUST_ID 0`
 (device default trust store) are pre-provisioned and read-only.
 
-- **EN-REG-076** (MUST) The device MUST reject a handle whose CLASS does not match the opcode's expected class, whose INDEX is out of range, or whose GEN does not match the live object, with status `INVALID_HANDLE`; it MUST NOT act on a stale handle.
-- **EN-REG-077** (MUST) Device-assigned GEN values MUST NOT repeat for the same INDEX until 254 further reuses of that INDEX: GEN cycles through 1..255 and is never 0 for a device-assigned handle, so a handle read from zeroed memory is always stale.
+- **EN-REG-076** [MUST] The device MUST reject a handle whose CLASS does not match the opcode's expected class, whose INDEX is out of range, or whose GEN does not match the live object, with status `INVALID_HANDLE`; it MUST NOT act on a stale handle.
+- **EN-REG-077** [MUST] Device-assigned GEN values MUST NOT repeat for the same INDEX until 254 further reuses of that INDEX: GEN cycles through 1..255 and is never 0 for a device-assigned handle, so a handle read from zeroed memory is always stale.
 
 ### 8.7 Buffer rules
 
-- **EN-REG-078** (MUST) The device MUST validate every buffer before use: BUF_LEN <= 2^CAP4.MDTS_LOG2 (except where Section 10 states otherwise), and for BUF_DEV = 1 the range MUST lie entirely inside the staging region (or the queue region for ring creation). Violations complete with `BUFFER_ERROR` without accessing memory.
-- **EN-REG-079** (MUST) If a DMA access to a host buffer fails (PCIe completer abort, UR, completion timeout, IOMMU fault), the device MUST complete the command with `BUFFER_ERROR` and RESULT1 = 1 (DMA fault), MUST NOT deliver partial data as success, and MUST count the fault (MGT counter `hif.dma_error`).
+- **EN-REG-078** [MUST] The device MUST validate every buffer before use: BUF_LEN <= 2^CAP4.MDTS_LOG2 (except where Section 10 states otherwise), and for BUF_DEV = 1 the range MUST lie entirely inside the staging region (or the queue region for ring creation). Violations complete with `BUFFER_ERROR` without accessing memory.
+- **EN-REG-079** [MUST] If a DMA access to a host buffer fails (PCIe completer abort, UR, completion timeout, IOMMU fault), the device MUST complete the command with `BUFFER_ERROR` and RESULT1 = 1 (DMA fault), MUST NOT deliver partial data as success, and MUST count the fault (MGT counter `hif.dma_error`).
 - Output buffers that are too small complete with `BUFFER_TOO_SMALL` and RESULT0 = required length, unless the opcode
   defines truncation (RECV/RECVFROM datagrams, LOG_READ).
 
@@ -815,10 +946,10 @@ reboots when persisted: the handle has CLASS in bits 31:28, the id in bits 15:0 
 | X (extended) | <= `CAP3.EXT_CMD_TIMEOUT_S` after fetch | Flash writes, signature checks, key generation, self-test. |
 | L (long-running) | Unbounded (network- or peer-dependent) | Bounded by SQE `TIMEOUT_MS` if non-zero, cancelled by ABORT, completed by socket close and resets. With FLAGS.DONTWAIT = 1 the command becomes class I. |
 
-- **EN-REG-080** (MUST) The device MUST complete every class I command within `CAP3.CMD_TIMEOUT_MS` and every class X command within `CAP3.EXT_CMD_TIMEOUT_S` of fetching it, with SUCCESS or an error status; `BUSY` is a permitted error.
-- **EN-REG-081** (MUST) A class L command with non-zero `TIMEOUT_MS` MUST complete with status `TIMEOUT` no later than `TIMEOUT_MS` + `CAP3.CMD_TIMEOUT_MS` after fetch if it has not otherwise completed; the operation MUST then have had no effect except as stated per opcode (e.g. partial SEND reports RESULT0 bytes accepted with CFLAGS.PARTIAL).
-- **EN-REG-082** (MUST) A host that sees no completion for a class I or X command within its bound plus 100 ms MUST treat the device as unresponsive and follow MGT 42 Section 8 (escalating reset); it MUST NOT reuse the CMD_ID until the queue is deleted or the device reset.
-- **EN-REG-083** (MUST) The device MUST reject `FLAGS.DONTWAIT` = 1 on class I and X opcodes with `INVALID_FIELD`.
+- **EN-REG-080** [MUST] The device MUST complete every class I command within `CAP3.CMD_TIMEOUT_MS` and every class X command within `CAP3.EXT_CMD_TIMEOUT_S` of fetching it, with SUCCESS or an error status; `BUSY` is a permitted error.
+- **EN-REG-081** [MUST] A class L command with non-zero `TIMEOUT_MS` MUST complete with status `TIMEOUT` no later than `TIMEOUT_MS` + `CAP3.CMD_TIMEOUT_MS` after fetch if it has not otherwise completed; the operation MUST then have had no effect except as stated per opcode (e.g. partial SEND reports RESULT0 bytes accepted with CFLAGS.PARTIAL).
+- **EN-REG-082** [MUST] A host that sees no completion for a class I or X command within its bound plus 100 ms MUST treat the device as unresponsive and follow MGT 42 Section 8 (escalating reset); it MUST NOT reuse the CMD_ID until the queue is deleted or the device reset.
+- **EN-REG-083** [MUST] The device MUST reject `FLAGS.DONTWAIT` = 1 on class I and X opcodes with `INVALID_FIELD`.
 
 ### 9.2 Submission source and privilege
 
@@ -828,8 +959,8 @@ class checked against `ADMIN_LOCK` and SEC policy (`CRED` = CRED_ADMIN, `FW` = F
 write, `-` = none). Admin-SQ and mailbox commands carry the host's administrative privilege; I/O SQs never do
 (A-REG-05: I/O SQs may be mapped to unprivileged software; SEC OI-SEC-03).
 
-- **EN-REG-084** (MUST) The device MUST complete a command submitted from a source not listed in `Src` with status `PERMISSION`, and a command not accepted in the current device state (Section 5.1, columns `Flt`/`Rec`) with `INVALID_STATE` (or `DEVICE_FATAL` in FAULT).
-- **EN-REG-085** (MUST) Every command whose `Priv` is CRED or FW MUST be logged by MGT as an audit event (MGT 42 Section 6) with opcode, status and, for FW, old/new version and SVN (SEC EN-SEC-084, TLS EN-TLS-113).
+- **EN-REG-084** [MUST] The device MUST complete a command submitted from a source not listed in `Src` with status `PERMISSION`, and a command not accepted in the current device state (Section 5.1, columns `Flt`/`Rec`) with `INVALID_STATE` (or `DEVICE_FATAL` in FAULT).
+- **EN-REG-085** [MUST] Every command whose `Priv` is CRED or FW MUST be logged by MGT as an audit event (MGT 42 Section 6) with opcode, status and, for FW, old/new version and SVN (SEC EN-SEC-084, TLS EN-TLS-113).
 
 ### 9.3 Opcode table (shared; API 41 and MGT 42 reference it)
 
@@ -863,7 +994,8 @@ write, `-` = none). Admin-SQ and mailbox commands carry the host's administrativ
 | 0x19 | POWER_CTRL | I | M A | - | - | - | CFG | none | MGT 42 Section 11 |
 | 0x1A | MODULE_EEPROM_READ | I | M A | - | - | - | - | none | MGT 42 Section 11 (IF-27) |
 | 0x1B | TRACE_CONFIG | I | M A | - | - | - | CFG | none | MGT 42 Section 6.5 (IF-20) |
-| 0x1C-0x1F | reserved (management) | | | | | | | | |
+| 0x1C | SNAPSHOT_GET | X | M A | - | Y | Y | - | none | MGT 42 Section 5.4 |
+| 0x1D-0x1F | reserved (management) | | | | | | | | |
 | 0x20 | RESET | I | M A | - | Y | Y | - | none | MGT 42 Section 8 |
 | 0x21 | CRASHDUMP_READ | I | M A | - | Y | Y | - | none | MGT 42 Section 9 |
 | 0x22 | CRASHDUMP_CLEAR | I | M A | - | Y | Y | - | none | MGT 42 Section 9 |
@@ -906,7 +1038,7 @@ write, `-` = none). Admin-SQ and mailbox commands carry the host's administrativ
 | 0x83 | RECVFROM | L | A IO | - | - | - | - | socket | SCE 43 |
 | 0x84 | ZC_RELEASE | I | A IO | S | - | - | - | pool | REG 10.4.4 |
 | 0x85-0x8F | reserved (data path) | | | | | | | | |
-| 0x90-0x9F | reserved for `L2PT` (raw L2 pass-through, IF-25, ARCH OI-ARCH-09) | | | | | | | | |
+| 0x90-0x9F | reserved for `FEAT_L2PT` (raw L2 pass-through, IF-25, ARCH OI-ARCH-09) | | | | | | | | |
 | 0xA0-0xBF | reserved (data path) | | | | | | | | |
 | 0xC0 | KEY_GENERATE | X | M A | - | - | - | CRED | key (out) | REG 10.5, TLS 30 Section 12 |
 | 0xC1 | KEY_IMPORT_WRAPPED | X | M A | - | - | - | CRED | key (out) | REG 10.5 |
@@ -922,12 +1054,12 @@ write, `-` = none). Admin-SQ and mailbox commands carry the host's administrativ
 | 0xCB | SEC_ZEROIZE_ALL | X | M A | - | - | - | CRED | none | REG 10.5, SEC 31 EN-SEC-041 |
 | 0xCC-0xDF | reserved (credentials) | | | | | | | | |
 | 0xE0 | LOOPBACK | I | M A IO | - | Y | Y | - | none | REG 10.6 |
-| 0xE1 | TEST_INJECT | I | M A | - | - | - | CFG | none | REG 10.6 (TEST_MODE only) |
+| 0xE1 | TEST_INJECT | I | M A | - | - | - | CFG | none | REG 10.6 (class S fault ids need TEST_MODE) |
 | 0xE2-0xEF | reserved (debug) | | | | | | | | |
 | 0xF0-0xFF | vendor-specific | | | | | | | | Implementation-defined; listed by IDENTIFY page 3 |
 
-- **EN-REG-086** (MUST) The device MUST complete any reserved or unimplemented opcode with `INVALID_OPCODE`, and an opcode whose capability bit is 0 (e.g. BUF_POOL_CREATE with CAP0.ZEROCOPY = 0) with `NOT_SUPPORTED`.
-- **EN-REG-087** (MUST) A vendor-specific opcode (0xF0-0xFF) implemented by a device MUST be listed in IDENTIFY page 3; unlisted vendor opcodes MUST complete with `INVALID_OPCODE`.
+- **EN-REG-086** [MUST] The device MUST complete any reserved or unimplemented opcode with `INVALID_OPCODE`, and an opcode whose capability bit is 0 (e.g. BUF_POOL_CREATE with CAP_FEAT.FEAT_ZCOPY = 0) with `NOT_SUPPORTED`.
+- **EN-REG-087** [MUST] A vendor-specific opcode (0xF0-0xFF) implemented by a device MUST be listed in IDENTIFY page 3; unlisted vendor opcodes MUST complete with `INVALID_OPCODE`.
 
 ### 9.4 NOP
 
@@ -955,11 +1087,11 @@ is the single source for the encoding (IFC OI-IFC-04: REG encodes, MGT/SCE defin
 | ABORT | P0[15:0] = target sq_id (0xFFFE not allowed), P1[15:0] = target cmd_id. | RESULT0: 0 = aborted, 1 = not found or already completed, 2 = not abortable (already past its point of no return). | - |
 | EVENT_CONFIG | P0 = event class enable mask (Table 12.2). P1[15:0] = default event CQ id. P2[1:0] = minimum severity of LOG events pushed (0 INFO .. 3 FATAL). | RESULT0 = previous mask. | `INVALID_CQ` (not an event CQ) |
 
-- **EN-REG-088** (MUST) DELETE_SQ MUST complete every outstanding command fetched from that SQ (status `ABORTED_SQ_DELETED`, posted to the SQ's CQ) before DELETE_SQ itself completes; sockets used through that SQ MUST NOT be affected.
-- **EN-REG-089** (MUST) When ABORT returns RESULT0 = 0, the device MUST post the target's CQE (status `ABORTED`) before the ABORT CQE becomes visible, where both go to the same CQ; otherwise before posting the ABORT CQE.
-- **EN-REG-090** (MUST) IDENTIFY page 0 MUST contain, little-endian: offset 0 `DEV_MAGIC`, 4 `DEV_ID`, 8 `HW_REV`, 12 `FW_VER`, 16 `FW_BUILD_ID`, 20 `SPEC_VER`, 24 serial (u64), 32 factory MAC (6 bytes, transmission order) + 2 zero bytes, 40 model name (32 bytes ASCII, NUL-padded), 72 firmware version string (32 bytes ASCII, NUL-padded), 104 `HOSTIF`, 108 `SEC_STATUS`, 128 `CAP0`..`CAP7` (32 bytes), remaining bytes 0.
-- **EN-REG-091** (MUST) IDENTIFY page 1 MUST contain u32 values in this order from offset 0: `N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, MAX_HANDSHAKES, default and maximum TCP send buffer, default and maximum TCP receive buffer, maximum UDP datagram payload, `N_DNS_OUTSTANDING` (IFC IF-05), log ring entries, maximum configuration TLV bytes per CONFIG_SET, maximum credential object bytes, `CELL_SIZE`; remaining bytes 0.
-- **EN-REG-092** (MUST) IDENTIFY page 2 MUST list every IFC interface version the firmware implements as 4-byte entries `{u8 if_id, u8 major, u8 minor, u8 rsvd}` terminated by an all-zero entry; page 3 MUST list implemented vendor opcodes as 4-byte entries `{u8 opcode, u8 class, u16 rsvd}` terminated by an all-zero entry.
+- **EN-REG-088** [MUST] DELETE_SQ MUST complete every outstanding command fetched from that SQ (status `ABORTED_SQ_DELETED`, posted to the SQ's CQ) before DELETE_SQ itself completes; sockets used through that SQ MUST NOT be affected.
+- **EN-REG-089** [MUST] When ABORT returns RESULT0 = 0, the device MUST post the target's CQE (status `ABORTED`) before the ABORT CQE becomes visible, where both go to the same CQ; otherwise before posting the ABORT CQE.
+- **EN-REG-090** [MUST] IDENTIFY page 0 MUST contain, little-endian: offset 0 `DEV_MAGIC`, 4 `DEV_ID`, 8 `HW_REV`, 12 `FW_VER`, 16 `FW_BUILD_ID`, 20 `SPEC_VER`, 24 serial (u64), 32 factory MAC (6 bytes, transmission order) + 2 zero bytes, 40 model name (32 bytes ASCII, NUL-padded), 72 firmware version string (32 bytes ASCII, NUL-padded), 104 `HOSTIF`, 108 `SEC_STATUS`, 128 `CAP0`..`CAP7` (32 bytes), remaining bytes 0.
+- **EN-REG-091** [MUST] IDENTIFY page 1 MUST contain u32 values in this order from offset 0: `N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, MAX_HANDSHAKES, default and maximum TCP send buffer, default and maximum TCP receive buffer, maximum UDP datagram payload, `N_DNS_OUTSTANDING` (IFC IF-05), log ring entries, maximum configuration TLV bytes per CONFIG_SET, maximum credential object bytes, `CELL_SIZE`; remaining bytes 0.
+- **EN-REG-092** [MUST] IDENTIFY page 2 MUST list every IFC interface version the firmware implements as 4-byte entries `{u8 if_id, u8 major, u8 minor, u8 rsvd}` terminated by an all-zero entry; page 3 MUST list implemented vendor opcodes as 4-byte entries `{u8 opcode, u8 class, u16 rsvd}` terminated by an all-zero entry.
 
 ### 10.2 Management
 
@@ -984,7 +1116,8 @@ record, firmware slot table) are defined in MGT (42) and are part of the host co
 | DHCP_CONTROL | P0 = action: 1 RENEW4, 2 RELEASE4, 3 RESTART4, 4 RENEW6, 5 RELEASE6, 6 RESTART6. P3[7:0] = LIF. | - | `INVALID_STATE` (DHCP disabled) |
 | POWER_CTRL | P0 = request (MGT 42 Section 11). | RESULT0 = resulting STATE. | `INVALID_STATE` |
 | MODULE_EEPROM_READ | P0[7:0] = 7-bit I2C address (0x50 or 0x51 for SFP), P1 = offset (0..255), P2 = length (1..256). Out BUF. | RESULT0 = bytes read. | `NOT_FOUND` (no module), `TIMEOUT` |
-| TRACE_CONFIG | P0 bit 0 = enable. P1 = source-block mask. P2 = sink: 0 on-chip buffer, 1 X-07 port. | - | `PERMISSION` (lifecycle/EN-IFC-026) |
+| TRACE_CONFIG | P0 bit 0 = enable, bit 1 = LOSSLESS (backpressure instead of drop; only while `DEV_STATUS.TEST_MODE` = 1). P1 = source-block mask (bit n = block id n, MGT 42 Table 6.2). P2 = sink: 0 on-chip buffer, 1 X-07 trace port, 2 host ring at BUF (BUF_ADDR/BUF_LEN). | RESULT0 = records lost since the previous TRACE_CONFIG. | `PERMISSION` with RESULT1 = 3 (LOSSLESS without test mode) |
+| SNAPSHOT_GET | P0[7:0] = snapshot id (MGT 42 Table 5.4). P1 = first record index. P2 = maximum records. HANDLE = socket for per-socket snapshots, else 0xFFFFFFFF. Out BUF (the mailbox staging buffer when sent on the mailbox). | RESULT0 = bytes written, RESULT1 = records returned, RESULT2 = total records, RESULT3 = snapshot uptime ms bits 31:0. | `BUFFER_TOO_SMALL`, `NOT_FOUND` (snapshot id) |
 | RESET | P0 = level: 1 R1, 2 R2, 3 R3 (MGT 42 Section 8). | - (CQE posted before the reset starts) | `INVALID_FIELD` |
 | CRASHDUMP_READ | P0 = byte offset (multiple of 64). Out BUF. | RESULT0 = bytes written, RESULT1 = total dump size. | `NOT_FOUND` (no dump) |
 | CRASHDUMP_CLEAR | - | - | - |
@@ -997,8 +1130,10 @@ record, firmware slot table) are defined in MGT (42) and are part of the host co
 | FWUP_CONFIRM | - | - | `INVALID_STATE` (image not in TRIAL) |
 | SEC_ATTEST | P0..P7 = 32-byte host nonce. Out BUF = attestation report (format SEC 31). | RESULT0 = bytes written. | `BUFFER_TOO_SMALL` |
 
-- **EN-REG-093** (MUST) CONFIG_SET MUST be atomic: either every TLV in the command is applied (or validated, with VALIDATE_ONLY) or none is.
-- **EN-REG-094** (MUST) For RESET with level 2 or 3 and for FWUP_ACTIVATE with mode 1, the device MUST post the CQE (SUCCESS) before beginning the reset, and MUST NOT post any further CQE to host memory until the host re-initializes queues.
+- **EN-REG-093** [MUST] CONFIG_SET MUST be atomic: either every TLV in the command is applied (or validated, with VALIDATE_ONLY) or none is.
+- **EN-REG-094** [MUST] For RESET with level 2 or 3 and for FWUP_ACTIVATE with mode 1, the device MUST post the CQE (SUCCESS) before beginning the reset, and MUST NOT post any further CQE to host memory until the host re-initializes queues.
+- **EN-REG-127** [MUST] SNAPSHOT_GET MUST be accepted on the mailbox and on the admin SQ in every lifecycle state and device state READY, RUN and FAULT, without test mode, and MUST NOT return secret key material or TLS plaintext; each returned record MUST be internally consistent (taken atomically per record). *Ref:* ARCH EN-ARCH-021, VER DFT-07. *Verify:* VER EN-VER-072 secret scan.
+- **EN-REG-128** [MUST] TRACE_CONFIG with LOSSLESS = 1 MUST complete with `PERMISSION` (RESULT1 = 3) and no effect unless `DEV_STATUS.TEST_MODE` = 1; TRACE_CONFIG with LOSSLESS = 0 MUST be accepted in every lifecycle state (IFC EN-IFC-026, ARCH EN-ARCH-021); when test mode becomes inactive the device MUST switch an active lossless trace to lossy mode.
 
 ### 10.3 Socket control
 
@@ -1041,27 +1176,27 @@ Precise conditions are in SCE (43).
 
 #### 10.4.1 Send rules
 
-- **EN-REG-095** (MUST) Without DONTWAIT, SEND/SENDTO on a stream socket MUST complete only when all BUF_LEN bytes are accepted into device buffers, or on error (then CFLAGS.PARTIAL with RESULT0 = bytes accepted before the error), or on TIMEOUT_MS expiry (status `TIMEOUT`, PARTIAL as applicable).
-- **EN-REG-096** (MUST) With DONTWAIT, SEND MUST accept as many bytes as fit at once and complete; if none fit it MUST complete with `WOULD_BLOCK` and RESULT0 = 0.
-- **EN-REG-097** (MUST) On a datagram socket each SEND/SENDTO MUST send exactly one datagram of BUF_LEN bytes or fail as a whole (`MSG_SIZE` if larger than the maximum UDP payload in IDENTIFY page 1); it MUST never complete with PARTIAL.
-- **EN-REG-098** (MUST) The device MUST have finished reading the host buffer when it posts the SEND CQE; the host MAY reuse the buffer immediately after (copy semantics, ARCH D-09).
+- **EN-REG-095** [MUST] Without DONTWAIT, SEND/SENDTO on a stream socket MUST complete only when all BUF_LEN bytes are accepted into device buffers, or on error (then CFLAGS.PARTIAL with RESULT0 = bytes accepted before the error), or on TIMEOUT_MS expiry (status `TIMEOUT`, PARTIAL as applicable).
+- **EN-REG-096** [MUST] With DONTWAIT, SEND MUST accept as many bytes as fit at once and complete; if none fit it MUST complete with `WOULD_BLOCK` and RESULT0 = 0.
+- **EN-REG-097** [MUST] On a datagram socket each SEND/SENDTO MUST send exactly one datagram of BUF_LEN bytes or fail as a whole (`MSG_SIZE` if larger than the maximum UDP payload in IDENTIFY page 1); it MUST never complete with PARTIAL.
+- **EN-REG-098** [MUST] The device MUST have finished reading the host buffer when it posts the SEND CQE; the host MAY reuse the buffer immediately after (copy semantics, ARCH D-09).
 
 #### 10.4.2 Receive rules
 
-- **EN-REG-099** (MUST) RECV on a stream socket MUST complete as soon as at least 1 byte is available (or, with WAITALL, BUF_LEN bytes, EOF or error), with RESULT0 = bytes written; RECV MUST complete with RESULT0 = 0 and RESULT1.EOF = 1 only after the peer's orderly close (FIN, or close_notify on TLS sockets) has been reached.
-- **EN-REG-100** (MUST) On a datagram socket each RECV/RECVFROM MUST consume exactly one datagram; excess bytes beyond BUF_LEN MUST be discarded with RESULT1.TRUNC = 1 and RESULT2 = original length (unless PEEK).
-- **EN-REG-101** (MUST) The device MUST NOT accept more than CAP7.MAX_RECV_POSTED outstanding RECV/RECVFROM commands per socket; excess complete with `NO_RESOURCES`.
-- **EN-REG-102** (MUST) With DONTWAIT, RECV MUST complete immediately with available data or `WOULD_BLOCK`.
+- **EN-REG-099** [MUST] RECV on a stream socket MUST complete as soon as at least 1 byte is available (or, with WAITALL, BUF_LEN bytes, EOF or error), with RESULT0 = bytes written; RECV MUST complete with RESULT0 = 0 and RESULT1.EOF = 1 only after the peer's orderly close (FIN, or close_notify on TLS sockets) has been reached.
+- **EN-REG-100** [MUST] On a datagram socket each RECV/RECVFROM MUST consume exactly one datagram; excess bytes beyond BUF_LEN MUST be discarded with RESULT1.TRUNC = 1 and RESULT2 = original length (unless PEEK).
+- **EN-REG-101** [MUST] The device MUST NOT accept more than CAP7.MAX_RECV_POSTED outstanding RECV/RECVFROM commands per socket; excess complete with `NO_RESOURCES`.
+- **EN-REG-102** [MUST] With DONTWAIT, RECV MUST complete immediately with available data or `WOULD_BLOCK`.
 
 #### 10.4.3 Data-path errors
 
-- **EN-REG-103** (MUST) When a socket enters an error state (RST received, TCP user timeout, TLS fatal alert), every outstanding SEND/RECV on that socket MUST complete with the socket's error status, and later data-path commands MUST complete with the same status until the error is read once (SO_ERROR semantics, SCE 43) and thereafter with `NOT_CONNECTED`.
+- **EN-REG-103** [MUST] When a socket enters an error state (RST received, TCP user timeout, TLS fatal alert), every outstanding SEND/RECV on that socket MUST complete with the socket's error status, and later data-path commands MUST complete with the same status until the error is read once (SO_ERROR semantics, SCE 43) and thereafter with `NOT_CONNECTED`.
 
-#### 10.4.4 Zero-copy RX buffer pools (`ZCOPY`, `PCIE`; reserved, not in v1)
+#### 10.4.4 Zero-copy RX buffer pools (`FEAT_ZCOPY`, `FEAT_PCIE`; reserved, not in v1)
 
-ARCH OI-ARCH-08 keeps v1 copy-only and reserves tag `ZCOPY`. The encoding below is fixed now so the option can be
-added in a minor version without changing the command model; a v1 device reports CAP0.ZEROCOPY = 0 and completes
-these opcodes with `NOT_SUPPORTED`. Requirements in this subsection apply only under `ZCOPY`.
+ARCH OI-ARCH-08 keeps v1 copy-only and reserves tag `FEAT_ZCOPY`. The encoding below is fixed now so the option can be
+added in a minor version without changing the command model; a v1 device reports CAP_FEAT.FEAT_ZCOPY = 0 and completes
+these opcodes with `NOT_SUPPORTED`. Requirements in this subsection apply only under `FEAT_ZCOPY`.
 
 | Opcode | SQE fields | CQE fields | Errors |
 |---|---|---|---|
@@ -1072,8 +1207,8 @@ Buffer id = index into the address array. A socket opened with SOCK_OPEN P3.ZC_R
 `SOCK_ZC_RX` events (Section 12): the device writes received bytes into a free pool buffer and posts an event naming the
 buffer; the buffer is **loaned** to the host until ZC_RELEASE returns it.
 
-- **EN-REG-104** (MUST) RECV/RECVFROM on a ZC_RX socket MUST complete with `INVALID_STATE`.
-- **EN-REG-105** (MUST) The device MUST NOT write into a pool buffer while it is loaned, and MUST post exactly one `SOCK_ZC_RX` event per loan; when the pool has no free buffer the device MUST stop delivering (applying back-pressure to the connection as for a slow reader, ARCH EN-ARCH-010) rather than drop stream data.
+- **EN-REG-104** [MUST] RECV/RECVFROM on a ZC_RX socket MUST complete with `INVALID_STATE`.
+- **EN-REG-105** [MUST] The device MUST NOT write into a pool buffer while it is loaned, and MUST post exactly one `SOCK_ZC_RX` event per loan; when the pool has no free buffer the device MUST stop delivering (applying back-pressure to the connection as for a slow reader, ARCH EN-ARCH-010) rather than drop stream data.
 
 ### 10.5 Credentials and keys (TLS 30 Section 12, SEC 31 Section 6)
 
@@ -1112,18 +1247,19 @@ CRED_ENTRY (64 bytes): 0 handle (u32), 4 class (u8), 5 flags (u8: bit 0 persiste
 6 key type (u8), 7 rsvd, 8 not_before (u64 UTC s), 16 not_after (u64 UTC s), 24 SHA-256 fingerprint of leaf/anchor
 (32 bytes), 56 anchor or chain count (u16), 58 rsvd (6 bytes). Times are 0 when not applicable.
 
-- **EN-REG-106** (MUST) Credential opcodes MUST NOT return private-key, PSK or session-secret material, in plaintext or in a form the host can unwrap (TLS EN-TLS-110, ARCH EN-ARCH-013); only public keys, certificates, CSRs and metadata are returned.
-- **EN-REG-107** (MUST) CRED_COMMIT of a CRED_SET MUST fail with `CRED_KEY_MISMATCH` (RESULT1 = 0x10, `EN_TLS_ERR_CRED_MISMATCH`) if the leaf certificate public key does not match KEY_HANDLE (TLS EN-TLS-111), leaving any existing object with that id unchanged.
-- **EN-REG-108** (MUST) An upload context not committed within 60 s of its last CRED_WRITE MUST be discarded by the device, and its CRED_COMMIT MUST then fail with `NOT_FOUND`.
+- **EN-REG-106** [MUST] Credential opcodes MUST NOT return private-key, PSK or session-secret material, in plaintext or in a form the host can unwrap (TLS EN-TLS-110, ARCH EN-ARCH-013); only public keys, certificates, CSRs and metadata are returned.
+- **EN-REG-107** [MUST] CRED_COMMIT of a CRED_SET MUST fail with `CRED_KEY_MISMATCH` (RESULT1 = 0x10, `EN_TLS_ERR_CRED_MISMATCH`) if the leaf certificate public key does not match KEY_HANDLE (TLS EN-TLS-111), leaving any existing object with that id unchanged.
+- **EN-REG-108** [MUST] An upload context not committed within 60 s of its last CRED_WRITE MUST be discarded by the device, and its CRED_COMMIT MUST then fail with `NOT_FOUND`.
 
 ### 10.6 Debug and test
 
 | Opcode | SQE fields | CQE fields | Errors |
 |---|---|---|---|
 | LOOPBACK | In BUF / INLINE = pattern. addr(P0,P1) = output buffer, P2 = its length. Device copies input to output unchanged. | RESULT0 = bytes copied. | `BUFFER_TOO_SMALL` |
-| TEST_INJECT | P0 = fault id (MGT 42 Table 7.6). P1..P3 = fault parameters. | RESULT0 = injection token. | `PERMISSION` unless `DEV_STATUS.TEST_MODE` = 1 |
+| TEST_INJECT | P0 = fault id (MGT 42 Table 7.6). P1..P3 = fault parameters. | RESULT0 = injection token. | `PERMISSION` (RESULT1 = 3) for a class S fault unless `DEV_STATUS.TEST_MODE` = 1; `NOT_FOUND` (unknown fault id); `BUSY` (another injection armed) |
 
-- **EN-REG-109** (MUST) TEST_INJECT MUST complete with `PERMISSION` and have no effect unless `DEV_STATUS.TEST_MODE` = 1 (ARCH EN-ARCH-014, VER EN-VER-029).
+- **EN-REG-109** [DELETED] Superseded by EN-REG-126: class N (non-secret) faults are privileged MGT diagnostics available in every lifecycle state (VER DFT-03n); only class S faults need test mode.
+- **EN-REG-126** [MUST] TEST_INJECT MUST accept a class N fault id (MGT 42 Table 7.6) from an authorized submission source (privilege CFG) in every lifecycle state, and MUST complete a class S fault id with `PERMISSION` (RESULT1 = 3) and no effect unless `DEV_STATUS.TEST_MODE` = 1. *Ref:* ARCH EN-ARCH-014, EN-ARCH-021; VER DFT-03n / DFT-03s, EN-VER-040.
 
 ---
 
@@ -1215,8 +1351,8 @@ SCE 43 and MGT 42 define the exact mapping). The host error mapping is API 41 Se
 | 0x0F01 | DEVICE_NOT_READY | Device not in a state that accepts this command. | - | STATE |
 | 0x0F02 | DEVICE_FATAL | Device in FAULT. | - | FATAL_CODE |
 
-- **EN-REG-110** (MUST) The device MUST NOT return a status code that is not in Table 11.1; new codes are added only by a REG minor version (SPEC_VER.MINOR).
-- **EN-REG-111** (MUST) For every TLS_* status the device MUST set RESULT1 to the TLS alert description sent or received (0 if none) and, for 0x0407 and 0x0408, RESULT2 to the TLS 30 Section 13.2 verify-result bitmask (TLS EN-TLS-122).
+- **EN-REG-110** [MUST] The device MUST NOT return a status code that is not in Table 11.1; new codes are added only by a REG minor version (SPEC_VER.MINOR).
+- **EN-REG-111** [MUST] For every TLS_* status the device MUST set RESULT1 to the TLS alert description sent or received (0 if none) and, for 0x0407 and 0x0408, RESULT2 to the TLS 30 Section 13.2 verify-result bitmask (TLS EN-TLS-122).
 
 ---
 
@@ -1237,10 +1373,10 @@ RESULT0[31:16] = event qualifier (per code), HANDLE = object (socket, credential
 - Reservation for event CQ c (used by Section 7.6): `EVT_RESERVE(c) = 2 x (sockets whose events target c) +
   (buffers of ZC pools used by those sockets) + 32`.
 
-- **EN-REG-112** (MUST) The device MUST post at most one readiness event per SOCK_ARM, and MUST post it immediately if any armed condition is already true when SOCK_ARM executes.
-- **EN-REG-113** (MUST) The device MUST NOT have more than one unconsumed SOCK_ERROR event and one unconsumed completion event of each other code per socket, nor more than one unconsumed management event per code per CQ.
-- **EN-REG-114** (MUST) If the device must drop an event (CQ full despite reservation), it MUST set CFLAGS.OVERFLOW on the next event it posts to that CQ and post `EVENT_OVERFLOW` with RESULT1 = number lost; it MUST NOT drop command completions or SOCK_ZC_RX events (it stalls instead).
-- **EN-REG-115** (MUST) Events of a class disabled in EVENT_CONFIG P0 MUST NOT be posted, except QUEUE_ERROR and EVENT_OVERFLOW, which are always posted.
+- **EN-REG-112** [MUST] The device MUST post at most one readiness event per SOCK_ARM, and MUST post it immediately if any armed condition is already true when SOCK_ARM executes.
+- **EN-REG-113** [MUST] The device MUST NOT have more than one unconsumed SOCK_ERROR event and one unconsumed completion event of each other code per socket, nor more than one unconsumed management event per code per CQ.
+- **EN-REG-114** [MUST] If the device must drop an event (CQ full despite reservation), it MUST set CFLAGS.OVERFLOW on the next event it posts to that CQ and post `EVENT_OVERFLOW` with RESULT1 = number lost; it MUST NOT drop command completions or SOCK_ZC_RX events (it stalls instead).
+- **EN-REG-115** [MUST] Events of a class disabled in EVENT_CONFIG P0 MUST NOT be posted, except QUEUE_ERROR and EVENT_OVERFLOW, which are always posted.
 
 ### 12.2 Event classes (EVENT_CONFIG P0)
 
@@ -1294,18 +1430,23 @@ Assumptions are labelled `A-REG-NN` in the text and tracked here.
 | ID | Issue | Assumption in this draft | Needs |
 |---|---|---|---|
 | OI-REG-01 | HIF (12) not yet written; queue/doorbell/phase-tag terminology (Section 1.1) must match HIF. | HIF adopts SQ/CQ/SQE/CQE/doorbell names and the layouts in Section 8. | Hardware Engineer |
-| OI-REG-02 | ARCH 5.2/5.3 mention "socket data rings"; REG realizes data transfer as SEND/RECV commands on I/O SQs referencing buffers (one command model for PCIe and SPI). | No separate per-socket data rings. HIF may propose them for `10G` performance. | Hardware Engineer |
-| OI-REG-03 | SPI/QSPI transport contract (A-REG-01): 16-bit address, word bursts, CRC, burst boundaries, PCIe access sizes, IF-14 latency bound (64/256 `clk_core` cycles), and torn-CQE protection on SPI (A-REG-03). | As stated in Sections 3.3, 3.5, 7.4. | Hardware Engineer |
+| OI-REG-02 | ARCH 5.2/5.3 mention "socket data rings"; REG realizes data transfer as SEND/RECV commands on I/O SQs referencing buffers (one command model for PCIe and SPI). | No separate per-socket data rings. HIF may propose them for `FEAT_10G` performance. | Hardware Engineer |
+| OI-REG-03 | SPI/QSPI transport contract (A-REG-01): 16-bit address, word bursts, CRC, burst boundaries, PCIe access sizes, IF-14 latency bound (64/250 `clk_core` cycles), and torn-CQE protection on SPI (A-REG-03). | As stated in Sections 3.3, 3.5, 7.4. | Hardware Engineer |
 | OI-REG-04 | REG refines ARCH device state READY into READY/ENABLING/RUN/DISABLING and adds FW_ACTIVATE and RESETTING (Section 5.1). | ARCH adopts the sub-states or confirms the mapping. | Systems Architect |
 | OI-REG-05 | Socket and queue retention in IDLE/SLEEP and wake latency bound. | Sockets and queues retained; latency per MEM 13. | Hardware Engineer |
 | OI-REG-06 | Host privilege model (SEC EN-SEC-039/084, OI-SEC-03): REG treats mailbox + admin SQ as privileged (CRED_ADMIN, FW_ADMIN) and I/O SQs as unprivileged (A-REG-05), plus `ADMIN_LOCK`. PCIe has one function, so isolation relies on the host OS mapping only the doorbell page / I/O queues to unprivileged software. | As stated. A PCIe SR-IOV or second-BAR split is not in baseline. | Security Engineer, Hardware Engineer |
 | OI-REG-07 | `FW_STATUS.BOOT_ERROR` codes, SEC detail codes in FWUP CQEs, attestation report format (SEC_ATTEST), key usage flag encoding (KEY_GENERATE P1). | Owned by SEC 31; REG carries them opaquely. | Security Engineer |
 | OI-REG-08 | Routing of management opcodes received on the admin SQ (A-REG-04): IFC lists only SCE as consumer of IF-13 `cmd`, and IF-15 `async_event` has no path to host CQs except via REG -> HIF. | HIF steers SQEs by opcode range; REG is a second IF-13 consumer/producer for management ranges. Alternative: new interface `hif_mgt`. | Systems Architect, Hardware Engineer |
-| OI-REG-09 | `N_TLS_SESSIONS` default: ARCH and Project Lead set 32 (provisional, ARCH OI-ARCH-04); TLS 30 Section 16 assumes 64 concurrent sessions (`TLS_MAX_SESSIONS`). | REG/API/MGT/SCE use `N_SOCKETS` (64) and `N_TLS_SESSIONS` (32); CAP2 reports actual build values. | Security Engineer |
-| OI-REG-10 | Machine-readable register map (VER EN-VER-012, OI-VER-20): Tables 4.2/4.3 are designed to be parsed as-is. A separate data file (e.g. IP-XACT or a YAML schema) may be preferred by VER. | Markdown tables are the source of truth. | Verification Engineer, Project Lead |
+| OI-REG-09 | `N_TLS_SESSIONS` default is now 4 and `N_SOCKETS` 8 (Scott via Project Lead, 2026-12-04); TLS 30 Section 16 still assumes 64 concurrent sessions (`TLS_MAX_SESSIONS`). | REG/API/MGT/SCE use the parameter names only; CAP2 reports the build values. | Security Engineer |
+| OI-REG-10 | Machine-readable register map (VER EN-VER-012, OI-VER-20). | Proposed resolution: the strict table grammar and markers of Section 4.1 (EN-REG-130) make Tables 4.2/4.3 parseable as-is; no separate IP-XACT/YAML file. VER to confirm the column set is sufficient. | Verification Engineer, Project Lead |
 | OI-REG-11 | IFC IF-05 maps both NXDOMAIN and NODATA to `ST_NOT_FOUND` and SERVFAIL to `ST_PROTO`; the host API needs the distinct L3 results (Table 11.1 class 0x03). | IF-05 returns L3's `dns_answer.s` detail alongside `Status`. | Protocol Stack Engineer, Systems Architect |
-| OI-REG-12 | Copy vs zero-copy (ARCH OI-ARCH-08). | Agree with ARCH: v1 is copy-only on both host interfaces (SEND completes when bytes are in device memory; RECV copies into the posted host buffer). REG reserves the `ZCOPY` encoding (CAP0 bit 8, BUF_POOL_*, ZC_RELEASE, SOCK_ZC_RX) for a later PCIe-only option; TX zero-copy needs no device change (the library DMAs from registered application buffers). | Project Lead confirm reservation |
-| OI-REG-13 | Raw L2 pass-through (ARCH OI-ARCH-09, IFC IF-25). | Register range 0x0700-0x07FF, opcode range 0x90-0x9F and CAP0 bit 20 reserved; no behavior defined. | Project Lead / Scott |
+| OI-REG-12 | Copy vs zero-copy (ARCH OI-ARCH-08). | Agree with ARCH: v1 is copy-only on both host interfaces (SEND completes when bytes are in device memory; RECV copies into the posted host buffer). REG reserves the `FEAT_ZCOPY` encoding (CAP_FEAT bit 8, BUF_POOL_*, ZC_RELEASE, SOCK_ZC_RX) for a later PCIe-only option. | Project Lead confirm reservation |
+| OI-REG-13 | Raw L2 pass-through (ARCH OI-ARCH-09, IFC IF-25, `FEAT_L2PT`). | Register range 0x0700-0x07FF, opcode range 0x90-0x9F and CAP_FEAT bit 7 reserved; no behavior defined. | Project Lead / Scott |
 | OI-REG-14 | Fixed doorbell stride (8 bytes, all doorbells in one 4 KiB page) prevents per-queue page isolation for user-space queue mapping. | Acceptable for embedded hosts; a `DB_STRIDE` capability can be added in a minor version. | Hardware Engineer |
 | OI-REG-15 | TLS 30 code 0x10 `EN_TLS_ERR_CRED_MISMATCH` is surfaced on the host interface as `CRED_KEY_MISMATCH` (0x0505) with RESULT1 = 0x10, not as 0x0410. | As stated. | Security Engineer |
 | OI-REG-16 | Who assigns the IFC `HostCmd` qid field for mailbox commands, and whether IF-15 `MBX_MAX` equals one SQE plus `MBOX_BUF_SIZE`. | `MBX_MAX` = 64 + `MBOX_BUF_SIZE`; mailbox uses qid 0xFFFE. | Systems Architect |
+| OI-REG-17 | ARCH EN-ARCH-001 requires a `FEAT_*` tag for every optional feature. CAP0 still reports optional capabilities that have no tag: on-device SNTP (bit 17), DHCPv6 (16), external PSK (14), TLS 0-RTT (15), persistent configuration (18), A/B firmware slots (12), crash dump (13), and REG protocol options INLINE (9), SGL (10), MSIX (11). | Proposed new tags `FEAT_SNTP` and `FEAT_DHCPV6`; the others are treated as implementation capabilities, not product features, unless the architect decides otherwise. No new tag is used in this file until it exists in ARCH 2. | Systems Architect |
+| OI-REG-18 | Drop-reason codes (Table 4.7) need per-block counters and a confirmed mapping from each owner (EN-ARCH-018); TLS 30 Section 15.4 counters have no IDs. | Each owner exposes its drop counters on IF-18 with the Table 4.7 code; REG aggregates. | Hardware Engineer (MAC, HIF, PBM), Protocol Stack Engineer (NET, XPT), Security Engineer (TLS) |
+| OI-REG-19 | Error-injection hooks behind `ERRINJ_*` and TEST_INJECT (MGT 42 Table 7.6): PBM ECC, HIF DMA error, MAC TX FCS corruption, CRY tag-fail / engine error / RNG health, KEY RAM ECC, REG mailbox timeout. | Each block provides an IF-18 hook; Security Engineer confirms the class N / class S split. | Hardware Engineer, Security Engineer |
+| OI-REG-20 | `CAP_FEAT` bit assignment for future tags. | Bits follow the ARCH Section 2 table order (bits 0-8 today); new tags take the next free bit and existing bits never move. ARCH to record the bit number in its tag table. | Systems Architect |
+| OI-REG-21 | ARCH 2 and 7.5 still give `N_SOCKETS` = 64 (range 16-1024) and `N_TLS_SESSIONS` = 32, but the charter and Scott's decision set 8 and 4. | This file uses 8 / 4; the CAP2 field widths cover any value up to 65535. ARCH to update defaults and the `N_SOCKETS` range lower bound. | Systems Architect |

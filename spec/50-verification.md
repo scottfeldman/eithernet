@@ -1,6 +1,6 @@
 # 50 - Verification Plan, Test Harness Architecture, and Conformance Matrix (VER)
 
-| Module | VER | Version | 0.3 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE |
+| Module | VER | Version | 0.4 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, DS |
 
 This document is **specification only**. It contains no source code in any language. Harness behavior is
 described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, as allowed by the charter
@@ -9,12 +9,14 @@ RFC 8174. Every MUST, SHOULD, and MAY in this document that carries a requiremen
 charter list format: `- **EN-VER-NNN** [MUST|SHOULD|MAY] <text>`. Requirement IDs are never reused; a
 deleted requirement stays as `- **EN-VER-NNN** [DELETED] <reason>`.
 
-Revision 0.3 applies the Project Lead nested test-mode ruling of 2026-12-04 (ARCH test mode is
-enterable only in lifecycle `TEST`; leaving `TEST` forces test mode off; `tm_*` require test mode;
-non-security diagnostics are always-available via MGT), closes OI-VER-08 citing OI-ARCH-21,
-EN-ARCH-020 and EN-IFC-029, re-sorts DFT-01..12, and adds EN-VER-068..073 and CG-TM-01. It also
-traces REG (40) and ARCH/IFC v0.7, uses the ARCH Section 2 `FEAT_*` list, and closes OI-VER-12,
-OI-VER-18, OI-VER-19, OI-VER-23, OI-VER-24, OI-VER-25, OI-VER-26, OI-VER-03 and OI-VER-28.
+Revision 0.4 rebases every default-dependent test, performance target, stress/exhaustion case and
+coverage bin to Scott's settled defaults `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4 (2026-12-04 19:14 PT,
+America/Los_Angeles; also recorded in DS). v1 keeps both PCIe and SPI/QSPI host transports (EN-ARCH-015);
+those suites, topologies and the smoke tier run on both, with per-transport PERF targets at SPI/QSPI
+50 MHz. A parameter-sweep strategy (min / default / max builds, plus runtime N-1/N/N+1) is in Section 10.6
+(EN-VER-074..080, CG-CAP-01, OI-VER-29 for unpublished range maxima). L3/TCP v0.4 findings TF-L3-01..07
+and TF-TCP-01..08, TF-TCP-10 are marked resolved; new EN-L3/EN-TCP 560-series tests are in Appendix A.
+Generic L3/TCP *Verify:* refinements are in `/workspace/eithernet-ver-work/l3-tcp-verify-refinements.md`.
 Sibling state is in Section 16.2 and Appendix A.
 
 ---
@@ -854,19 +856,26 @@ component NIM {
 
 ### 7.2 TOPO-1: back-to-back with peer host
 
+v1 keeps both host transports (EN-ARCH-015, Scott). TOPO-1 is instantiated twice, as **TOPO-1-PCIE** and
+**TOPO-1-SPI** (SPI/QSPI at 50 MHz, 1 or 4 lanes). CONF, HDRV, DEV and PSI bring-up run on both
+(EN-VER-077). Smoke includes both (EN-VER-079).
+
 ```mermaid
 flowchart LR
-  H[DUT host: PC with PCIe slot OR MCU board with SPI/QSPI] --- D[Eithernet DUT]
-  D ---|1G copper / 10G DAC or fiber| T{{Passive tap}} --- P[Peer host: Linux reference + raw-packet test node]
+  H1[TOPO-1-PCIE: PC with PCIe slot] --- D1[Eithernet DUT, PCIe strap]
+  H2[TOPO-1-SPI: MCU board, SPI/QSPI 50 MHz] --- D2[Eithernet DUT, SPI/QSPI strap]
+  D1 ---|1G copper / 10G DAC or fiber| T{{Passive tap}} --- P[Peer host: Linux reference + raw-packet test node]
+  D2 --- T
   T --> CAP[Capture appliance]
 ```
 
 | Item | Specification |
 |------|---------------|
-| DUT host | x86-64 PC with PCIe Gen2+ x1 slot; and MCU eval board (Cortex-M class) with SPI/QSPI wired to DUT |
+| DUT host (TOPO-1-PCIE) | x86-64 PC with PCIe Gen2+ x1 slot |
+| DUT host (TOPO-1-SPI) | MCU eval board (Cortex-M7 class) with SPI (1 lane) and QSPI (4 lanes) wired to the DUT, SCLK 50 MHz |
 | Peer host | Linux, current LTS kernel; dual-port NIC (1G/10G); raw-socket test-node software; reference TCP/IP stack |
 | Tap / capture | Passive optical or copper tap; capture NIC with hardware timestamps |
-| Used by | CONF (CS-ETH, CS-ARP, CS-IPV4/6, CS-TCP, CS-UDP), HDRV-xplat, PSI bring-up |
+| Used by | CONF (CS-ETH, CS-ARP, CS-IPV4/6, CS-TCP, CS-UDP), HDRV-xplat, DEV, PSI bring-up; both variants |
 
 ### 7.3 TOPO-2: via switch
 
@@ -970,7 +979,7 @@ flowchart LR
 |------|---------------|
 | Traffic generator | Line-rate 1G/10G, hardware timestamping, latency resolution <= 10 ns, RFC 2544 automation |
 | Load hosts | >= 2 servers, each able to drive >= 2x the DUT's target rate, so that the DUT is the bottleneck (calibrated each run, Section 10.2) |
-| DUT host | Both host classes: a PC (PCIe), and the reference MCU (SPI/QSPI) for the embedded throughput targets |
+| DUT host | Both v1 transports, as **TOPO-6-PCIE** (PC) and **TOPO-6-SPI** (reference MCU, SPI/QSPI at 50 MHz). PERF targets are per-transport (Section 10.3, EN-VER-078). |
 | Used by | PERF, PSI characterization |
 
 ### 7.8 TOPO-7: fault and power lab; TOPO-8: simulation/emulation farm
@@ -1102,10 +1111,10 @@ These MUST expose no key material and no TLS plaintext. They MAY still require a
 
 | DFT ID | Proposal | Owner | Why VER needs it | OI |
 |--------|----------|-------|------------------|----|
-| DFT-01 | **Loopback modes**: (a) PHY PCS/PMA near-end, PCS far-end, external-PHY (**accepted**: EN-PHY-220..222, IF-02 `link_ctl`); (b) MAC internal loopback (MAC 11, pending); (c) HIF DMA loopback; (d) on-device socket loopback through NET/XPT if it is a supported functional path. A loopback change drops the link (EN-PHY-222). | Hardware Engineer (PHY, MAC, HIF). Protocol Stack Engineer for (d). Host SW Interface Engineer (MGT command). | Layer isolation at DEV and PSI; bring-up without a peer | OI-VER-04 (MAC/HIF still pending) |
-| DFT-02 | **Counters**: MAC RMON-class, L3/L4 MIB-style, per-connection TCP stats, TLS counters, PBM high-water marks, DMA and ECC counters; defined width, wrap, clear-on-read. | Hardware Engineer (MAC, HIF, PBM). Protocol Stack / Security / Host SW Interface Engineers (semantics, MGT). | Oracle O4; PERF diagnostics | OI-VER-05 |
-| DFT-08 | **Drop-reason codes** at every drop point (complements EN-ARCH-018). | Hardware Engineer (MAC, PBM, HIF). Protocol Stack Engineer (NET, XPT). Security Engineer (TLS). Host SW Interface Engineer (MGT). | Oracle O4; fuzz triage | OI-VER-05 |
-| DFT-07 | **Secret-free snapshots**: connection table, ARP/ND cache, DHCP/DNS state, PBM per-owner buffer accounting, SCE socket table, TLS session state with no secrets. | Hardware Engineer (PBM). Host SW Interface Engineer (SCE, MGT/REG opcodes). Protocol Stack and Security Engineers (NET, XPT, TLS). | End-of-test leak checks (EN-VER-007 c) on hardware | OI-VER-10 |
+| DFT-01 | **Loopback modes**: (a) PHY PCS/PMA near-end, PCS far-end, external-PHY (**accepted**: EN-PHY-220..222, IF-02 `link_ctl`); (b) MAC internal loopback (MAC 11, pending); (c) HIF DMA loopback; (d) on-device socket loopback (**accepted**: EN-L3-564, EN-TCP-564; works with the link down). A PHY/MAC loopback change drops the link (EN-PHY-222). | Hardware Engineer (PHY, MAC, HIF). Protocol Stack Engineer for (d) (accepted). Host SW Interface Engineer (MGT command). | Layer isolation at DEV and PSI; bring-up without a peer | OI-VER-04 (partial: MAC/HIF still pending) |
+| DFT-02 | **Counters**: MAC RMON-class, L3/L4 MIB-style (**accepted**: EN-L3-560, EN-TCP-560), per-connection TCP stats, TLS counters, PBM high-water marks, DMA and ECC counters; defined width, wrap, clear-on-read. | Hardware Engineer (MAC, HIF, PBM). Protocol Stack Engineer (NET/XPT accepted). Security / Host SW Interface Engineers (TLS, MGT). | Oracle O4; PERF diagnostics | OI-VER-05 (partial) |
+| DFT-08 | **Drop-reason codes** at every drop point (complements EN-ARCH-018). NET-local and XPT-local tables are **accepted** (EN-L3-562, EN-TCP-561). The device-wide code space remains OI-L3-05 / OI-TCP-18. | Hardware Engineer (MAC, PBM, HIF). Protocol Stack Engineer (NET/XPT accepted locally). Security Engineer (TLS). Host SW Interface Engineer (MGT, device-wide enum). | Oracle O4; fuzz triage | OI-VER-05 (partial) |
+| DFT-07 | **Secret-free snapshots**: NET neighbor/addr/route/DHCP/DNS/reasm and NET pool occupancy (**accepted**: EN-L3-563, EN-L3-565); XPT connection/listener/TW/UDP snapshots and per-connection cell accounting (**accepted**: EN-TCP-562, EN-TCP-563, EN-TCP-565). Still needed: PBM per-owner buffer accounting, SCE socket table, TLS session state with no secrets, and REG/MGT opcodes. | Hardware Engineer (PBM). Host SW Interface Engineer (SCE, MGT/REG). Protocol Stack Engineer (NET/XPT accepted). Security Engineer (TLS). | End-of-test leak checks (EN-VER-007 c) on hardware | OI-VER-10 (partial) |
 | DFT-03n | **Non-secret error injection**, as privileged MGT commands, not test mode: PHY `PHY_FAULT_INJ` (link down, /E/, hi_ber, RF, MDIO no-ack), forced FCS error, DMA error, mailbox timeout, buffer-allocation failure, packet-buffer ECC. Readable status is always available. | Hardware Engineer (hooks). Host SW Interface Engineer (MGT). Security Engineer confirms the set cannot disclose secrets. | FI at DEV/PSI | OI-VER-06 (non-secret subset) |
 | DFT-04n | **Secret-free IF-20 trace** (**accepted in principle**: EN-ARCH-021, EN-IFC-026): a non-security diagnostic, available in every lifecycle state via MGT, never carrying keys or TLS plaintext. VER still asks for a timestamp base shared with IF-19, per-block source masks, and host-ring / X-07 export. Lossy is acceptable for this class. | Hardware Engineer (buffer/pins). Host SW Interface Engineer (MGT). Security Engineer (EN-IFC-026). | Triage on silicon; not an oracle | OI-VER-07 (shared timestamp, masks) |
 | DFT-09 | **Firmware assertions and fatal-error record** (no secrets), readable after recovery. | Hardware Engineer (MEM / firmware runtime). Host SW Interface Engineer (MGT). | FI and soak triage | OI-VER-14 |
@@ -1154,10 +1163,12 @@ These rows are part of the conformance matrix (Appendix A, VER and ARCH/IFC entr
 
 ## 10. Performance, stress, and soak
 
-Numeric tables in this section still use the ARCH 7.5 / Project Lead provisional defaults
-`N_SOCKETS` = 64 and `N_TLS_SESSIONS` = 32. The data sheet (60) records a later Scott decision
-(2026-12-04 19:14 PT, America/Los_Angeles) of 8 and 4 that ARCH has not yet absorbed (TF-DS-01,
-OI-ARCH-04, OI-VER-11). VER will rebase these tables when ARCH lands the resize.
+Defaults in this section are Scott's settled values `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4
+(2026-12-04 19:14 PT, America/Los_Angeles; also in DS Section 0). ARCH 7.5 / 7.6 still prints 64 / 32
+and a 16-1024 socket range that does not include 8 (TF-DS-01, OI-ARCH-04, OI-VER-29). VER does not
+wait on that resize to use the settled defaults. The supported min/max of `N_SOCKETS` and of
+`PKT_MEM_SIZE` remain TBD until ARCH is updated; the sweep in Section 10.6 still runs at the default
+and at default N-1 / N / N+1.
 
 ### 10.1 Metrics
 
@@ -1185,51 +1196,89 @@ OI-ARCH-04, OI-VER-11). VER will rebase these tables when ARCH lands the resize.
 - **EN-VER-044** [MUST] PERF results MUST be reported as the median of at least 5 trials, with min and max. A metric passes when the median meets the target and no trial is below 90% of the target.
 
 
-### 10.3 Proposed performance targets (pending ARCH/Scott confirmation)
+### 10.3 Proposed performance targets (pending remaining ARCH/Scott confirmation)
 
 Binding sources so far: EN-ARCH-004 (fast path sustains full-duplex line rate for plain TCP with
-MSS >= 1460, and for TLS 1.3 AES-128-GCM with 16 KiB records, aggregated over all connections), ARCH
-scaling parameters (`N_SOCKETS` = 64, `N_TLS_SESSIONS` = 32; SPI SCLK <= 50 MHz, so QSPI is at most 200 Mb/s
-raw), EN-PHY-260 (PHY line rate for 64..9600 B frames), and TLS (30) Section 16 (1 Gb/s aggregate AES-GCM;
->= 50 full handshakes/s; >= 200 resumptions/s). The remaining numbers below are **VER proposals**. They
-become binding only when ARCH or Scott adopts them as requirements with IDs (OI-VER-11). Until then,
-PERF verdicts for them are reported as "measured vs proposed". The reference MCU host is assumed to be a
-Cortex-M7 class at about 200 MHz on QSPI at 50 MHz.
+MSS >= 1460, and for TLS 1.3 AES-128-GCM with 16 KiB records, aggregated over all connections), the
+settled defaults `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4, SPI/QSPI SCLK = 50 MHz (SPI 1-lane raw 50 Mb/s;
+QSPI 4-lane raw 200 Mb/s), EN-PHY-260 (PHY line rate for 64..9600 B frames), and TLS (30) Section 16
+(1 Gb/s aggregate AES-GCM on a network-bound path; >= 50 full handshakes/s; >= 200 resumptions/s). The
+remaining numbers below are **VER proposals**. They become binding only when ARCH or Scott adopts them
+as requirements with IDs (OI-VER-11). Until then, PERF verdicts for them are reported as "measured vs
+proposed". The reference MCU host is a Cortex-M7 class at about 200 MHz. EN-ARCH-004 still writes mixes
+at 1, 16 and full `N_SOCKETS`; 16 is not a legal occupancy at the default of 8, so VER uses 1,
+floor(`N_SOCKETS`/2) and `N_SOCKETS` (1 / 4 / 8 at the default) until ARCH revises that wording (OI-VER-29).
 
-| Metric | 1G / PCIe host | 10G / PCIe host (`FEAT_10G`) | 1G / QSPI MCU host | Source |
-|--------|----------------|------------------------|---------------------|--------|
-| PM-01 L2 throughput, 64 B and 1518 B (and 9000 B `FEAT_JUMBO`) | 100% line rate, 0 loss | 100% line rate, 0 loss | n/a (host-bound) | EN-PHY-260 (PHY); MAC path proposed |
-| PM-03 latency wire-to-host p99 (1518 B, 10% load) | <= 20 us | <= 10 us | <= 300 us | Proposed |
-| PM-04 single TCP connection goodput (MSS 1460) | >= 940 Mb/s each direction simultaneously | >= 9.4 Gb/s | >= 120 Mb/s (about 60% of QSPI raw) | EN-ARCH-004 (aggregate); single-connection proposed |
-| PM-05 aggregate TCP goodput, 1 / 16 / `N_SOCKETS` connections | >= 940 Mb/s each direction | >= 9.4 Gb/s | >= 120 Mb/s | EN-ARCH-004 |
-| PM-06 TLS 1.3 AES-128-GCM goodput, 16 KiB records, aggregate | >= 920 Mb/s each direction | >= 9.2 Gb/s | >= 110 Mb/s | EN-ARCH-004; TLS Section 16 |
-| PM-07 TCP connection rate | >= 5,000 conn/s | >= 10,000 conn/s | >= 500 conn/s | Proposed |
-| PM-08 TLS 1.3 full handshakes/s (X25519 + ECDSA P-256 cert, server role, 8 concurrent) | >= 50 hs/s | >= 50 hs/s (PKA-bound) | >= 50 hs/s | TLS Section 16 (TF-TLS-08 asks for an ID) |
-| PM-08b TLS 1.3 PSK-DHE resumptions/s | >= 200/s | >= 200/s | >= 200/s | TLS Section 16 |
-| PM-09 concurrent TCP connections sustained | = `N_SOCKETS` (64) | = `N_SOCKETS` | = `N_SOCKETS` | ARCH 7.5 |
-| PM-09b concurrent TLS sessions sustained | = `N_TLS_SESSIONS` (32) | = `N_TLS_SESSIONS` | = `N_TLS_SESSIONS` | ARCH 7.5; TLS_MAX_SESSIONS=64 conflict is resolved-pending-TLS-update |
-| PM-10 small-message RTT device<->host (64 B) | <= 10 us | <= 10 us | <= 100 us | Proposed |
-| PM-11 host CPU at PM-04 rate | <= 10% of one core | <= 30% of one core | <= 50% of the MCU | Proposed |
-| PM-13 cold boot to DHCP lease (excluding server delay) | <= 3 s | <= 3 s | <= 3 s | Proposed |
+Every row is an explicit host-transport axis (EN-VER-077, EN-VER-078). SPI and QSPI columns are at 50 MHz.
+
+| Metric | 1G / PCIe | 10G / PCIe (`FEAT_10G`) | 1G / SPI 50 MHz (1 lane, raw 50 Mb/s) | 1G / QSPI 50 MHz (4 lane, raw 200 Mb/s) | Source |
+|--------|-----------|-------------------------|---------------------------------------|-----------------------------------------|--------|
+| PM-01 L2 throughput, 64 B and 1518 B (and 9000 B `FEAT_JUMBO`) | 100% line rate, 0 loss | 100% line rate, 0 loss | n/a on the host path (PHY/MAC loopback still 100% line rate) | n/a on the host path (PHY/MAC loopback still 100% line rate) | EN-PHY-260 (PHY); MAC path proposed |
+| PM-03 latency wire-to-host p99 (1518 B, 10% load) | <= 20 us | <= 10 us | <= 400 us | <= 300 us | Proposed |
+| PM-04 single TCP connection goodput (MSS 1460) | >= 940 Mb/s each direction simultaneously | >= 9.4 Gb/s | >= 30 Mb/s (~60% of SPI raw) | >= 120 Mb/s (~60% of QSPI raw) | EN-ARCH-004 (aggregate on PCIe); single-connection and SPI/QSPI proposed |
+| PM-05 aggregate TCP goodput, 1 / floor(`N_SOCKETS`/2) / `N_SOCKETS` connections (1 / 4 / 8 at default) | >= 940 Mb/s each direction | >= 9.4 Gb/s | >= 30 Mb/s | >= 120 Mb/s | EN-ARCH-004 (PCIe); SPI/QSPI proposed; occupancy per Section 10.6 |
+| PM-06 TLS 1.3 AES-128-GCM goodput, 16 KiB records, aggregate over `N_TLS_SESSIONS` | >= 920 Mb/s each direction | >= 9.2 Gb/s | >= 25 Mb/s | >= 110 Mb/s | EN-ARCH-004; TLS Section 16 (network-bound figures apply on PCIe) |
+| PM-07 TCP connection rate | >= 5,000 conn/s | >= 10,000 conn/s | >= 200 conn/s | >= 500 conn/s | Proposed |
+| PM-08 TLS 1.3 full handshakes/s (X25519 + ECDSA P-256 cert, server role, up to `N_TLS_SESSIONS` concurrent) | >= 50 hs/s | >= 50 hs/s (PKA-bound) | >= 50 hs/s | >= 50 hs/s | TLS Section 16 (TF-TLS-08 asks for an ID) |
+| PM-08b TLS 1.3 PSK-DHE resumptions/s | >= 200/s | >= 200/s | >= 200/s | >= 200/s | TLS Section 16 |
+| PM-09 concurrent TCP connections sustained | = `N_SOCKETS` (8 at default) | = `N_SOCKETS` | = `N_SOCKETS` | = `N_SOCKETS` | Scott default; ARCH 7.5 stale 64 |
+| PM-09b concurrent TLS sessions sustained | = `N_TLS_SESSIONS` (4 at default) | = `N_TLS_SESSIONS` | = `N_TLS_SESSIONS` | = `N_TLS_SESSIONS` | Scott default; ARCH 7.5 stale 32; TLS_MAX_SESSIONS=64 conflict is resolved-pending-TLS-update |
+| PM-10 small-message RTT device<->host (64 B) | <= 10 us | <= 10 us | <= 150 us | <= 100 us | Proposed |
+| PM-11 host CPU at PM-04 rate | <= 10% of one core | <= 30% of one core | <= 70% of the MCU | <= 50% of the MCU | Proposed |
+| PM-13 cold boot to DHCP lease (excluding server delay) | <= 3 s | <= 3 s | <= 3 s | <= 3 s | Proposed |
 
 ### 10.4 Stress tests
 
 | Stress ID | Scenario | Pass criterion |
 |-----------|----------|----------------|
-| ST-01 | Connection churn: open/close at PM-07 target for 1 h, mixed v4/v6, 10% abortive closes | Oracle O1, O6; connection-table occupancy returns to baseline; no TIME-WAIT exhaustion failure beyond spec |
-| ST-02 | Connection-table capacity + 1, repeated 10,000 times | Defined refusal behavior each time (RST, or SYN dropped, per TCP spec); API error per API spec |
-| ST-03 | Buffer pressure: aggregate offered load 150% of line rate with a slow-reading host application | No hang; TCP flow control throttles peers; drop counters account for every dropped frame |
-| ST-04 | Handshake flood: 2x PM-08 target of incomplete TLS ClientHellos plus SYN flood at line rate | Established sessions keep >= 90% of their goodput; SYN-flood defense per TCP spec; no memory exhaustion |
-| ST-05 | Mailbox/command storm: max-rate host commands with random valid opcodes | All commands answered; no starvation of data path beyond 10% goodput loss |
-| ST-06 | Interrupt storm / moderation extremes | No lost completions; CPU bounded per HIF moderation spec |
-| ST-07 | Small-packet stress: 64 B UDP at line rate both directions with the host ring nearly full | Drops attributed; no ring corruption |
+| ST-01 | Connection churn: open/close at PM-07 target for 1 h, mixed v4/v6, 10% abortive closes, at the default `N_SOCKETS` = 8 | Oracle O1, O6; connection-table occupancy returns to baseline; no TIME-WAIT exhaustion failure beyond spec |
+| ST-02 | Connection-table capacity + 1 (N+1 of the build, 9 at the default), repeated 10,000 times, on both host transports | Defined refusal behavior each time (RST, or SYN dropped, per TCP spec); API error per API spec |
+| ST-03 | Buffer pressure: aggregate offered load 150% of line rate (PCIe) or 150% of the host-path cap (SPI/QSPI) with a slow-reading host application | No hang; TCP flow control throttles peers; drop counters account for every dropped frame |
+| ST-04 | Handshake flood: 2x PM-08 target of incomplete TLS ClientHellos plus SYN flood at the path's offered load | Established sessions keep >= 90% of their goodput; SYN-flood defense per TCP spec; no memory exhaustion |
+| ST-05 | Mailbox/command storm: max-rate host commands with random valid opcodes, on both transports | All commands answered; no starvation of data path beyond 10% goodput loss |
+| ST-06 | Interrupt storm / moderation extremes, on both transports | No lost completions; CPU bounded per HIF moderation spec |
+| ST-07 | Small-packet stress: 64 B UDP at the path's offered load both directions with the host ring nearly full | Drops attributed; no ring corruption |
+| ST-08 | Section 10.6 sweep at the default build: occupancy N-1 / N / N+1 for sockets (7/8/9) and TLS sessions (3/4/5), plus `N_INT_CONN` 7/8/9 and REASM cap/cap+1 | Success at N-1 and N; specified refusal at N+1; IF-18 occupancy returns to baseline |
 
 ### 10.5 Soak
 
-- **EN-VER-045** [MUST] A release candidate MUST pass a 72-hour soak on P-SIL, on TOPO-3 with profile IMP-WAN, plus a mixed workload: 50% of PM-09 concurrent connections with 30% of them TLS, continuous transfers with end-to-end checking (EN-VER-020), periodic churn (ST-01 at 10% rate), one link flap per hour, and one DHCP renewal per hour. Pass means 0 data-integrity errors, 0 hangs, 0 unplanned resets, memory/buffer high-water marks flat (no upward trend greater than 1% per 24 h after the first hour), and no counter anomalies.
-
+- **EN-VER-045** [MUST] A release candidate MUST pass a 72-hour soak on P-SIL, on TOPO-3 with profile IMP-WAN, plus a mixed workload: 50% of PM-09 concurrent connections with 30% of them TLS, continuous transfers with end-to-end checking (EN-VER-020), periodic churn (ST-01 at 10% rate), one link flap per hour, and one DHCP renewal per hour. Pass means 0 data-integrity errors, 0 hangs, 0 unplanned resets, memory/buffer high-water marks flat (no upward trend greater than 1% per 24 h after the first hour), and no counter anomalies. At the default build this is 4 concurrent connections, of which at least one is TLS. The soak MUST be run once on the PCIe host and once on the SPI/QSPI host (EN-VER-077).
 
 A 7-day soak SHOULD be run once per silicon revision.
+
+
+
+### 10.6 Capacity parameter sweep and host-transport axis
+
+Scott settled the **defaults** (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4) and that v1 keeps **both** PCIe
+and SPI/QSPI host transports (DS Section 0, 2026-12-04 19:14 PT America/Los_Angeles). The supported
+min/max of some parameters are not yet published; they are marked TBD and tracked by OI-VER-29.
+
+| Parameter | Default (settled) | Min | Max | Runtime occupancy at a given build | Source |
+|-----------|-------------------|-----|-----|------------------------------------|--------|
+| `N_SOCKETS` | 8 | TBD-RESIZE (ARCH 7.5 still prints 16, which excludes the default) | TBD-RESIZE (ARCH 7.5 still prints 1024) | N-1 / N / N+1 (7 / 8 / 9 at the default) | DS §0 `[S]`; ARCH 7.5 stale; OI-VER-29 |
+| `N_TLS_SESSIONS` | 4 | 0 (ARCH 7.5) | `N_SOCKETS` (ARCH 7.5; therefore 8 at the default-N build, and TBD at a max-N build) | T-1 / T / T+1 (3 / 4 / 5 at the default) | DS §0 `[S]`; ARCH 7.5 range |
+| `N_INT_CONN` | 8 | 4 | 16 | 7 / 8 / 9 at the default; also 4 and 16 as min/max builds | ARCH 7.5 |
+| `N_TW_ENTRIES` | 4 × `N_SOCKETS` (= 32 at default) | derived | derived | occupancy to the derived cap, and cap+1 eviction (EN-TCP-393) | TCP v0.4 |
+| `L3.REASM_CTX_MAX` | 8 | 1 | 64 | 7 / 8 / 9 at the default; also 1 and 64 as min/max builds | EN-L3-106 |
+| `L3.REASM_BYTES_MAX` | 32 KiB | 8 KiB | 256 KiB | fill to the cap and cap+1 (evict oldest) | EN-L3-106 |
+| `TCP.MEM_POOL_BYTES` | 900 KiB required at N=8 (formula; 10% margin) | TBD with `PKT_MEM_SIZE` | TBD with `PKT_MEM_SIZE` | pressure states of TCP §15.2 | TCP v0.4 (ARCH still prints 2656 KiB at N=64; OI-TCP-20) |
+| `PKT_MEM_SIZE` | TBD-RESIZE | TBD-RESIZE | TBD-RESIZE | — | DS §0; ARCH 7.6; OI-VER-29 |
+| Pool quotas (RX_INGRESS, REASM, TX, SOCK, TLS_REC, CTRL) | TBD-RESIZE | TBD-RESIZE | TBD-RESIZE | — | ARCH 7.2/7.6; OI-VER-29 |
+
+- **EN-VER-074** [MUST] Every default-dependent test, performance target, stress or exhaustion case, soak mix, and coverage bin in this plan MUST use the settled defaults `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4, unless it is an explicit non-default point of the Section 10.6 sweep. Hard-coded counts of 64 sockets or 32 TLS sessions MUST NOT appear as defaults.
+
+- **EN-VER-075** [MUST] Every capacity-dependent test MUST be run, on each published build in the sweep, at the build's configured capacity N and at the occupancy points N-1 and N+1 (N+1 MUST be refused with the specified error or drop). The required builds are: the minimum supported value, the default, and the maximum supported value of that parameter. Where a min or max is TBD (OI-VER-29), the corresponding build is `blocked-spec` and the default build, including N-1 / N / N+1, MUST still run.
+
+- **EN-VER-076** [MUST] The sweep of `N_TLS_SESSIONS` MUST include a 0-session build (min, ARCH 7.5) and a build with `N_TLS_SESSIONS` = `N_SOCKETS` of that build (max). Occupancy tests at the default build are 3 / 4 / 5 sessions.
+
+- **EN-VER-077** [MUST] The HDRV, socket-API, DEV, PERF and FI suites MUST be executed on both v1 host transports: PCIe (`FEAT_PCIE`) and SPI/QSPI (`FEAT_QSPI`), at the strap/board that selects each (EN-ARCH-015). A result obtained on only one transport MUST NOT be used as release evidence for the other. Topologies TOPO-1, TOPO-6 and TOPO-7 MUST be instantiated as a PCIe variant and an SPI/QSPI variant (TOPO-1-PCIE, TOPO-1-SPI, TOPO-6-PCIE, TOPO-6-SPI, TOPO-7-PCIE, TOPO-7-SPI).
+
+- **EN-VER-078** [MUST] PERF verdicts on the SPI/QSPI transport MUST be scored against the SPI 50 MHz and QSPI 50 MHz columns of Section 10.3, not against the PCIe line-rate columns. SPI means 1 lane at 50 MHz (raw 50 Mb/s); QSPI means 4 lanes at 50 MHz (raw 200 Mb/s), unless HIF (12) publishes a different clock or lane count.
+
+- **EN-VER-079** [MUST] The smoke regression tier MUST include E2E-01 (or the HDRV API smoke) on both the PCIe-sim and the SPI-sim host models (and, on silicon, on both TOPO-1-PCIE and TOPO-1-SPI).
+
+- **EN-VER-080** [MUST] Covergroup CG-CAP-01 (Section 11.3) MUST cross host transport (PCIe, SPI 1-lane, QSPI 4-lane) with each defined capacity sweep point of Section 10.6. TBD points are excluded until OI-VER-29 closes and do not count against closure.
 
 ---
 
@@ -1247,6 +1296,7 @@ A 7-day soak SHOULD be run once per silicon revision.
 | Assertion coverage | Each assertion/property both exercised (antecedent hit) and not failed | Simulator/formal |
 | Fault coverage | Fault class x target-state cross (CG-FI-01) | FI controller |
 | Nested test-mode coverage | Legal and defined-illegal edges of the lifecycle × ARCH-test-mode machine (CG-TM-01) | SEC + REG monitors (`SEC_STATUS.LIFECYCLE`, `DEV_STATUS.TEST_MODE`, `tm_status`) |
+| Capacity and transport coverage | Host-transport × capacity sweep points (CG-CAP-01) | HDRV/DEV/PERF monitors; build manifest |
 | Interop coverage | Peer matrix cells passed | IOP results |
 
 ### 11.2 Covergroup description format
@@ -1434,7 +1484,22 @@ machines) x outcome property checked (O1..O8).
 
 **CG-X-01: cross-layer crossings** (DEV) - TLS record boundary x TCP segment boundary x HIF descriptor
 boundary alignment (aligned, straddling); link flap x TCP state x TLS phase; buffer exhaustion x
-TCP state; reset type x active socket count (0, 1, many).
+TCP state; reset type x active socket count (0, 1, `N_SOCKETS`-1, `N_SOCKETS`, `N_SOCKETS`+1 refused);
+host transport (PCIe, SPI, QSPI).
+
+**CG-CAP-01: capacity sweep and host transport** — sampled on the build manifest (`N_SOCKETS`,
+`N_TLS_SESSIONS`, `N_INT_CONN`, `L3.REASM_CTX_MAX`, `L3.REASM_BYTES_MAX`, `TCP.MEM_POOL_BYTES`,
+`PKT_MEM_SIZE` when published) and on `CAP0` / the host-bus strap.
+
+Coverpoints:
+
+- `host_transport`: PCIe, SPI (1 lane, 50 MHz), QSPI (4 lanes, 50 MHz).
+- `param`: `N_SOCKETS`, `N_TLS_SESSIONS`, `N_INT_CONN`, `L3.REASM_CTX_MAX`, `L3.REASM_BYTES_MAX`.
+- `build_point`: min, default, max (TBD points excluded until OI-VER-29).
+- `occupancy`: N-1 (success), N (success, table full), N+1 (refused with the specified error or drop).
+
+Required crosses: `host_transport` × `param` × (defined `build_point`) × `occupancy`. Closure is 100%
+of the defined (non-TBD) bins (EN-VER-080).
 
 
 **CG-TM-01: nested test-mode and lifecycle** — sampled on `SEC_STATUS.LIFECYCLE`,
@@ -1508,6 +1573,7 @@ runtime, with the numeric targets in the table above.
 | Structural coverage | Section 11.5 release targets |
 | Fault cross CG-FI-01 | >= 90%; 100% for FC-09, FC-12, FC-13, FC-16, FC-18 |
 | Nested test-mode CG-TM-01 | 100% legal edges; 100% defined-illegal pairs (EN-VER-073) |
+| Capacity/transport CG-CAP-01 | 100% of defined (non-TBD) bins (EN-VER-080) |
 | Interop | 100% mandatory peer-matrix cells |
 | Coverage stability | Last 3 nightly merges show no coverage regression > 0.5% in any group |
 
@@ -1711,10 +1777,10 @@ the implementation (script, sequence, configuration) is generated from or checke
 
 | Tier | Trigger | Content | Budget | Pass gate |
 |------|---------|---------|--------|-----------|
-| Smoke | Every commit to RTL, firmware, host SW, harness | STA lint/register consistency; 1 test per BLK TB; E2E-01 on P-SIM (short); HDRV API smoke on DEMU | <= 30 min | 100% pass to merge |
-| Nightly | Daily | All BLK tests with 5 random seeds each; DEV E2E-01..12 on P-SIM/P-EMU; HDRV full on DEMU; CONF suites on P-EMU (fast subset); fuzz 2 CPU-h per FC-14..17 target | <= 10 h | >= 99.5% pass; every failure triaged within 1 working day |
-| Weekly | Weekly | Nightly + 50 seeds/BLK test; full CONF on P-FPGA; IOP mandatory matrix on P-FPGA; FI full catalogue; PERF on P-FPGA (scaled); fuzz 24 CPU-h per target; coverage merge and report | <= 72 h | No new Sev-1/2; coverage non-regressing |
-| Release | Each release candidate | Weekly + all PERF on P-SIL; 72 h soak; SEC campaign (Section 15); IOP full matrix on P-SIL; PSI checklist; fuzz >= 24 CPU-h per parser target per release (EN-TLS-164) plus 100 CPU-h aggregated over FC-14..17 | 2-3 weeks | Section 13.10 sign-off |
+| Smoke | Every commit to RTL, firmware, host SW, harness | STA lint/register consistency; 1 test per BLK TB; E2E-01 on P-SIM (short) for **both** the PCIe-sim and the SPI-sim host models; HDRV API smoke on DEMU for both host models (EN-VER-079) | <= 30 min | 100% pass to merge |
+| Nightly | Daily | All BLK tests with 5 random seeds each; DEV E2E-01..12 on P-SIM/P-EMU on both host transports; HDRV full on DEMU for both host models; CONF suites on P-EMU (fast subset) covering both transports; default-build N-1/N/N+1 occupancy (EN-VER-075); fuzz 2 CPU-h per FC-14..17 target | <= 10 h | >= 99.5% pass; every failure triaged within 1 working day |
+| Weekly | Weekly | Nightly + 50 seeds/BLK test; full CONF on P-FPGA on both transports; IOP mandatory matrix on P-FPGA; FI full catalogue on both transports; PERF on P-FPGA (scaled) against both the PCIe and the SPI/QSPI 50 MHz columns; published min/max capacity builds when they exist; fuzz 24 CPU-h per target; coverage merge and report | <= 72 h | No new Sev-1/2; coverage non-regressing |
+| Release | Each release candidate | Weekly + all PERF on P-SIL on both transports; 72 h soak on PCIe and on SPI/QSPI (EN-VER-045); SEC campaign (Section 15); IOP full matrix on P-SIL; PSI checklist; fuzz >= 24 CPU-h per parser target per release (EN-TLS-164) plus 100 CPU-h aggregated over FC-14..17 | 2-3 weeks | Section 13.10 sign-off |
 
 - **EN-VER-058** [MUST] Every test MUST be assigned to exactly one minimum tier and MUST run in that tier and in every higher tier.
 
