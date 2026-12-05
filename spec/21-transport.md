@@ -1,6 +1,6 @@
 # 21 - Transport (TCP/UDP engine, connection table, timers, congestion control)
 
-| Module | TCP | Version | 0.6 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
+| Module | TCP | Version | 0.7 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | XPT |
 | Requirement / open-issue IDs | `EN-TCP-NNN` (TCP **and** UDP) / `OI-TCP-NN` |
 | Interfaces | Provides IF-07 `xpt_svc`; consumes IF-04, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9; IFC 01 v0.9 (IF-07 v0.2); MGT 42 §4.2/§4.10; REG 40 §4.6; SEC 31 §13.2; TLS 30 v0.2.1 (EN-TLS-070) |
-| Last updated | 2026-12-04 (v0.6: L2 host-path coexistence §18 (port claims, no RST/ICMP for non-owned ports, device ephemeral range); TFO decoupled from TLS early data; EN-TCP-426 on ARCH test mode; EN-TCP-392 split; §17.4 drop-code mapping; Verify refinements) |
+| Aligned with | PROJECT.md; ARCH 00 v0.11; IFC 01 v0.11 (IF-07 v0.3, DropCode, LOWAT); SEC 31 / TLS 30 v0.3.2; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7 |
+| Last updated | 2026-12-04 (v0.7: coexistence with IF-31 claims and dest-IP ownership; DropCode 0x11xx; IPV6_V6ONLY default 1; snapshot layouts; LOWAT and partial send; TLS_REC recharge; TFO uncoupled) |
 
 ## 0. Conventions used in this document
 
@@ -24,7 +24,7 @@
   segment processing; 150-179 sequence space, ISN, RFC 5961; 180-209 options; 210-259 data transfer (windows,
   Nagle, delayed ACK, persist, urgent); 260-279 MSS/PMTU/PLPMTUD; 280-329 loss detection and retransmission;
   330-379 congestion control; 380-419 connection management (close, TIME-WAIT, keepalive, ICMP); 420-449 timers;
-  450-499 UDP; 500-529 resource limits; 530-559 security; 560-579 counters; 580-599 L2 host-path coexistence (§18).
+  450-499 UDP; 500-529 resource limits; 530-559 security; 560-579 counters; 580-599 L2 host-path coexistence (§18); 591-599 v0.7 alignments (V6ONLY, snapshots, LOWAT, recharge).
 - Parameters are `TCP.NAME` / `UDP.NAME`. Capacity uses the ARCH build parameters `N_SOCKETS` (default 8, range 4-1024),
   `N_TLS_SESSIONS` (default 4) and the derived `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1;
   EN-ARCH-022), plus the XPT parameter `N_TW_ENTRIES` (default 4 x `N_SOCKETS` = 32). The retired name `TCP.INTERNAL_MAX`
@@ -117,9 +117,9 @@ Detailed in spec/20-network-layer.md §3.2. XPT obligations:
   checked, and MUST discard and count segments with a bad checksum; on TX, XPT computes the checksum or sets
   `csum_offload` (OI-IFC-09 decides who computes). *Ref:* RFC 9293 §3.1; RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1. *Verify:* T + BLK (IF-04/IF-07 monitors) at CONF on TOPO-1 (both host transports where host-visible); VT-CONF-TCP-0015.
 
-### 3.2 IF-07 xpt_svc (provided; owner XPT) - detailed definition (IF-07 v0.2, adopted in IFC 01 v0.9)
+### 3.2 IF-07 xpt_svc (provided; owner XPT) - detailed definition (IF-07 v0.3, adopted in IFC 01 v0.9)
 
-The op/post/event names, types, flag bits, owner-range codes and rulings below are those of IFC 01 IF-07 v0.2,
+The op/post/event names, types, flag bits, owner-range codes and rulings below are those of IFC 01 IF-07 v0.3,
 adopted from this module. Previously used provisional names map as:
 `tsi_open`=`open`, `tsi_accept`=`accept`, `tsi_send`=`send`, `tsi_recv`=`recv`, `tsi_recv_done`=`recv_done`,
 `tsi_shutdown`=`shutdown`, `tsi_close`=`close`, `tsi_abort`=`abort`, `tsi_status`=`status`, `tsi_setopt`=`setopt`;
@@ -140,7 +140,7 @@ type TsiOpenReq struct {
                             // bit5 NO_SACK, bit6 NO_TS, bit7 NO_WS (conformance options, not test-mode),
                             // bit8 TFO (FEAT_TFO), others rsvd (MUST be zero)
   u32 user_timeout_ms;      // R2 for data; 0 => TCP.R2_MS
-  u32 owner_ctx;            // opaque, echoed in every tsi_event (adopted, IF-07 v0.2)
+  u32 owner_ctx;            // opaque, echoed in every tsi_event (adopted, IF-07 v0.3)
   BufChain early_data;      // FEAT_TFO, ACTIVE, non-TLS owner only (EN-TCP-411): sent with the SYN; empty otherwise (EN-TCP-026)
 }
 // send/recv flags: bit0 PUSH, bit1 MORE (cork); recv out flags: bit0 FIN_REACHED, bit1 URG_MARK
@@ -184,7 +184,7 @@ Latency is a tightening of the IFC 01 §3.8 classes (EN-IFC-017) and is stated a
   connection's receive buffer until the consumer posts `recv_done`; the advertised window MUST NOT exceed the
   uncharged space. This makes the TCP window track the consumer (TLS EN-TLS-140, ARCH EN-ARCH-010). *Ref:* RFC 9293 §3.8.6; ARCH 00 §7.3; design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-008** [MUST] `send` MUST accept at most the free send-buffer space and return `accepted`; it never blocks.
-  `SEND_SPACE` is raised when free space crosses `TCP.SNDLOWAT` (default 25% of sndbuf). Data accepted by `send` is
+  `SEND_SPACE` is raised when free space crosses `TCP.SNDLOWAT` (default 1 byte, EN-TCP-594). Data accepted by `send` is
   owned by XPT (EN-IFC-008) and kept by reference until acknowledged (EN-IFC-009). *Ref:* RFC 9293 §3.10.2; IFC 01 §3.6; design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-009** [MUST] Errors MUST be reported with the codes of the error-mapping table. Mapping to host errno is
   owned by SCE/API (EN-IFC-015). *Ref:* RFC 9293 §3.9.1 (error responses), §3.8.3; RFC 1122 §4.2.3.9; RFC 5461 §4. *Verify:* T + BLK (IF-04/IF-07 monitors) at CONF on TOPO-1 (both host transports where host-visible); VT-CONF-TCP-0009.
@@ -202,18 +202,18 @@ Latency is a tightening of the IFC 01 §3.8 classes (EN-IFC-017) and is stated a
 - **EN-TCP-023** [MUST] The IF-07 data operations `send`, `recv`, `recv_done`, `udp_sendto` and `udp_recvfrom` MUST
   complete (return to the caller) within `TCP.IF07_DATA_US` (default 2 us) of being issued, measured at the IF-07
   boundary, in the established/open state with buffers available (not including time blocked on `ST_AGAIN` or cell
-  allocation). This tightens the IFC `FW_FAST` class (10 us). *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.2 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of 10,000 established-state data ops under line-rate load; the 99.9th percentile and the maximum are <= `TCP.IF07_DATA_US`.
+  allocation). This tightens the IFC `FW_FAST` class (10 us). *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.3 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of 10,000 established-state data ops under line-rate load; the 99.9th percentile and the maximum are <= `TCP.IF07_DATA_US`.
 - **EN-TCP-024** [MUST] The IF-07 control operations `open` (the call itself), `accept`, `close`, `setopt`, `status`,
   `shutdown`, `abort`, `udp_open`, `udp_connect`, `udp_join`, `udp_leave` and `udp_close` MUST complete within
   `TCP.IF07_CTRL_US` (default 100 us) of being issued, measured at the IF-07 boundary, when the operation is a local
   control action (not including the protocol exchange that an active `open` only starts). This tightens the IFC
-  `FW_TASK` class (1 ms). With `L3.SHARED_IP` = ON the operations that need a port claim follow EN-TCP-587 instead. *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.2 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of each named control op in a scripted open/setopt/status/close cycle; maximum <= `TCP.IF07_CTRL_US`.
+  `FW_TASK` class (1 ms). With `L3.SHARED_IP` = ON the operations that need a port claim follow EN-TCP-587 instead. `setopt` of `SNDLOWAT`/`RCVLOWAT` is a local control action and remains under this bound. *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.3 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of each named control op in a scripted open/setopt/status/close cycle; maximum <= `TCP.IF07_CTRL_US`.
 - **EN-TCP-025** [MUST] `open` ACTIVE MUST return once the SYN has been queued for transmission, or immediately on a
   local error; the connection result MUST be delivered later as a `CONNECTED` or `ERROR` event. Time from `open` to
-  that event is class `BOUNDED_TO` (the user timeout or `TCP.SYN_R2_MS`). *Ref:* RFC 9293 §3.9.1 (OPEN returns before establishment); IFC 01 §3.8 `BOUNDED_TO`; IF-07 v0.2 ruling (6). *Verify:* T + BLK: `open` ACTIVE returns before the SYN-ACK; `CONNECTED` follows the handshake, or `ERROR` follows R2, within `TCP.SYN_R2_MS`.
+  that event is class `BOUNDED_TO` (the user timeout or `TCP.SYN_R2_MS`). *Ref:* RFC 9293 §3.9.1 (OPEN returns before establishment); IFC 01 §3.8 `BOUNDED_TO`; IF-07 v0.3 ruling (6). *Verify:* T + BLK: `open` ACTIVE returns before the SYN-ACK; `CONNECTED` follows the handshake, or `ERROR` follows R2, within `TCP.SYN_R2_MS`.
 - **EN-TCP-026** [MUST] `early_data` is accepted only on an ACTIVE `open` with `FEAT_TFO` on and flag bit8 (TFO) set;
   otherwise a non-empty chain MUST be rejected with `ST_UNSUPP`. On any failed `open` the chain MUST be returned to
-  the requester (EN-IFC-011). `early_data` and flag bit8 are also rejected with `ST_UNSUPP` when the owner is TLS (EN-TCP-411); TLS 1.3 0-RTT is not in v1 (EN-TLS-070). *Ref:* IFC 01 IF-07 v0.2 ruling (1); RFC 7413 §4; EN-TCP-410..412. *Verify:* T: `early_data` without `FEAT_TFO` or without the TFO flag, and on a PASSIVE `open`, returns `ST_UNSUPP` and the caller still holds the chain.
+  the requester (EN-IFC-011). `early_data` and flag bit8 are also rejected with `ST_UNSUPP` when the owner is TLS (EN-TCP-411); TLS 1.3 0-RTT is not in v1 (EN-TLS-070). *Ref:* IFC 01 IF-07 v0.3 ruling (1); RFC 7413 §4; EN-TCP-410..412. *Verify:* T: `early_data` without `FEAT_TFO` or without the TFO flag, and on a PASSIVE `open`, returns `ST_UNSUPP` and the caller still holds the chain.
 
 ### 3.3 TCP-to-TLS boundary (IF-07 with owner = TLS; Security Engineer to confirm)
 
@@ -248,12 +248,12 @@ TLS 1.3 runs on-device above TCP (ARCH D-06). Per IFC 01 OI-IFC-05 (arbitrated):
   per-socket cap `TCP.RCVBUF_DEFAULT` unless TLS sets another via `setopt`, and MUST NOT require a receive buffer above
   `TCP.RCVBUF_MIN`; TLS posts `recv_done` when the bytes have been moved into its TLS_REC buffer. Consequently the
   advertised window MUST reach zero once the connection's XPT receive buffer is full while TLS is not calling `recv`
-  (TLS record buffer full), and total buffering stays within the SOCK cap plus one TLS record (ARCH EN-ARCH-010). *Ref:* ARCH 00 EN-ARCH-010, §7.2; TLS 30 EN-TLS-140; IFC 01 OI-IFC-05. *Verify:* T: TLS-owned connection with a stalled host reader; the peer observes rwnd = 0 after at most cap + 16,645 bytes beyond the last host-consumed byte, and transfer resumes without loss when the reader resumes.
+  (TLS record buffer full), and total buffering stays within the SOCK cap plus one TLS record (ARCH EN-ARCH-010). The move of ciphertext into TLS_REC is an IF-16 `recharge` (SOCK -> TLS_REC), not a copy (EN-TCP-595). *Ref:* ARCH 00 EN-ARCH-010, §7.2; TLS 30 EN-TLS-140; IFC 01 OI-IFC-05. *Verify:* T: TLS-owned connection with a stalled host reader; the peer observes rwnd = 0 after at most cap + 16,645 bytes beyond the last host-consumed byte, and transfer resumes without loss when the reader resumes.
 
 ### 3.4 IF-07 UDP part (UDI)
 
 Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_leave`, `udp_close`, event
-`udp_event`, all with `ConnId` endpoints, exactly as IFC 01 IF-07 v0.2. `udp_open` and `udp_event` carry `owner`
+`udp_event`, all with `ConnId` endpoints, exactly as IFC 01 IF-07 v0.3. `udp_open` and `udp_event` carry `owner`
 and `owner_ctx` like TCP (NET internal DNS/DHCP/SNTP endpoints are IF-07 consumers). Flag bit2 is `REUSEADDR` with
 the same BSD rules as EN-TCP-062. Detail in §14.
 
@@ -331,7 +331,7 @@ tcp_demux(seg, lif):
   unless BSD `REUSEADDR` rules, enforced by XPT, allow it: either every conflicting entry is in TIME-WAIT, or all
   conflicting entries and the new one are non-listening and were opened with flag bit2 (`REUSEADDR`) set. A second
   listener on an address/port already held by a listener MUST fail with `ST_ADDR_IN_USE` even if both set the flag.
-  XPT is the authority; SCE MAY pre-check at bind but MUST NOT be more permissive. *Ref:* RFC 9293 §3.4, §3.9.1; IFC 01 IF-07 v0.2 ruling (3); SCE EN-SCE-015. *Verify:* T: duplicate listener bind fails; two non-listening `REUSEADDR` binds of the same local pair succeed; a bind against a TIME-WAIT 4-tuple succeeds; without the flag, a bind against TIME-WAIT or an in-use pair returns `ST_ADDR_IN_USE`.
+  XPT is the authority; SCE MAY pre-check at bind but MUST NOT be more permissive. *Ref:* RFC 9293 §3.4, §3.9.1; IFC 01 IF-07 v0.3 ruling (3); SCE EN-SCE-015. *Verify:* T: duplicate listener bind fails; two non-listening `REUSEADDR` binds of the same local pair succeed; a bind against a TIME-WAIT 4-tuple succeeds; without the flag, a bind against TIME-WAIT or an in-use pair returns `ST_ADDR_IN_USE`.
 
 ### 4.4 SYN cache and SYN cookies
 
@@ -693,7 +693,7 @@ is the SOCK pool size of the build (1620 KiB at the default).
 - **EN-TCP-245** [MUST] TCP MUST accept urgent pointers of any length and MUST interpret SEG.UP as pointing to the
   octet following the urgent data. Urgent data MUST be delivered inline (never out of band); `recv` reports the mark
   with the `URG_MARK` flag and `TsiInfo.urg_offset`. XPT MUST NOT send urgent data in v1 (there is no `send` flag for
-  it). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4; IFC 01 IF-07 v0.2 ruling (4). *Verify:* T: a peer segment with URG is delivered in order with `URG_MARK` set and `urg_offset` equal to the urgent pointer; no IF-07 `send` flag produces a URG segment.
+  it). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4; IFC 01 IF-07 v0.3 ruling (4). *Verify:* T: a peer segment with URG is delivered in order with `URG_MARK` set and `urg_offset` equal to the urgent pointer; no IF-07 `send` flag produces a URG segment.
 
 ## 9. MSS, PMTU and PLPMTUD
 
@@ -882,7 +882,7 @@ in CA, per firmware update (EN-TCP-331):
   spurious-event undo of RFC 9438. *Ref:* RFC 9438 §4.1-§4.9; ARCH 00 `FEAT_CUBIC`. *Verify:* T (`FEAT_CUBIC` builds): RFC 9438 window traces.
 - **EN-TCP-347** [MUST] [FEAT_CUBIC] Fast convergence MUST be enabled by default (`TCP.CUBIC_FAST_CONV` = on). *Ref:* RFC 9438 §4.7; ARCH 00 `FEAT_CUBIC`. *Verify:* T (`FEAT_CUBIC` builds): W_max is reduced on a second, smaller loss epoch.
 - **EN-TCP-348** [MUST] An `open` or `setopt` that requests CUBIC (`CcAlgo` = `CC_CUBIC`) MUST fail with `ST_UNSUPP`
-  when the build excludes `FEAT_CUBIC`, and MUST NOT allocate a TCB in that case. *Ref:* IFC 01 IF-07 v0.2 ruling (2); ARCH 00 `FEAT_CUBIC`. *Verify:* T (default build, `FEAT_CUBIC` off): `open` with `cc_algo=CC_CUBIC` returns `ST_UNSUPP` and no TCB is allocated. T (`FEAT_CUBIC` on): the same `open` succeeds and `TsiInfo.cc_algo` is CUBIC.
+  when the build excludes `FEAT_CUBIC`, and MUST NOT allocate a TCB in that case. *Ref:* IFC 01 IF-07 v0.3 ruling (2); ARCH 00 `FEAT_CUBIC`. *Verify:* T (default build, `FEAT_CUBIC` off): `open` with `cc_algo=CC_CUBIC` returns `ST_UNSUPP` and no TCB is allocated. T (`FEAT_CUBIC` on): the same `open` succeeds and `TsiInfo.cc_algo` is CUBIC.
 
 ### 11.4 Loss recovery sending: PRR
 
@@ -1091,7 +1091,7 @@ deadlines onto **three slots per TCB** (and per internal connection) plus a few 
   bucket) so that embedded applications without congestion control cannot exceed a configured rate. *Ref:* RFC 8085 §3.1.3 (applications without CC SHOULD limit rate); design. *Verify:* T (CONF, TOPO-1/4, CS-UDP, CG-TCP-04); VT-CONF-TCP-0458.
 - **EN-TCP-459** [MUST] Ephemeral UDP ports per EN-TCP-080; well-known/bound ports reused only per REUSEADDR rules. *Ref:* RFC 6056 §3; RFC 8085 §5.1. *Verify:* T (CONF, TOPO-1/4, CS-UDP, CG-TCP-04); VT-CONF-TCP-0459.
 - **EN-TCP-460** [MUST] UDP endpoints bound to a multicast group MUST request membership through NET (IF-07 `udp_join`
-  causing NET IGMP/MLD and filter actions, EN-L3-004) and leave on `udp_close`. *Ref:* RFC 1112 §6.1; RFC 3376 §2; RFC 3810 §4. *Verify:* T (CONF, TOPO-1/4, CS-UDP, CG-TCP-04); VT-CONF-TCP-0460.
+  causing NET IGMP/MLD and filter actions, EN-L3-004) and leave on `udp_close`. Membership is IF-07 v0.3 `mcast` (the `udp_join`/`udp_leave` names remain aliases); XPT refcounts per (lif, group) and drives NET through IF-04 `lif_mcast`. *Ref:* RFC 1112 §6.1; RFC 3376 §2; RFC 3810 §4. *Verify:* T (CONF, TOPO-1/4, CS-UDP, CG-TCP-04); VT-CONF-TCP-0460.
 - **EN-TCP-461** [MUST] A broadcast or multicast UDP datagram with no matching endpoint MUST NOT elicit an ICMP error. *Ref:* RFC 1122 §4.1.3.1, §3.2.2; RFC 4443 §2.4(e). *Verify:* T.
 
 ## 15. Resource limits and exhaustion behavior
@@ -1170,26 +1170,26 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
 
 | Code | Name | Cause (requirement) |
 |---|---|---|
-| 0x01 | `CSUM_BAD` | L4 checksum (EN-TCP-015, EN-TCP-451) |
-| 0x02 | `NO_CONN` | no connection/listener; RST sent or rate-limited (§5.2 row 3) |
-| 0x03 | `OUT_OF_WINDOW` | sequence acceptability failure (EN-TCP-111) |
-| 0x04 | `PAWS` | PAWS rejection (EN-TCP-186) |
-| 0x05 | `NO_TS` | missing TSopt when negotiated (EN-TCP-185) |
-| 0x06 | `RST_CHALLENGED` | in-window non-exact RST (EN-TCP-160) |
-| 0x07 | `SYN_CHALLENGED` | SYN in synchronized state (EN-TCP-161) |
-| 0x08 | `ACK_INVALID` | ACK outside acceptable range (EN-TCP-162) |
-| 0x09 | `OPT_MALFORMED` | malformed options (EN-TCP-180) |
-| 0x0A | `SYNCACHE_FULL` | SYN dropped, cookies off (EN-TCP-071) |
-| 0x0B | `BACKLOG_FULL` | accept queue / table full (EN-TCP-075) |
-| 0x0C | `COOKIE_INVALID` | bad or expired SYN cookie (EN-TCP-072) |
-| 0x0D | `OOO_LIMIT` | out-of-order queue limit (EN-TCP-113) |
-| 0x0E | `NOBUF` | SOCK pool cell allocation failed (EN-TCP-502) |
-| 0x0F | `ICMP_INVALID` | ICMP failing validation (EN-TCP-400) |
-| 0x10 | `UDP_NO_PORT` | no UDP endpoint (EN-TCP-453) |
-| 0x11 | `UDP_RXQ_FULL` | UDP receive queue full (EN-TCP-454) |
-| 0x12 | `UDP_LEN_BAD` | UDP length invalid / zero IPv6 checksum (EN-TCP-450, 451) |
-| 0x13 | `BCAST_MCAST_TCP` | TCP to broadcast/multicast (EN-TCP-114) |
-| 0x14 | `TW_RST_IGNORED` | RST in TIME-WAIT (EN-TCP-391) |
+| 0x1101 | `CSUM_BAD` | L4 checksum (EN-TCP-015, EN-TCP-451) |
+| 0x1102 | `NO_CONN` | no connection/listener; RST sent or rate-limited (§5.2 row 3) |
+| 0x1103 | `OUT_OF_WINDOW` | sequence acceptability failure (EN-TCP-111) |
+| 0x1104 | `PAWS` | PAWS rejection (EN-TCP-186) |
+| 0x1105 | `NO_TS` | missing TSopt when negotiated (EN-TCP-185) |
+| 0x1106 | `RST_CHALLENGED` | in-window non-exact RST (EN-TCP-160) |
+| 0x1107 | `SYN_CHALLENGED` | SYN in synchronized state (EN-TCP-161) |
+| 0x1108 | `ACK_INVALID` | ACK outside acceptable range (EN-TCP-162) |
+| 0x1109 | `OPT_MALFORMED` | malformed options (EN-TCP-180) |
+| 0x110A | `SYNCACHE_FULL` | SYN dropped, cookies off (EN-TCP-071) |
+| 0x110B | `BACKLOG_FULL` | accept queue / table full (EN-TCP-075) |
+| 0x110C | `COOKIE_INVALID` | bad or expired SYN cookie (EN-TCP-072) |
+| 0x110D | `OOO_LIMIT` | out-of-order queue limit (EN-TCP-113) |
+| 0x110E | `NOBUF` | SOCK pool cell allocation failed (EN-TCP-502) |
+| 0x110F | `ICMP_INVALID` | ICMP failing validation (EN-TCP-400) |
+| 0x1110 | `UDP_NO_PORT` | no UDP endpoint (EN-TCP-453) |
+| 0x1111 | `UDP_RXQ_FULL` | UDP receive queue full (EN-TCP-454) |
+| 0x1112 | `UDP_LEN_BAD` | UDP length invalid / zero IPv6 checksum (EN-TCP-450, 451) |
+| 0x1113 | `BCAST_MCAST_TCP` | TCP to broadcast/multicast (EN-TCP-114) |
+| 0x1114 | `TW_RST_IGNORED` | RST in TIME-WAIT (EN-TCP-391) |
 
 ### 17.2 IF-19 event codes (proposed; code space owned by MGT, OI-TCP-18)
 
@@ -1219,37 +1219,25 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
 - **EN-TCP-565** [MUST] Per-connection occupancy (EN-TCP-563) MUST be readable at any time with a consistency window of
   at most one segment (reads may race in-flight segments). *Ref:* VER DFT-07 (OI-VER-10). *Verify:* BLK: compare IF-18 reads with IF-16 monitor alloc/free trace.
 
-### 17.4 Mapping to REG 40 Table 4.7 (proposal, OI-TCP-18)
+### 17.4 Mapping to the device-wide `DropCode` (IFC 01 §3.12; OI-TCP-18 closed)
 
-XPT keeps its fine-grained local codes (§17.1) and maps each, many to one, to the device-wide index of REG 40 Table 4.7
-(XPT = 32-43); codes 39-42 are requests to REG.
-
-| Local | REG r | Local | REG r |
-|---|---|---|---|
-| 0x01 `CSUM_BAD` | 33 XPT_CSUM | 0x0B `BACKLOG_FULL` | 35 |
-| 0x02 `NO_CONN` | 34 XPT_NO_CONN | 0x0C `COOKIE_INVALID` | 34 |
-| 0x03 `OUT_OF_WINDOW` | 32 XPT_OOW | 0x0D `OOO_LIMIT` | 39 request `XPT_OOO_LIMIT` |
-| 0x04 `PAWS` | 32 | 0x0E `NOBUF` | 40 request `XPT_NOBUF` |
-| 0x05 `NO_TS` | 36 XPT_BAD_SEG | 0x0F `ICMP_INVALID` | 41 request `XPT_ICMP_INVALID` |
-| 0x06 `RST_CHALLENGED` | 32 | 0x10 `UDP_NO_PORT` | 37 XPT_UDP_NO_SOCKET |
-| 0x07 `SYN_CHALLENGED` | 32 | 0x11 `UDP_RXQ_FULL` | 38 XPT_UDP_NO_CREDIT |
-| 0x08 `ACK_INVALID` | 32 | 0x12 `UDP_LEN_BAD` | 36 |
-| 0x09 `OPT_MALFORMED` | 36 | 0x13 `BCAST_MCAST_TCP` | 42 request `XPT_POLICY` |
-| 0x0A `SYNCACHE_FULL` | 35 XPT_SYN_BACKLOG | 0x14 `TW_RST_IGNORED` | 42 |
+XPT-local codes `n` are the device-wide `DropCode` 0x1100 + `n` (0x1101-0x1114 assigned in IFC v0.11). REG Table 4.7
+summary counters follow the IFC mapping (r = 32-39). XPT keeps per-`DropCode` counters on IF-18. IF-19 drop reports use
+the `DropCode`; XPT event codes remain 0x2101-0x2108.
 
 ## 18. L2 host-path coexistence (v0.6)
 
 The L2 packet path to the host OS runs concurrently with the on-device stack (spec/20 §17). Transport is involved only
 when the host and the device share one IP address (`L3.SHARED_IP` = ON): then TCP and UDP ports are the unit of ownership.
 The device owns its listening ports, its connections and its ephemeral range; the host owns everything else, and XPT must
-not answer for ports it does not own. Ports are claimed from NET before they take effect, so that the steering filter
+not answer for ports it does not own. Ports are claimed from NET before they take effect, so that PSW (IF-31)
 always knows them before the first packet (EN-SEC-211, OI-SEC-32).
 
 ### 18.1 Port ownership and non-owned ports
 
 - **EN-TCP-580** [MUST] XPT behavior in SEPARATE-MAC mode, in SHARED-MAC mode with distinct IP addresses and with the
   host path disabled (EN-L3-600) is unchanged from v0.5: RST and ICMP Port Unreachable are generated for closed ports
-  on device addresses as before. The port ownership rules of this section apply only when `L3.SHARED_IP` = ON. *Ref:*
+  on device addresses as before. The port ownership rules of this section apply only when `L3.SHARED_IP` = ON. With `L3.SHARED_IP` or `FEAT_SHARED_MAC`, ownership of a port is the (protocol, destination IP, destination port) tuple of EN-L3-612. *Ref:*
   EN-L3-600; RFC 9293 §3.10.7.1; design. *Verify:* T (CONF, TOPO-9, CS-TCP + CS-UDP): closed-port probes in the three
   non-shared configurations produce RST / Port Unreachable; VT-CONF-TCP-0580.
 - **EN-TCP-581** [MUST] With `L3.SHARED_IP` = ON, before any `open` (PASSIVE, or ACTIVE with an explicit local port),
@@ -1319,10 +1307,81 @@ always knows them before the first packet (EN-SEC-211, OI-SEC-32).
   40 Table 4.7 as in §17.4 (proposal pending OI-TCP-18), with fine-grained local counters kept on IF-18. *Ref:* REG 40
   Table 4.7 (EN-REG-119); ARCH 00 EN-ARCH-018; VER DFT-08. *Verify:* T (DEV + HDRV): each local code provoked;
   `DROP_CNT[r]` equals the sum of mapped local counters; VT-DEV-TCP-0590.
+- **EN-TCP-591** [MUST] The default of `IPV6_V6ONLY` on an AF_INET6 TCP or UDP socket MUST be 1 (the socket carries no
+  IPv4 traffic). The option MAY be set to 0 only before a bind or implicit bind (`setopt` after bind MUST fail with
+  `ST_INVAL`); it is also accepted as a flag on `open` / `udp_open`. With V6ONLY = 0, IPv4-mapped addresses (RFC 4291
+  §2.5.5) are used and NET delivers IPv4 as specified in EN-L3-656. In shared-IP mode a V6ONLY = 1 bind claims only
+  the IPv6 (protocol, destination IP, port) in the ownership table; a V6ONLY = 0 bind claims both families on that
+  port and MUST be rejected with `ST_ADDR_IN_USE` if either family's port is host-reserved or device-owned. *Ref:* RFC
+  3493 §5.3; RFC 4291 §2.5.5; RFC 4038 §5.1; API 41 `IPV6_V6ONLY` (OI-API-04); SCE 43 OI-SCE-08; VER TF-API-08.
+  *Verify:* T (CONF, TOPO-1 / TOPO-9): default is 1; set-to-0 after bind fails; V6ONLY = 0 claims both families and is
+  visible in the ownership snapshot; VT-CONF-TCP-0591.
+- **EN-TCP-594** [MUST] `SO_SNDLOWAT` and `SO_RCVLOWAT` MUST be IF-07 `setopt` options (aliases of the IFC names
+  `SNDLOWAT` / `RCVLOWAT`) with default 1 byte. `SEND_SPACE` and the readable event MUST fire when free send space
+  reaches the low-water mark. An IF-07 `send` MAY accept fewer bytes than offered and MUST return the accepted count;
+  the consumer resubmits the remainder after `SEND_SPACE`. *Ref:* IFC 01 IF-07 v0.3, OI-IFC-23. *Verify:* BLK (IF-07
+  monitor) + T: default 1; a `send` larger than available space returns a short count and later `SEND_SPACE`;
+  VT-BLK-TCP-0594.
+- **EN-TCP-595** [MUST] Cells that move between the SOCK pool and a TLS-owned TLS_REC buffer MUST be re-charged with
+  IF-16 `recharge` and MUST NOT be copied: ciphertext taken by TLS with IF-07 `recv` is re-charged SOCK -> TLS_REC; a
+  sealed record accepted by XPT `send` is re-charged TLS_REC -> SOCK (TLS_REC TX is staging only; retransmission data
+  remains on SOCK). *Ref:* IFC 01 OI-IFC-24 (answers TLS OI-TLS-17); IF-16; EN-TCP-022. *Verify:* BLK (IF-16 monitor):
+  no data copy between the pools, charge moves with `recharge`; VT-BLK-TCP-0595.
+- **EN-TCP-592** [MUST] XPT MUST provide the host-visible `XPT_CONNS` snapshot (MGT 42 Table 5.4 id 4) through IF-18
+  and REG `SNAPSHOT_GET`, with the layout of §18.4, each record taken atomically, little-endian, `rec_ver` = 1 and
+  `rec_size` as tabled, containing no secret (EN-TCP-530). Reading it MUST NOT change protocol behavior. Encoding is
+  pending Host SW confirmation (OI-TCP-24). *Ref:* MGT 42 Table 5.4 id 4; REG 40 SNAPSHOT_GET; IFC 01 EN-IFC-006; VER
+  DFT-07, TF-MGT-03; EN-TCP-562, EN-TCP-563, EN-TCP-565; EN-MGT-022. *Verify:* T (DEV + HDRV): fields match a scripted
+  connection history; occupancy sums match PBM at quiescence; secret-disclosure scan clean; VT-DEV-TCP-0592.
+
+
+### 18.4 Host-visible `XPT_CONNS` records (TF-MGT-03)
+
+MGT 42 Table 5.4 id 4. Common 8-byte header: `rec_ver` u16 = 1, `rec_size` u16, `kind` u8, `link_id` u8, flags u8,
+reserved u8. Little-endian, EN-IFC-006, `EN_ADDR` per REG 40 §8.3. Pending OI-TCP-24.
+
+| Kind | Size | Contents (offsets after the 8-byte header) |
+|---|---|---|
+| 0 SUMMARY | 64 | `conn_used`, `listen_used`, `syncache_used`, `tw_used`, `udp_used` (u16 each at 8..17); SOCK cells held, high-water, guaranteed (u32 at 20..31); pressure state (u8 at 32: 0 NORMAL, 1 PRESSURE, 2 CRITICAL); reserved. Covers EN-TCP-563/565 device-wide. |
+
+**Kind 1 `TCP_CONN` (128 bytes).** No send-buffer payload, sack scoreboard or secrets. Occupancy is total cells held (guaranteed + elastic); the split is available via IF-07 `status`.
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | common header, kind = 1, rec_size = 128 |
+| 8 | 24 | local `EN_ADDR` |
+| 32 | 24 | remote `EN_ADDR` |
+| 56 | 1 | TCP state (0 CLOSED .. 10 TIME-WAIT, §5) |
+| 57 | 1 | owner (1 SCE, 2 TLS, 3 NET) |
+| 58 | 1 | lif |
+| 59 | 1 | flags: bit 0 NODELAY, 1 CORK, 2 FIN_PENDING, 3 ts_ok, 4 sack_ok, 5 ecn_ok, 6 V6ONLY |
+| 60 | 4 | owner_ctx |
+| 64 | 16 | ISS, SND.UNA, SND.NXT, SND.WND (u32) |
+| 80 | 16 | IRS, RCV.NXT, RCV.WND, RCV.ADV (u32) |
+| 96 | 2 | snd_mss |
+| 98 | 2 | rcv_mss |
+| 100 | 4 | rto_us |
+| 104 | 4 | srtt_us |
+| 108 | 4 | cwnd (bytes) |
+| 112 | 4 | ssthresh (bytes) |
+| 116 | 2 | RTX remaining ms (0 if not armed) |
+| 118 | 2 | DELACK remaining ms |
+| 120 | 2 | LONG remaining ms |
+| 122 | 2 | snd_cells (total) |
+| 124 | 2 | rcv_cells (total) |
+| 126 | 2 | reserved, 0 |
+
+**Kind 2 `TCP_LISTEN` (64 bytes).** Local `EN_ADDR` (8); backlog and accept-queue depth (32, two u16); flags including V6ONLY (36); ConnId (38, u16); reserved to 64.
+
+**Kind 3 `SYN_CACHE` (64 bytes).** Family and lif (8, two u8); local and remote ports (10, two u16); ISS, IRS (16, two u32); age_ms and retries (24, u32 and u16); local address (28, 16 B); remote address (44, 16 B); reserved to 64.
+
+**Kind 4 `TIME_WAIT` (64 bytes).** Family and lif (8); local and remote ports (10, two u16); local and remote addresses (16, 32 B); remaining 2MSL ms (48, u32); old SND.NXT, old RCV.NXT (52, two u32); ts_ok (60, u8); reserved to 64.
+
+**Kind 5 `UDP_EP` (64 bytes).** Local `EN_ADDR` (8); remote `EN_ADDR` if connected, else zero (32); rx queue depth and cells (56, two u16); flags including V6ONLY (60); reserved to 64.
 
 ## 19. RFC traceability matrix
 
-Generated from the *Ref:* fields of every requirement in this file (195 requirements: 175 MUST, 12 SHOULD, 7 MAY,
+Generated from the *Ref:* fields of every requirement in this file (199 requirements: 179 MUST, 12 SHOULD, 7 MAY,
 1 DELETED). Numbers are shown without the `EN-TCP-` prefix. RFC 9293 is additionally the umbrella reference of
 EN-TCP-001 (with the deviation table).
 
@@ -1345,8 +1404,10 @@ EN-TCP-001 (with the deviation table).
 | RFC 3810 | 460 |
 | RFC 4015 | 297 |
 | RFC 4022 | 560 |
+| RFC 4038 | 591 |
 | RFC 4086 | 530 |
 | RFC 4113 | 560 |
+| RFC 4291 | 591 |
 | RFC 4443 | 453, 461 |
 | RFC 4821 | 263, 265, 402 |
 | RFC 4861 | 003, 004 |
@@ -1391,7 +1452,8 @@ EN-TCP-001 (with the deviation table).
 | Interface | Requirements (EN-TCP-) |
 |---|---|
 | IF-04 | 014 |
-| IF-07 | 018, 023, 024, 025, 026, 012, 062, 245, 348 |
+| IF-07 | 018, 023, 024, 025, 026, 012, 062, 245, 348, 594 |
+| IF-16 | 595 |
 | IF-17 | 420, 422, 423, 426 |
 | IF-18 | 281 |
 | IF-19 | 501 |
@@ -1417,9 +1479,11 @@ EN-TCP-001 (with the deviation table).
 | OI-TCP-15 | CLOSED (Systems Architect, ARCH/IFC v0.9). Feature-tag spelling `FEAT_<NAME>` confirmed. | Closed. | — |
 | OI-TCP-16 | CLOSED (Systems Architect, ARCH/IFC v0.9). `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1), derived per device (EN-ARCH-022). The retired name `TCP.INTERNAL_MAX` is not used. | Closed. | — |
 | OI-TCP-17 | CLOSED (Project Lead, 2026-12-04) by reversal: NewReno is the mandatory default (EN-TCP-330); CUBIC is optional under `FEAT_CUBIC` (OI-TCP-19 closed by ARCH v0.9). | Closed. | — |
-| OI-TCP-18 | Device-wide drop-reason enumeration and IF-19 event-code space (§17.1, §17.2 are XPT-local codes 0x01-0x14 and 0x2101-0x2108). | **Proposal (v0.6)** as OI-L3-05: map XPT local codes many-to-one to REG 40 Table 4.7 (XPT = 32-43; §17.4; codes 39-42 requested), 16-bit drop id = (block << 8) \| local code with XPT = block 0x03, IF-19 range XPT 0x21xx. | Host Software Interface Engineer; Systems Architect; Verification Engineer |
+| OI-TCP-18 | CLOSED (Systems Architect, IFC 01 v0.11 §3.12). XPT-local codes `n` are `DropCode` 0x1100 + n (0x1101-0x1114 assigned). REG summary mapping follows IFC (r = 32-39). IF-19 drop reports carry the `DropCode`; event codes stay 0x21xx. | Closed. | — |
 | OI-TCP-19 | CLOSED (Systems Architect, ARCH/IFC v0.9). `FEAT_CUBIC` is in ARCH 00 §2, default off. CUBIC requirements are tagged (EN-TCP-346, 347, 357); `open`/`setopt` requesting CUBIC returns `ST_UNSUPP` when the build excludes the tag (EN-TCP-348). | Closed. | — |
 | OI-TCP-20 | CLOSED (Systems Architect, ARCH/IFC v0.9). `N_SOCKETS` default 8, range 4-1024; `N_TLS_SESSIONS` default 4; required SOCK 878.7 KiB with margin; `PKT_MEM_SIZE` 2 MiB; default SOCK quota 1620 KiB; 8 KiB guaranteed / 64 KiB cap kept. §8.1 follows ARCH §7.6 exactly. | Closed. | — |
-| OI-TCP-21 | **PLACEHOLDER, pending IFC v0.10** (mirror of OI-L3-22). XPT-to-NET operations used by §18: port claim and release (EN-TCP-581, 582), the NOT_OURS verdict (EN-TCP-583), ownership notification; no new interface is proposed. The IF-07 latency class (EN-TCP-024) has an exception for claim-bound operations (EN-TCP-587). | Generic text as stated. | Systems Architect |
+| OI-TCP-21 | CLOSED (Systems Architect, IFC 01 v0.11). Port claim/release and identity publication use IF-31; the NOT_OURS verdict still returns a frame to NET for IF-30 `to_host` copy. No new interface was needed. | Closed. | — |
 | OI-TCP-22 | Host Software Interface Engineer / Project Lead: (1) the default device ephemeral range 49152-65535 overlaps stock OS defaults (Linux 32768-60999, BSD/Windows 49152-65535); with a shared IP the host driver must set the OS range disjoint (EN-TCP-585). (2) Two TCP stacks behind one IP have unrelated timestamp clocks; peers that keep per-host timestamp state could reject SYNs. Accepted risk; mitigation if observed is to disable timestamps in shared-IP builds (loses PAWS/RTTM). | As stated. | Host Software Interface Engineer; Project Lead |
 | OI-TCP-23 | CLOSED (Verification Engineer, v0.6). TF-TCP-09: EN-TCP-426 reworded onto ARCH test mode (IF-17 `tm_scale`/`tm_warp`/`tm_freeze`, EN-ARCH-020, EN-IFC-029). TF-TCP-11: EN-TCP-392 now states the MUST NOT-unless conditions and the optional reopening is the new MAY EN-TCP-398. VER Verify refinements adopted (see report). | Closed. | - |
+| OI-TCP-24 | Host-visible `XPT_CONNS` layout (MGT 42 Table 5.4 id 4, §18.4, EN-TCP-592) is pending Host Software Interface Engineer confirmation (version, offsets, kind codes). Mirror of OI-L3-28. | Layouts as tabled, `rec_ver` = 1. | Host Software Interface Engineer |
+| OI-TCP-25 | CLOSED (TF-API-08 / SCE OI-SCE-08 / API OI-API-04). `IPV6_V6ONLY` default is 1, changeable to 0 only before bind; shared-IP interaction is EN-TCP-591 and EN-L3-656. | Closed. | — |

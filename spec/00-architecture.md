@@ -1,13 +1,13 @@
 # 00 - System Architecture (ARCH)
 
-| Module | ARCH | Version | 0.12 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
+| Module | ARCH | Version | 0.12.1 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
 
 Companion: spec/01-interfaces.md (IFC). The Systems Architect also owns the living data sheet DS
 (spec/60-datasheet.md), which summarizes features, the block diagram, interfaces, capacity, performance and
 the register map; pinout, electrical, timing, power and package come from the Hardware Engineer. DS is not
-normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 20:00 PT (America/Los_Angeles).
+normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 20:07 PT (America/Los_Angeles).
 
-Sibling state at this revision: Present: PHY (10), L3 (20, v0.4), TCP (21, v0.4), TLS (30, v0.2), SEC (31, v0.2),
+Sibling state at this revision: Present: PHY (10), L3 (20, v0.4), TCP (21, v0.4), TLS (30, v0.3.3), SEC (31, v0.3.3),
 REG (40), API (41), MGT (42), SCE (43), VER (50), DS (60), MAC (11), HIF (12), MEM (13) (all present).
 
 v0.12 (2026-12-04): Scott decisions PDL-10 to PDL-13 (Section 1.1). The v1 Ethernet PHY is an external chip (PDL-10): the
@@ -120,7 +120,7 @@ The **canonical feature-tag list** is the table below. The Systems Architect own
 | `FEAT_PCIE` | PCIe host-attach logic is present | on | Both `FEAT_PCIE` and `FEAT_QSPI` are on in the one-die design; a boot strap selects which is active (EN-ARCH-015) | 1 |
 | `FEAT_QSPI` | SPI/QSPI host-attach logic is present | on | Covers SPI and QSPI modes of the same target | 2 |
 | `FEAT_TLS12` | [DELETED] TLS 1.2 in addition to TLS 1.3 | - | Deleted in v0.10: TLS 1.3 only (PDL-5, EN-ARCH-043). The name is retired and MUST NOT be reused | 3 |
-| `FEAT_TFO` | TCP Fast Open | off | Needed for TLS 1.3 0-RTT data with SYN (OI-ARCH-17) | 4 |
+| `FEAT_TFO` | TCP Fast Open | off | TCP data with SYN for TCP sockets (XPT, EN-TCP-411); not used by TLS, since 0-RTT is not in v1 (EN-TLS-070; OI-ARCH-17) | 4 |
 | `FEAT_JUMBO` | Jumbo frames, MTU 9000 (frame 9018 B untagged, 9022 B with one VLAN tag) | off | Frame-size rule: EN-ARCH-025. Section 7.6 sizing assumes this tag is off (OI-ARCH-12) | 5 |
 | `FEAT_EEE` | Energy-Efficient Ethernet: on-die LPI signalling on the xMII (SGMII / USXGMII); medium EEE only if the external PHY advertises it | off | IEEE 802.3az; reported in LAI `link_caps` only when both the adapter and the PHY support it (EN-ARCH-044) | 6 |
 | `FEAT_L2PT` | L2 packet path to the host OS: PSW block, IF-25, IF-30, IF-31 (Section 5.5) | on (required in every build with `FEAT_PCIE`) | Activated in v0.10 (PDL-3; OI-ARCH-09 overturned); was reserved. REG `CAP_FEAT` bit 7 | 7 |
@@ -629,8 +629,8 @@ mode in a build without `FEAT_SHARED_MAC`, is **SEPARATE**: each path has its ow
 paths use `MAC_dev`, with flow-table steering) is an optional mode, present only when `FEAT_SHARED_MAC` is built (CAP_FEAT
 bit 25, default off). It is admin-enabled, changeable only with the link down, and lockable (`L2_LOCK`). The rationale is
 links that can offer only one station address: a Wi-Fi station, or a switch port with port security (Project Lead,
-2026-12-04 19:59 PT, keeping SHARED_MAC in answer to OI-SEC-37). Security is writing the required controls for this mode
-(OI-ARCH-43). MAC (11) Section 12.1 encodes the modes as `MAC_PKT_CFG.MODE` 1 SEPARATE_MAC and 2 SHARED_MAC (0 OFF in
+2026-12-04 19:59 PT, keeping SHARED_MAC in answer to OI-SEC-37). Security's mandatory controls for this mode are
+EN-SEC-238..244 (SEC 31 v0.3.3; OI-ARCH-43 resolved). MAC (11) Section 12.1 encodes the modes as `MAC_PKT_CFG.MODE` 1 SEPARATE_MAC and 2 SHARED_MAC (0 OFF in
 builds without `FEAT_L2PT`). `MAC_dev` is the device stack's station address.
 `MAC_host` (MAC 11: `MAC_HOST_SA`) is the packet path's address: a second factory/OTP address by default, or one set by
 `L2_ADMIN`. It MUST differ from `MAC_dev` and MUST be unicast.
@@ -640,12 +640,12 @@ builds without `FEAT_L2PT`). `MAC_dev` is the device stack's station address.
 | Unicast MAC | Device stack `MAC_dev`; packet path `MAC_host` | Both use `MAC_dev` |
 | Device-stack identity | `MAC_dev`, the device-stack IP addresses (v4, v6, link-local, DHCP-assigned) and their flows | The device-stack L4 flows: TO_DEVICE steering entries (link, IP version, local IP, TCP/UDP, local port or range) installed by NET and XPT for bound, listening and connected device endpoints, the `N_INT_CONN` internal connections (DHCP client port 68 included) and the reserved device ephemeral port range |
 | IP address ownership | Each stack owns its own addresses. NET answers ARP/NS, runs DAD/ACD and DHCP only for device-stack addresses | The host and the device share the station IP addresses; the host owns the L4 ports it binds (reported by the host driver through REG). Which side answers ARP/NS and runs DHCP for the shared address is set per link by `L2_ADMIN` (default: the device stack, which already owns the address lifecycle); the other side MUST NOT |
-| Unicast RX | DA `MAC_dev` to NET; DA `MAC_host` to PSW host queues; other DA dropped by the link filter, or to the host only in host promiscuous mode | Steering table first match; miss goes to the host (`MISS_ACT` TO_HOST, MAC 11 Section 12.3) |
+| Unicast RX | DA `MAC_dev` to NET; DA `MAC_host` to PSW host queues; other DA dropped by the link filter, or to the host only in host promiscuous mode | Steering table first match; a miss is dropped (`MISS_ACT` DROP; TO_HOST is not permitted as the miss action in SHARED mode, SEC EN-SEC-240) and counted with the PSW drop code |
 | ARP request or NS | Target is a device-stack address: NET only. Any other target: host only | To the side that owns ARP/ND for the shared address; NS/ARP for host-only addresses: host only |
 | ARP reply, NA, RA, Redirect, gratuitous ARP | Unicast by DA. Broadcast or multicast: to both (host copy) | Same |
 | Other broadcast | Per `BCAST_POLICY` (default BOTH; DEV_ONLY; HOST_ONLY), host copy | Same; a TO_DEVICE entry (for example DHCP) wins |
 | Multicast | Each path has its own group list and per-path ALLMULTI (MAC 11 Section 12.4); a frame goes to every path whose list matches (host copy) | Same |
-| ICMP / ICMPv6 errors | By DA | Steering entry on ICMP type; otherwise miss action |
+| ICMP / ICMPv6 errors | By DA | Steering entry on ICMP type; otherwise the miss action (DROP) |
 | IP fragments | By DA | All fragments to NET (MAC never reassembles). NET reassembles in REASM, keeps datagrams for device flows and returns the others to PSW for the host (IF-30 `to_host`; delivered with `from_stack` = 1; MAC 11 Section 12.5) |
 | Path to path | No internal delivery by default (EN-SEC-219). `ALLOW_HOST_TO_DEV` delivers host frames for the device stack into NET as ordinary wire ingress; `ALLOW_DEV_TO_HOST` delivers device-stack frames for `MAC_host` into the host path. Both default off, `L2_ADMIN` only | Same |
 | Host promiscuous | Delivers frames not addressed to `MAC_host`, never a DEVICE_STACK frame or a frame to `MAC_dev` (EN-SEC-218); `L2_ADMIN`; no mirroring of device traffic in v1 | Same |
@@ -1303,7 +1303,7 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-ARCH-14 | RESOLVED (Verification Engineer aligned 2026-12-04; closed by Systems Architect in v0.7) | VER (50) Section 1.3 used a provisional block diagram and placeholder interface names. | VER Section 1.3 now points to ARCH Section 3, uses IF-xx IDs, the BFM table in VER Section 5.2.3 covers IF-01..27, and EN-VER-067 states that VER owns no interfaces. Remaining VER Section 16.2 / OI-VER-03/08/23 asks are addressed in v0.7: measurable EN-ARCH-004, MUST NOT wording in EN-ARCH-007/013 and EN-IFC-016, byte and time bound in EN-ARCH-010, drop counts already EN-ARCH-018 (no new ID), EN-IFC-023 MUST, IF-12/IF-17 test-mode IDL, latency classes in EN-IFC-017, canonical `FEAT_*` tags including `FEAT_EEE` and `FEAT_TLS12`. | none |
 | OI-ARCH-15 | RESOLVED (Project Lead, 2026-12-04) | Trusted wall-clock time. | The host sets time through MGT (IF-17 `utc_set`); on-device SNTP is a MAY and, if built, disabled by default and enabled only by MGT policy. | none |
 | OI-ARCH-16 | RESOLVED (Security Engineer confirmed, SEC 31 v0.2, 2026-12-04) | SEC (31) sub-block names vs ARCH blocks. | CRY = CE + PKA + TRNG + DRBG; KEY = KS + OTP; BOOT = SROM + SCTL. SCTL's signals are IF-28 `sec_ctl`. | none |
-| OI-ARCH-17 | Architect default | TLS 0-RTT and TCP data with SYN. | `FEAT_TFO` is an optional tag; the 0-RTT client is available only with `FEAT_TFO` or after ESTABLISHED. Keys by handle only (EN-ARCH-013 agrees with TLS EN-TLS-142). | Protocol Stack Engineer |
+| OI-ARCH-17 | RESOLVED (v0.12.1) | TLS 0-RTT and TCP data with SYN. | 0-RTT is not in v1 (EN-ARCH-024, TLS EN-TLS-070). `FEAT_TFO` is an XPT-only option for TCP data with SYN (EN-TCP-411) and has no TLS consumer; the earlier "0-RTT client with `FEAT_TFO`" text is withdrawn (Security Engineer, 2026-12-04 20:04 PT). Keys by handle only (EN-ARCH-013 agrees with TLS EN-TLS-142). | Protocol Stack Engineer |
 | OI-ARCH-18 | Architect default | Strap/fuse selection of host interface and PHY `IF_MODE`. | PLT latches `HOST_SEL[1:0]` (00 PCIe, 01 SPI, 10 QSPI, 11 reserved) and `IF_MODE[2:0]` (PHY 10 enumeration) from straps at POR. In lifecycle state production, a programmed OTP strap-override field (lockable, defined by SEC) takes precedence over the pins. The values are readable in a REG status register. Rationale: straps work in bring-up without OTP; OTP stops pin tampering in the field. | Hardware Engineer (13 bring-up table), Security Engineer (OTP map) |
 | OI-ARCH-19 | Architect default | `CELL_SIZE`. Changes the earlier 2048 B assumption. | 256 B with chaining (D-10, Section 7.6). Data ports (DMA, CRY, MAC) MUST accept chained buffers. Rationale: storage efficiency and small-frame floods. | Hardware Engineer (PBM), Security Engineer (CRY scatter-gather) |
 | OI-ARCH-20 | RESOLVED (confirmed by Security Engineer, TLS 30 v0.2, and Hardware Engineer, MEM 13 Section 9.3, 2026-12-04) | Where TLS handshake memory lives. | In control-CPU SRAM, not packet memory: min(`TLS_MAX_HANDSHAKES`, `N_TLS_SESSIONS`) x 24 KiB (TLS 30 Section 16 gives 8 x 24 KiB = 192 KiB as the maximum; 96 KiB at the 4-session default). MEM (13) includes it in DTCM (384 KiB at 8/4; 960 KiB CPU SRAM in total). The hybrid X25519MLKEM768 exchange fits (6,132 B at chain depth 4; Section 7.6). | none |
@@ -1329,7 +1329,7 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-ARCH-40 | OPEN (for Hardware Engineer) | Default and required 10G attach when `FEAT_10G` is on. | EN-ARCH-044 requires at least one of USXGMII (external multi-rate PHY) and XFI/SFI / 10GBASE-R (SFP+ or 10G PHY). PHY 10 today treats 10GBASE-R as the `10G` mode and USXGMII as SHOULD. Confirm whether both must be built, which is the strap default, and whether a parallel XGMII pin interface is ever needed (ARCH says no in v1). | Hardware Engineer (PHY 10) |
 | OI-ARCH-41 | OPEN (for Hardware Engineer) | MDIO IO voltages besides 1.2 V. | A 1.2 V MDIO option is MUST (PDL-12, EN-IFC-038), so a clause 45 10G PHY can attach without an external level shifter. PHY 10 currently lists 1.8 / 2.5 / 3.3 V on `VDDIO_ETH`. Confirm which of those remain required, on the same bank or a second bank, and the default for 1G PHYs. | Hardware Engineer (PHY 10, MEM 13 pinout) |
 | OI-ARCH-42 | Architect default | Follow-up in PHY (10) and MEM (13). | PHY (10) is the external-PHY attach and management requirements specification (no integrated PHY language remains; OI-PHY-01, OI-PHY-06 and OI-PHY-08 are closed by PDL-10..12). MEM (13) Section 17 updates the pinout and package: no MDI balls, xMII + MDIO + `PHY_RST_N` / `PHY_INT_N`, optional 1.2 V MDIO bank, board-level PHY power. | Hardware Engineer |
-| OI-ARCH-43 | OPEN (for the Security Engineer) | Security controls for `FEAT_SHARED_MAC`. | The Project Lead (2026-12-04 19:59 PT) kept SHARED_MAC as an optional, off-by-default, admin-enabled and lockable mode under `FEAT_SHARED_MAC` (CAP_FEAT bit 25), rather than withdrawing it from v1 as OI-SEC-37 / EN-SEC-235 asked. The rationale is single-MAC links (Wi-Fi station mode, switch ports with port security). SEPARATE remains the default and the only mode when the tag is off. Security is writing the required controls; ARCH does not specify them here. This OI asks SEC to publish those controls (privilege, `L2_LOCK`, fragments, ARP/ND, default-deny, relation to shared-IP EN-SEC-235) against the tag, and then to close or narrow OI-SEC-37. | Security Engineer (SEC 31); then MAC 11, REG 40, MGT 42, L3 20, PKT 44 align |
+| OI-ARCH-43 | RESOLVED (v0.12.1) | Security controls for `FEAT_SHARED_MAC`. | The Project Lead (2026-12-04 19:59 PT) kept SHARED_MAC as an optional, off-by-default, admin-enabled and lockable mode under `FEAT_SHARED_MAC` (CAP_FEAT bit 25). Security published the mandatory controls as EN-SEC-238..244 (SEC 31 v0.3.3); EN-SEC-235 is deleted and OI-SEC-37 is resolved. ARCH Section 5.6 points to them; in SHARED mode a steering miss is DROP (EN-SEC-240). Shared IP under separate MACs is unchanged (EN-SEC-239). | MAC 11 (`MISS_ACT` DROP in SHARED), REG 40, MGT 42, L3 20, PKT 44 align |
 
 ---
 

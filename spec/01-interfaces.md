@@ -1,11 +1,11 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.12 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.12.1 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_L2PT`, `FEAT_EEE`, and the rest; `FEAT_TLS12` is deleted). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04 20:00 PT (America/Los_Angeles).
+Last updated 2026-12-04 20:07 PT (America/Los_Angeles).
 
 v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
 urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
@@ -301,8 +301,8 @@ block is TX or host-direction by convention.
 | 0x16-0x1F | future blocks | - | reserved |
 
 Assigned values not already tabled in their owner files: 0x1201 `TLS_REC_AFTER_FATAL` (record discarded after a fatal alert),
-0x1202 `TLS_REC_CLOSED` (record for a closed or freed session), 0x1203 `TLS_EARLY_DATA_REJECTED` (0-RTT data discarded; 0 in
-builds without `FEAT_TFO`); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048).
+0x1202 `TLS_REC_CLOSED` (record for a closed or freed session), 0x1203 `TLS_EARLY_DATA_REJECTED` (reserved; always 0 in
+v1 because 0-RTT is not implemented, TLS EN-TLS-070/226); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048).
 
 **Mapping of existing local codes.** Hardware codes keep their values (they already use this format), except the MAC 11
 packet-path codes, which move from block 0x02 to block 0x06 with the same low byte: 0x0221-0x0224 become 0x0601-0x0604 and
@@ -654,7 +654,7 @@ interface tls_svc version 0.2 {
   // (external PSK object, FEAT_EXT_PSK), opaque tcp_opts (passed to IF-07 open; layout owned by XPT), u32 ticket_lifetime_s.
   channel data_tx : SCE -> TLS stream TlsTx { credits per-session bytes; }
   channel tx_space : TLS -> SCE event TxSpace coalesce;
-  channel data_rx : TLS -> SCE stream TlsRx { credits per-session bytes via rx_credit; }   // plaintext; flags.EARLY for 0-RTT
+  channel data_rx : TLS -> SCE stream TlsRx { credits per-session bytes via rx_credit; }   // plaintext; flags.EARLY reserved, 0 in v1 (no 0-RTT, EN-TLS-070)
   post rx_credit(in SessId s, in u32 bytes);
   event sess_event(SessId s, SessEvt e, u8 tls_code, u8 alert, Status reason); // HANDSHAKE_DONE, ALERT_RX, ALERT_TX, CLOSED, TICKET, KEYUPDATE, ERROR
                                                                    // tls_code = EN_TLS_ERR code (TLS 30 Section 13.1); Status 128 + tls_code (EN-TLS-188)
@@ -1162,4 +1162,4 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-IFC-32 | Architect default (answers SCE OI-SCE-03, multicast part) | UDP multicast membership. | IF-07 v0.3 `mcast` op (join, leave, source filter); XPT refcounts and drives NET through IF-04 `lif_mcast`; PSW device-path multicast membership follows through IF-30 `filter_set`. | Protocol Stack Engineer (TCP 21 / L3 20), Host SW Interface Engineer (API socket options) |
 | OI-IFC-33 | Architect default | Block rename PKT -> PSW (ARCH OI-ARCH-38). | IF-25, IF-30, IF-31 owner block PSW; PKT refers only to spec/44 (packet driver contract). | Hardware Engineer, Verification Engineer |
 | OI-IFC-34 | Architect default (answers the v0.12 PHY rewrite) | IF-01 / IF-02 for an external PHY. | IF-01 v0.2 is the internal adapter-to-MAC stream (W = 64, `time_ns` hook); pin variants and strengths are in the entry and EN-ARCH-044. IF-02 v0.2 adds `phy_id`, `phy_rst_n`, `phy_int_n`, clause 22/45 and the 1.2 V MDIO option (EN-IFC-038). | Hardware Engineer (PHY 10), Host SW Interface Engineer (REG/MGT PHY management), Verification Engineer (xMII and MDIO BFMs, 1.2 V case) |
-| OI-IFC-35 | Architect default | IF-31 SHARED-mode operations under `FEAT_SHARED_MAC`. | SHARED flow entries, SHARED ARP/ND rules and IF-30 `to_host` exist only when the tag is on and the mode is enabled (EN-IFC-033). Security's forthcoming controls (OI-ARCH-43) may add further IF-31 checks; IFC will adopt them in a later revision. | Security Engineer, Hardware Engineer, Protocol Stack Engineer |
+| OI-IFC-35 | Architect default | IF-31 SHARED-mode operations under `FEAT_SHARED_MAC`. | SHARED flow entries, SHARED ARP/ND rules and IF-30 `to_host` exist only when the tag is on and the mode is enabled (EN-IFC-033). Security's controls are EN-SEC-238..244 (SEC 31 v0.3.3); in SHARED mode the steering miss action is DROP (EN-SEC-240), and IF-31 MUST reject TO_HOST as the SHARED miss action. | Security Engineer, Hardware Engineer, Protocol Stack Engineer |

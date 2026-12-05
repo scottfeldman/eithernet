@@ -1,6 +1,6 @@
 # 30 — TLS Engine (TLS)
 
-| Module | TLS | Version | 0.3.2 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
+| Module | TLS | Version | 0.3.3 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | TLS (record layer in RTL, handshake in firmware on the control CPU) |
 | Requirement / open-issue IDs | `EN-TLS-NNN` / `OI-TLS-NN` |
 | Interfaces | Provides IF-08 `tls_svc` (to SCE). Consumes IF-07, IF-09, IF-10, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21. IF-11 (secret plane) and IF-24 (NVM) are used only by KEY and CRY on TLS's behalf (ARCH Section 9 rule 1 and 4); TLS never touches them. |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.10; IFC 01 v0.10; L3 20 v0.6; TCP 21 v0.6; REG 40 v0.4; API 41 v0.2; MGT 42 v0.2; SCE 43 v0.3; PKT 44 v0.1; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3.2 |
-| Last updated | 2026-12-04 (v0.3.2) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.11; IFC 01 v0.11; L3 20 v0.6; TCP 21 v0.6; REG 40 v0.4; API 41 v0.2; MGT 42 v0.2; SCE 43 v0.3; PKT 44 v0.1; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3.3 |
+| Last updated | 2026-12-04 (v0.3.3) |
 | Capacity parameters | `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are build-time parameters (Scott's decision relayed by Project Lead, 2026-12-04; ARCH 00 v0.9 uses the same defaults). Every limit, buffer and table size in this file is stated as a function of them (Section 16); no count is hard-coded. |
 | Decided by Scott (final) | Post-quantum hybrid X25519MLKEM768 is MUST in TLS 1.3, both roles (EN-TLS-210). |
 | Decided by Scott (final, 2026-12-04) | TLS 1.2 is dropped: v1 is TLS 1.3 only (Section 2). Certification: EU CRA compliance plus a FIPS-ready design now, certification later (Section 3.6, SEC Section 17). The FIPS 140-3 boundary is the whole chip, so the TLS 1.3 KDF is a module service (SEC EN-SEC-199). |
@@ -559,7 +559,7 @@ Record receive state machine (per session, in order):
 
 ### 15.2 IF-08 tls_svc (TLS provides)
 
-TLS owns the field layouts of IF-08 (IFC EN-IFC-003). `SessId` is the IFC handle type; the socket-to-session mapping is in SCE.
+IF-08 v0.2 is adopted in IFC 01 v0.11 (`resume_ref`, `psk_id`, `tcp_opts`, `export_keying_material`, `peer_cert`, `sess_event.tls_code`/`alert`, and `abort`; OI-TLS-13 resolved). TLS owns the field layouts of IF-08 (IFC EN-IFC-003). `SessId` is the IFC handle type; the socket-to-session mapping is in SCE.
 
 ```
 type TlsConfig struct {
@@ -668,12 +668,13 @@ IF-08 gaps that remain (not edited in the IFC file): an `abort` op and ticket-li
 | 0x0108 | ERROR | IF-07/08/09 protocol violation (IFC EN-IFC-014) |
 
 - **EN-TLS-195** [MUST] The engine MUST maintain the counters TC-01..TC-20 and emit the events above with the stated severities, and counters MUST NOT depend on or leak secret values. *Ref:* IFC EN-IFC-023; VER DFT-02, OI-VER-05.
+- **EN-TLS-226** [MUST] TLS drop-reason codes on IF-18 / IF-19 MUST use the device-wide `DropCode` values of IFC 01 v0.11 Section 3.12: 0x1201 `TLS_REC_AFTER_FATAL` (a record discarded after a fatal alert), 0x1202 `TLS_REC_CLOSED` (a record for a closed or freed session), and 0x1203 `TLS_EARLY_DATA_REJECTED` (0-RTT data discarded). 0x1203 MUST read 0 in v1 because 0-RTT is not implemented (EN-TLS-070, EN-TLS-175).
 
 ### 15.5 Isolation from the L2 host packet path
 
-Scope change (Project Lead, attributed to Scott, 2026-12-04): v1 adds an L2 packet path that lets a host OS use the device as an ordinary NIC alongside the device stack. The path is not yet in ARCH 00 v0.9 or IFC 01 v0.9 (OI-TLS-24); the security rules are in SEC Section 13.2.
+Scope change (Project Lead, attributed to Scott, 2026-12-04): v1 adds an L2 packet path that lets a host OS use the device as an ordinary NIC alongside the device stack. ARCH 00 v0.11 and IFC 01 v0.11 activate `FEAT_L2PT` and IF-25 (block PSW). The security rules are in SEC Section 13.2.
 
-- **EN-TLS-224** [MUST] TLS sessions and their XPT connections (`owner = TLS`) are device-stack flows: TLS MUST NOT accept ciphertext or any other input from the L2 host path, MUST NOT place plaintext, ciphertext, key handles or session state in any buffer or interface reachable by the L2 host path (TLS_REC, TX, SOCK and CTRL cells are never `L2_HOST` cells, SEC EN-SEC-210), and every TLS-owned connection MUST be entered in the device-stack flow table before its first packet so that the classifier never steers its frames to the host path (SEC EN-SEC-211). *Ref:* SEC EN-SEC-210 to 215. *Verify:* T with the SEC EN-SEC-229 negative tests against live TLS sessions.
+- **EN-TLS-224** [MUST] TLS sessions and their XPT connections (`owner = TLS`) are device-stack flows: TLS MUST NOT accept ciphertext or any other input from the L2 host path, MUST NOT place plaintext, ciphertext, key handles or session state in any buffer or interface reachable by the L2 host path (TLS_REC, TX, SOCK and CTRL cells are never `PKT_RX` or `PKT_TX` cells, SEC EN-SEC-210), and every TLS-owned connection MUST be entered in the device-stack flow table before its first packet so that the classifier never steers its frames to the host path (SEC EN-SEC-211). *Ref:* SEC EN-SEC-210 to 215. *Verify:* T with the SEC EN-SEC-229 negative tests against live TLS sessions.
 
 ### 15.6 TLS snapshot record (answers MGT OI-MGT-03 and VER TF-MGT-03)
 
@@ -822,8 +823,8 @@ Status values follow ARCH 00 Section 12: **RESOLVED**, **PROVISIONAL, pending Sc
 | OI-TLS-10 | RESOLVED | ARCH/IFC not published. | Landed (ARCH/IFC v0.9); names re-keyed to IF IDs (VER TF-TLS-03). | none |
 | OI-TLS-11 | RESOLVED | Host-side "TLS bypass" (host terminates TLS over a raw device TCP socket). | SCE 43 Section 7.2: open a plain TCP socket; no device change. | none |
 | OI-TLS-12 | OPEN | IF-07 asks to XPT: (a) receive and send low-water-mark `setopt`s so TLS is woken once per record (EN-TLS-173); (b) `send` partial-acceptance ownership semantics (EN-TLS-177); (c) `recv` header-first pull of 5 bytes. | Proposed. | Protocol Stack Engineer |
-| OI-TLS-13 | OPEN | IF-08 still lacks an `abort` op and ticket-lifetime control. Section 15.2 now proposes `export_keying_material`, `peer_cert`, `TlsConfig.resume_ref` and `tcp_opts`, and `sess_event.tls_code`/`alert` (answers SCE OI-SCE-03, 04, 06, 07). | Proposed IF-08 v0.2 additions; please adopt in IFC. | Systems Architect |
-| OI-TLS-14 | OPEN | No interface stores credential-set objects (leaf and intermediate certificates, SNI lists, OCSP staples, CRLs). IF-10 has keys and trust anchors only; ARCH Section 9 forbids TLS from reading NVM. | Proposed: public-object ops in IF-10 (`obj_put/get/delete/list`), integrity per SEC EN-SEC-037. | Systems Architect, Security Engineer (SEC OI-SEC-14) |
+| OI-TLS-13 | RESOLVED | IF-08 v0.2 is adopted in IFC 01 v0.11: `abort`, `export_keying_material`, `peer_cert`, `TlsConfig.resume_ref`, `psk_id`, `tcp_opts`, and `sess_event.tls_code`/`alert`. | none | none |
+| OI-TLS-14 | RESOLVED | IF-10 v0.2 (IFC 01 v0.11) adds `obj_put`/`obj_get`/`obj_delete`/`obj_list`; integrity is EN-SEC-037 (SEC OI-SEC-14 resolved). TLS does not read NVM. | none | none |
 | OI-TLS-15 | OPEN | IF-09 gaps for TLS: `verify` takes a digest so Ed25519 (PureEdDSA over the message) is not expressible (Ed25519 is MAY); no requester domain or session tag; no in-place flag; no `hash` abort; no session flush; scatter-gather over 256 B cells (OI-ARCH-19) is stated in SEC EN-SEC-135. | Proposed IF-09 v0.2. | Systems Architect |
 | OI-TLS-16 | OPEN | The record-path IF-07 ops must be bound to the RTL fast path (EN-TLS-187); IF-07 v0.1 allows HW_STREAM or RING but ops are described as FW messages. | Confirm. | Protocol Stack Engineer, Hardware Engineer |
 | OI-TLS-17 | OPEN | PBM accounting. Receive: ARCH 7.2 and TCP EN-TCP-022 have TLS move ciphertext into its TLS_REC RX buffer and post `recv_done` at that point; this needs the moved cells to change pool (SOCK to TLS_REC) without a copy. Transmit: a sealed record handed to XPT stays in the retransmit queue until ACKed; if its cells stay charged to the session's TLS_REC TX buffer a session moves one record per round trip (16,645 B x 8 / 2 ms = 66.6 Mb/s). ARCH EN-ARCH-017 (truesize accounting) vs payload-byte caps in TCP also needs one statement. | Proposed: `recv` and `send` move cell ownership between SOCK and TLS_REC (no copy); TLS_REC TX is staging only. | Systems Architect, Hardware Engineer (PBM), Protocol Stack Engineer |
@@ -841,6 +842,7 @@ Status values follow ARCH 00 Section 12: **RESOLVED**, **PROVISIONAL, pending Sc
 
 | Version | Change |
 |---------|--------|
+| 0.3.3 | ARCH/IFC v0.11: IF-08 v0.2 adopted (OI-TLS-13 resolved); IF-10 credential objects adopted (OI-TLS-14 resolved); new EN-TLS-226 (DropCode 0x1201-0x1203; 0x1203 stays 0 in v1). EN-TLS-224 pool name `PKT_RX`/`PKT_TX`. No v0.1 IDs reused. |
 | 0.3.2 | TCP 21 v0.6 EN-TCP-411 accepted: TFO uncoupled from TLS 0-RTT. OI-TLS-18 resolved for TCP (residual ARCH OI-ARCH-17 and DS 60). No new IDs. |
 | 0.3.1 | Cross-check against API 41 v0.2, MGT 42 v0.2 and SCE 43 v0.3: OI-TLS-26 resolved (`TLS_REQUIRE_PQ` option 35, 0-RTT reserved, `tls.min_version` 0x0304, group order 0x11EC first). No new IDs. |
 | 0.3 | Scott's final FIPS decision: EN-TLS-215 aligned to the whole-chip FIPS 140-3 boundary (SEC EN-SEC-199) and the approved-algorithm table. Section 15.6 fully specifies the 64-byte little-endian TLS_SESSIONS snapshot (MGT id 8, EN-TLS-225; answers VER TF-MGT-03). IDs through EN-TLS-225. No v0.1 IDs reused. |
