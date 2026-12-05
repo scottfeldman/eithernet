@@ -1,0 +1,53 @@
+# Eithernet - Project Charter
+
+Project lead: Project Lead (bot), for Scott Feldman. Repo: github.com/scottfeldman/eithernet
+
+## Goal
+A complete, implementation-ready **specification** (no code) for Eithernet: an edge Ethernet device
+(NIC-class, attaches to a host like a PC NIC or to an embedded MCU/SoC) that terminates the network in
+hardware/firmware and exposes an **L4 interface**: a full TCP/IP stack plus TLS, presented to host software
+as a **socket API** suitable for embedded applications.
+
+The spec must be good enough that, from it alone, a team (or a generator) can produce:
+1. Host software drivers (and the socket library),
+2. A test/verification harness (unit, conformance, integration),
+3. The actual hardware (RTL-ready block specs, register maps, timing, memory).
+
+## Rules
+- **Write no code.** Pseudocode, state tables, packet/descriptor layouts, register tables, and
+  interface signatures in an IDL-style notation are allowed and encouraged. No C/Verilog/Python sources.
+- **Modular architecture.** The device is a set of blocks with **explicit interfaces**. A block talks to
+  another only through a documented interface. Every interface has one owner.
+- **Normative language:** RFC 2119 keywords (MUST, SHOULD, MAY). Every MUST gets a requirement ID.
+- **Requirement IDs:** `EN-<MODULE>-<NNN>`, e.g. `EN-TCP-042`. Verification references these IDs.
+- **Units/endianness:** byte = 8 bits; registers little-endian; network fields big-endian; sizes in bytes
+  unless stated; bit numbering LSB = bit 0.
+- Markdown, one file per module, Mermaid for diagrams. Open questions go in an "Open issues" section
+  at the end of each file with `OI-<MODULE>-<NN>` IDs.
+
+## Module map (initial; the Systems Architect owns changes)
+| ID | Module | File | Owner |
+|----|--------|------|-------|
+| ARCH | System architecture, block diagram, interface conventions, glossary | spec/00-architecture.md | Systems Architect |
+| IFC | Interface definition conventions + internal interface catalog | spec/01-interfaces.md | Systems Architect |
+| PHY | PHY / SerDes / MDIO, link (1G baseline, 10G option) | spec/10-phy.md | Hardware Engineer |
+| MAC | Ethernet MAC, RX/TX pipelines, filtering, VLAN, flow control | spec/11-mac.md | Hardware Engineer |
+| HIF | Host interface: PCIe and SPI/QSPI variants, DMA, queues, interrupts | spec/12-host-interface.md | Hardware Engineer |
+| MEM | On-device memory, buffer manager, clocks/reset/power | spec/13-platform.md | Hardware Engineer |
+| L3 | IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver | spec/20-network-layer.md | Protocol Stack Engineer |
+| TCP | TCP (and UDP) engine, connection table, timers, congestion control | spec/21-transport.md | Protocol Stack Engineer |
+| TLS | TLS 1.3 (1.2 optional) record/handshake engine | spec/30-tls.md | Security Engineer |
+| SEC | Crypto engines, key store, RNG, secure boot, firmware update, threat model | spec/31-security.md | Security Engineer |
+| REG | Register map and device command/mailbox protocol | spec/40-register-map.md | Host Software Interface Engineer |
+| API | Socket API (BSD-like, embedded-friendly), host library contract, driver model | spec/41-socket-api.md | Host Software Interface Engineer |
+| MGT | Configuration, management, telemetry, error handling | spec/42-management.md | Host Software Interface Engineer |
+| VER | Verification plan, test harness architecture, conformance matrix | spec/50-verification.md | Verification Engineer |
+
+## Process
+1. Systems Architect drafts ARCH + IFC first (block diagram, interface catalog, naming). Everyone else
+   starts their modules in parallel against the charter and aligns with ARCH/IFC as it lands.
+2. Each owner writes directly to their file(s) in /workspace/eithernet/spec on the shared computer.
+   Never edit another owner's file; propose changes to its owner via message or in your own Open issues.
+3. When a draft is complete, message Project Lead with a 3-5 line summary and the open issues that
+   need another owner or Scott.
+4. Project Lead reviews for consistency, resolves cross-module conflicts, and publishes to GitHub.

@@ -1,0 +1,961 @@
+# 20 - Network Layer (L3): IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver
+
+| Field | Value |
+|---|---|
+| Module ID | `L3` (requirement IDs `EN-L3-NNN`, open issues `OI-L3-NN`) |
+| File | spec/20-network-layer.md |
+| Owner | Protocol Stack Engineer |
+| Status | DRAFT v0.1 (2026-12-04), not yet reviewed by Project Lead |
+| Depends on | ARCH (spec/00-architecture.md), IFC (spec/01-interfaces.md), MAC (spec/11-mac.md), MEM (spec/13-platform.md), SEC (spec/31-security.md), MGT (spec/42-management.md). None of these existed when this draft was written; every cross-module interface below is **provisional** and is listed in §15 for alignment. |
+| Consumed by | TCP (spec/21-transport.md), API (spec/41-socket-api.md), MGT, VER (spec/50-verification.md) |
+
+## 0. Conventions used in this document
+
+- Normative keywords per RFC 2119/RFC 8174 (MUST, MUST NOT, SHOULD, SHOULD NOT, MAY), as the charter requires. Every
+  MUST has a requirement ID. SHOULD/MAY statements also carry IDs so that VER can trace them.
+- Requirement format: `**EN-L3-NNN** (KEYWORD) text. [trace: RFC xxxx §y]`. The trace tag names the RFC clause (or
+  charter/working assumption) the behavior comes from. "Design" in a trace tag means an Eithernet design choice; the
+  rationale is given inline, and the nearest RFC guidance is cited where one exists.
+- ID blocks: 001-049 general and interfaces; 050-099 IPv4; 100-129 fragmentation/reassembly; 130-179 IPv6;
+  180-219 ARP + neighbor table; 220-269 IPv6 ND, MLD; 270-299 address configuration (SLAAC, IPv4 ACD); 300-339 ICMPv4/v6 + PMTUD;
+  340-379 routing table, destination cache, source address selection; 380-419 DHCPv4; 420-449 DHCPv6;
+  450-499 DNS resolver; 500-529 resource limits; 530-559 security; 560-579 counters and management.
+- Units, endianness, bit numbering per charter: network fields big-endian, sizes in bytes unless stated.
+- Configuration parameters are written `L3.NAME`. Proposed defaults are derived from the Project Lead working
+  assumptions (1GbE baseline, 10GbE option, 64 concurrent sockets baseline, scalable). Byte budgets are **TBD**
+  until MEM publishes a memory budget (OI-L3-01).
+- Diagrams are Mermaid. Pseudocode is language-neutral and non-executable (charter: no code).
+
+## 1. Scope
+
+L3 is the device block that sits between the Ethernet MAC (spec/11-mac.md) and the transport engine
+(spec/21-transport.md). It contains:
+
+1. IPv4 and IPv6 datagram engines (RX validation, demux, TX header build, fragmentation, reassembly).
+2. Neighbor resolution: ARP (IPv4) and Neighbor Discovery (IPv6), sharing one neighbor table model.
+3. ICMPv4 and ICMPv6 (errors, echo, PMTUD inputs, ND/MLD messages carried in ICMPv6).
+4. MLDv2 (required for IPv6 ND solicited-node multicast) and IGMPv3 (optional, for host multicast sockets).
+5. Address configuration: static, DHCPv4 client, IPv4 Address Conflict Detection, IPv6 SLAAC, DHCPv6 client
+   (stateless and stateful).
+6. Routing table (host model), destination cache, source address selection.
+7. DNS stub resolver with a small cache.
+
+Out of scope: forwarding/routing between interfaces (Eithernet is a host, not a router), IPsec (OI-L3-09),
+mDNS/DNS-SD (OI-L3-10), Mobile IP, IPv4 link-local autoconfiguration RFC 3927 (MAY, OI-L3-11).
+
+- **EN-L3-001** (MUST) L3 MUST behave as a host per RFC 1122 and RFC 8504 and MUST NOT forward datagrams that are
+  not addressed to one of its own addresses. [trace: RFC 1122 §3.3.1.6, §3.3.4; RFC 8504 §5; RFC 8200 §1]
+- **EN-L3-002** (MUST) L3 MUST support IPv4 and IPv6 simultaneously (dual stack) on every logical interface, with
+  each family independently enable-able by configuration. [trace: RFC 8504 §1; design]
+- **EN-L3-003** (MUST) A "logical interface" (LIF) is one (port, VLAN) pair delivered by MAC. All per-interface state
+  in this document (addresses, neighbor entries, routes, DHCP/SLAAC state) is scoped to a LIF. Baseline: 1 LIF;
+  maximum `L3.LIF_MAX`. [trace: design; RFC 4007 §6 (zones)]
+
+## 2. Block context
+
+```mermaid
+flowchart TB
+  API["API / host socket library (41)"] --- TCP
+  TLS["TLS engine (30)"] --- TCP
+  TCP["TCP/UDP engine (21)"] -- "l3_deliver / l3_ctl_notify" --- L3
+  TCP -- "l3_send / l3_route_query" --> L3
+  subgraph L3["L3 block (this document)"]
+    IP4["IPv4 engine"]; IP6["IPv6 engine"]; FR["Frag/Reasm"]
+    NBR["Neighbor table (ARP+ND)"]; RT["Routing table + dest cache"]
+    ICMP["ICMPv4/v6 + MLD/IGMP"]; CFG["DHCPv4 / DHCPv6 / SLAAC / ACD"]; DNS["DNS stub resolver"]
+  end
+  L3 -- "mac_tx" --> MAC["MAC (11)"]
+  MAC -- "mac_rx / link events" --> L3
+  L3 -- "buffer alloc/free" --- MEM["Buffer manager (13)"]
+  L3 -- "random bytes" --- SEC["RNG (31)"]
+  L3 -- "config / counters / events" --- MGT["Management (42)"]
+```
+
+DHCP and DNS run as internal clients of the UDP (and, for DNS, TCP) service of the transport block; they consume
+transport resources from a reserved internal pool so that host applications cannot starve them (EN-L3-503).
+
+## 3. Interfaces (provisional, pending IFC)
+
+All interfaces below are written in IDL style. Interface names and handle types will be renamed to match
+spec/01-interfaces.md once it exists (OI-L3-02). Ownership proposal: interfaces whose provider is L3 are owned
+by L3; `mac_rx`, `mac_tx`, `mac_filter` are owned by MAC.
+
+### 3.1 MAC to L3 (receive), owner MAC
+
+```
+// Delivered once per received frame that MAC classified as EtherType 0x0800, 0x0806 or 0x86DD.
+struct mac_rx_meta {
+  u8   lif;            // logical interface (port, VLAN) index
+  u16  ethertype;      // after VLAN tag removal
+  u8   dst_class;      // UNICAST_OURS | BROADCAST | MULTICAST | OTHER (promisc only)
+  u48  src_mac;
+  u8   l3_csum_status; // NONE | IPV4_HDR_OK | IPV4_HDR_BAD
+  u8   l4_csum_status; // NONE | OK | BAD   (hardware checksum, see OI-L3-04)
+  u64  rx_timestamp;   // device time, ns (MEM/clock domain)
+  buf_handle payload;  // L3 header onward, possibly a chain
+}
+void mac_rx(in mac_rx_meta m);
+void mac_link_event(in u8 lif, in link_state s);   // UP | DOWN, speed
+```
+
+### 3.2 L3 to MAC (transmit, filter), owner MAC
+
+```
+struct mac_tx_req {
+  u8 lif; u48 dst_mac; u16 ethertype; u8 pcp;  // 802.1p from socket priority/TC mapping
+  u8 csum_offload;  // NONE | IPV4_HDR | L4_FULL(start, insert_off)  (OI-L3-04)
+  buf_handle frame; // L3 header onward
+  u32 cookie;       // completion correlation
+}
+status mac_tx(in mac_tx_req r);                       // returns OK | QUEUE_FULL | LINK_DOWN
+void   mac_tx_complete(in u32 cookie, in status s);
+status mac_filter_add(in u8 lif, in u48 mcast_mac);  // reference-counted by L3
+status mac_filter_del(in u8 lif, in u48 mcast_mac);
+```
+
+- **EN-L3-004** (MUST) L3 MUST maintain a reference count per multicast MAC address per LIF, and program MAC
+  filters only on 0->1 and 1->0 transitions. Required groups: IPv4 all-hosts 224.0.0.1 (01:00:5e:00:00:01) if
+  IGMP is enabled; IPv6 all-nodes ff02::1 and the solicited-node group ff02::1:ffXX:XXXX of every assigned
+  unicast and anycast address (33:33:xx:xx:xx:xx mapping). [trace: RFC 1112 §6.4; RFC 2464 §7; RFC 4291 §2.7.1, §2.8; RFC 4861 §7.2.1]
+- **EN-L3-005** (MUST) On `LINK_DOWN`, L3 MUST stop transmitting on that LIF, MUST mark all neighbor entries of the
+  LIF STALE, and on the next `UP` MUST restart DAD for all IPv6 addresses, send Router Solicitations, and move the
+  DHCPv4 client to INIT-REBOOT (or INIT if it has no lease). [trace: RFC 4862 §5.4; RFC 4861 §6.3.7; RFC 2131 §3.2; RFC 4436 / RFC 6059 (detecting network attachment, MAY optimize)]
+
+### 3.3 L3 to transport (services), owner L3
+
+```
+typedef u8 af;  // AF4 | AF6
+struct ip_addr { af family; u8 bytes[16]; u32 zone; }   // zone = LIF for link-local scope (RFC 4007)
+
+struct l3_send_req {
+  ip_addr src;  ip_addr dst;  u8 proto;     // 6 TCP, 17 UDP, 1/58 ICMP (internal)
+  u8 tos_tclass; u8 ttl_hlim; u20 flow_label;
+  u8 df_policy;     // DF_SET | DF_CLEAR (IPv4); IPv6 always DF semantics at source
+  u8 frag_allow;    // permit L3 source fragmentation (UDP only; TCP MUST NOT)
+  buf_handle payload;  // transport header + data; transport computes/requests L4 checksum
+  u8 csum_req;         // L4 checksum: COMPUTED | OFFLOAD
+  u32 route_hint;      // dest-cache handle from l3_route_query, 0 = lookup
+}
+status l3_send(in l3_send_req r);  // OK | NO_ROUTE | NO_SRC_ADDR | NEIGH_PENDING_QUEUED | NEIGH_FAILED |
+                                    // MSG_TOO_BIG(pmtu) | NOBUF
+
+struct l3_route_info { u32 route_hint; ip_addr src; u16 pmtu; u8 lif; u16 adv_mss_hint; }
+status l3_route_query(in ip_addr dst, in ip_addr src_or_any, out l3_route_info info);
+
+struct l3_rx_ind { ip_addr src; ip_addr dst; u8 proto; u8 tos_tclass; u8 ttl_hlim; u8 lif;
+                   u8 l4_csum_status; u8 ecn; u64 rx_timestamp; buf_handle payload; u8 was_reassembled; }
+void l3_deliver(in l3_rx_ind ind);   // into transport demux
+
+enum l3_ctl { DEST_UNREACH(code), PKT_TOO_BIG(mtu), TIME_EXCEEDED(code), PARAM_PROBLEM(ptr), SRC_ADDR_GONE };
+struct l3_ctl_ind { l3_ctl type; ip_addr local; ip_addr remote; u8 proto; u16 lport; u16 rport;
+                    u32 seq_or_zero; buf_handle quoted; }
+void l3_ctl_notify(in l3_ctl_ind ind);   // ICMP errors and address events to transport (§10.4)
+
+void l3_addr_event(in ip_addr a, in addr_event e); // ADDED | DEPRECATED | REMOVED | DUPLICATE
+```
+
+- **EN-L3-006** (MUST) `l3_send` for an IPv6 destination or an IPv4 destination with DF set MUST return
+  `MSG_TOO_BIG(pmtu)` instead of fragmenting when the datagram exceeds the destination-cache PMTU and
+  `frag_allow` is false. [trace: RFC 8200 §5; RFC 1191 §3; RFC 8201 §4]
+- **EN-L3-007** (MUST) If neighbor resolution is pending, `l3_send` MUST queue the datagram on the neighbor entry
+  (bounded, EN-L3-187) and return `NEIGH_PENDING_QUEUED`; L3 transmits it when resolution completes or frees it
+  and signals `DEST_UNREACH(host)` via `l3_ctl_notify` when resolution fails. [trace: RFC 1122 §2.3.2.2; RFC 4861 §7.2.2]
+- **EN-L3-008** (MUST) L3 MUST pass to transport the ECN field, TOS/Traffic Class, and receive LIF of each
+  delivered datagram, and MUST allow transport to set them on transmit. [trace: RFC 1122 §3.2.1.6, §4.1.4 (pass TOS/options up); RFC 3168 §5; RFC 8085 §3.1.5]
+- **EN-L3-009** (MUST) L3 MUST deliver ICMP errors relevant to a transport flow via `l3_ctl_notify`, including the
+  quoted transport ports and (for TCP) the quoted sequence number, so that transport can validate them
+  (spec/21 §12). [trace: RFC 1122 §3.2.2, §4.2.3.9; RFC 4443 §2.4(e); RFC 5927 §4]
+
+### 3.4 L3 to API/management (resolver and configuration), owner L3
+
+```
+struct dns_query_req { u32 req_id; string name (<=253); u16 qtype;   // A | AAAA | ANY_ADDR (A+AAAA)
+                       u8 flags; u32 timeout_ms; }
+struct dns_answer { u32 req_id; status s;  // OK | NXDOMAIN | NODATA | SERVFAIL | TIMEOUT | NO_SERVER | BADNAME
+                    u8 n; ip_addr addrs[L3.DNS_MAX_ADDRS]; u32 ttl_s; string canonical_name; }
+void dns_query(in dns_query_req r);  void dns_cancel(in u32 req_id);
+event dns_result(out dns_answer a);
+```
+Configuration objects (addresses, routes, DHCP/SLAAC enables, DNS servers, all `L3.*` parameters) and counters
+(§14) are exposed to MGT; their register/mailbox encoding is owned by REG/MGT (OI-L3-03).
+
+## 4. IPv4
+
+### 4.1 Receive processing
+
+```
+ipv4_rx(m):
+  h = parse(m.payload)
+  if len < 20 or h.version != 4 or h.ihl < 5 or h.ihl*4 > len  -> drop(IN_HDR_ERR)
+  if not (m.l3_csum_status == IPV4_HDR_OK or checksum(h) ok)  -> drop(IN_HDR_ERR)
+  if h.total_length < h.ihl*4 or h.total_length > len          -> drop(IN_HDR_ERR)
+  trim payload to h.total_length                                // link padding
+  if src is martian (EN-L3-055)                                  -> drop(IN_ADDR_ERR)
+  if dst not in {own unicast on LIF, limited bcast, directed bcast of LIF subnet, joined mcast}
+                                                                  -> drop(IN_ADDR_ERR)   // host, no forwarding
+  if h.ihl > 5: process_options(h)                               // §4.3, may drop
+  if h.MF or h.frag_offset != 0: m = reassemble(m) ; if pending -> return   // §5
+  demux on h.protocol: 1 ICMP | 2 IGMP | 6 TCP | 17 UDP | else -> icmp_unreach(PROTO) unless dst is bcast/mcast
+```
+
+- **EN-L3-050** (MUST) L3 MUST validate version, IHL, header checksum and total length of every IPv4 datagram and
+  silently discard datagrams that fail, counting them. [trace: RFC 791 §3.1; RFC 1122 §3.2.1.1, §3.2.1.2]
+- **EN-L3-051** (MUST) L3 MUST accept datagrams addressed to: any of its IPv4 unicast addresses on the receiving
+  LIF (strong host model, EN-L3-342), 255.255.255.255, the directed broadcast of any configured subnet on that LIF,
+  and any multicast group joined on that LIF. All others MUST be silently discarded. [trace: RFC 1122 §3.2.1.3, §3.3.4.2, §3.3.6]
+- **EN-L3-052** (MUST) Datagrams whose protocol number is unsupported and whose destination is unicast MUST elicit
+  ICMP Destination Unreachable code 2 (protocol unreachable), subject to rate limiting (EN-L3-305). [trace: RFC 1122 §3.2.2.1; RFC 792]
+- **EN-L3-053** (MUST) L3 MUST NOT discard a datagram solely because its TTL is 0 or 1 when it is addressed to this
+  host. [trace: RFC 1122 §3.2.1.7]
+- **EN-L3-054** (MUST) L3 MUST ignore the TOS field on receive except to pass it (with ECN bits) to transport. [trace: RFC 1122 §3.2.1.6; RFC 2474 §3; RFC 3168 §5]
+- **EN-L3-055** (MUST) L3 MUST silently discard datagrams whose source address is 0.0.0.0 (except DHCP/IGMP cases
+  explicitly allowed below), a limited/directed broadcast, a multicast address, a 127/8 address received from the
+  wire, or 240/4 (Class E). Source 0.0.0.0 is accepted only for UDP 67->68/68->67 and ACD ARP. [trace: RFC 1122 §3.2.1.3; RFC 6890; RFC 2131 §4.1; RFC 5227 §2.1]
+
+### 4.2 Transmit processing
+
+- **EN-L3-060** (MUST) L3 MUST set IPv4 Version=4, IHL, Total Length, Identification, flags, TTL, Protocol, header
+  checksum, and source/destination per RFC 791. [trace: RFC 791 §3.1]
+- **EN-L3-061** (MUST) Default TTL MUST be configurable (`L3.IPV4_TTL`, default 64) and MUST NOT be 0. [trace: RFC 1122 §3.2.1.7; RFC 1700/IANA guidance (64)]
+- **EN-L3-062** (MUST) The Identification field MUST be unique for (src, dst, protocol) within the maximum datagram
+  lifetime for any datagram that may be fragmented (DF=0). For DF=1 datagrams the ID MAY be any value. ID values
+  MUST NOT be a globally incrementing counter; they MUST be generated per destination-cache entry from a counter
+  initialised from the RNG, or per-datagram from a keyed hash, so they do not leak traffic volume. [trace: RFC 6864 §4.1, §4.2; RFC 7739 §5 (predictable IDs)]
+- **EN-L3-063** (MUST) L3 MUST set DF=1 for all TCP segments (PMTUD, EN-L3-320) and for UDP datagrams whose socket
+  requests DF; otherwise DF=0. [trace: RFC 1191 §3; RFC 8085 §3.2]
+- **EN-L3-064** (MUST) The source address of an outgoing datagram MUST be one of the host's addresses on the
+  outgoing LIF (or 0.0.0.0 only for DHCPDISCOVER/REQUEST in INIT/REBOOTING and ACD probes). [trace: RFC 1122 §3.3.4.2, §3.2.1.3; RFC 2131 §4.1]
+- **EN-L3-065** (MUST) L3 MUST NOT transmit datagrams with a source of 127/8 on the wire and MUST loop back
+  locally-addressed traffic (own unicast addresses, 127/8) internally without involving MAC. [trace: RFC 1122 §3.2.1.3(g); RFC 1122 §3.3.6 (broadcast loopback, SHOULD)]
+- **EN-L3-066** (SHOULD) Locally sent broadcast and multicast datagrams SHOULD be looped back to matching local
+  sockets when the socket option requests multicast loopback (default on). [trace: RFC 1112 §6.1; RFC 1122 §3.3.6]
+
+### 4.3 IPv4 options
+
+- **EN-L3-070** (MUST) L3 MUST parse all IPv4 options on receive, skipping unknown options by their length field,
+  and MUST discard (with ICMP Parameter Problem, pointer to the bad octet) any datagram whose option list is
+  malformed (length < 2 or overrunning IHL). [trace: RFC 791 §3.1 "Options"; RFC 1122 §3.2.1.8; RFC 6274 §3.13]
+- **EN-L3-071** (MUST) Unknown options MUST be ignored silently. [trace: RFC 1122 §3.2.1.8]
+- **EN-L3-072** (MUST) Datagrams carrying Loose or Strict Source Route options addressed to this host MUST be
+  discarded by default (`L3.IPV4_ACCEPT_SRCROUTE` = false). When enabled, L3 MUST NOT forward (EN-L3-001) and MUST
+  pass the recorded route to transport for reversal per RFC 1122. Rationale: RFC 1122 requires hosts to support
+  source route reception; RFC 7126 and RFC 6274 recommend dropping for security. This deviation is listed as OI-L3-12. [trace: RFC 1122 §3.2.1.8(c), §4.2.3.8; RFC 7126 §4.3, §4.4; RFC 6274 §3.13.2.3]
+- **EN-L3-073** (SHOULD) Record Route and Timestamp options SHOULD be accepted and ignored (no processing as a host
+  endpoint). [trace: RFC 1122 §3.2.1.8(d),(e); RFC 7126 §4.5, §4.6]
+- **EN-L3-074** (MUST) Router Alert (option 148) MUST be accepted; L3 sends it only on IGMP messages. [trace: RFC 2113; RFC 3376 §4]
+- **EN-L3-075** (MUST) Except Router Alert on IGMP, L3 MUST NOT originate IPv4 options. The socket API MAY expose
+  setting options in a later revision (OI-L3-13). [trace: design; RFC 1122 §3.2.1.8 (options optional on send)]
+
+## 5. Fragmentation and reassembly policy (IPv4 and IPv6)
+
+### 5.1 Policy summary
+
+| Aspect | IPv4 | IPv6 |
+|---|---|---|
+| TCP source fragmentation | Never (DF=1, MSS clamp) | Never (MSS clamp) |
+| UDP source fragmentation | Allowed if socket permits and size <= `L3.FRAG_TX_MAX` | Allowed if socket permits and size <= `L3.FRAG_TX_MAX` |
+| ICMP errors / ND / MLD | Never fragmented (truncated to fit) | Never fragmented; fragmented ND dropped |
+| Reassembly | Yes, bounded pool | Yes, bounded pool |
+| Overlapping fragments | Drop whole datagram | Drop whole datagram |
+| Reassembly timeout | `L3.REASM_TIMEOUT4` (default 30 s) | 60 s (RFC 8200 fixed) |
+| Max reassembled size (EMTU_R) | `L3.REASM_MAX` | `L3.REASM_MAX` (>= 1500) |
+
+- **EN-L3-100** (MUST) L3 MUST support reassembly of datagrams up to at least 576 bytes (IPv4) and 1500 bytes
+  (IPv6); the configured maximum reassembled size `L3.REASM_MAX` MUST be >= 1500 and defaults to 9216 (supports
+  jumbo-frame peers and 8 KiB UDP datagrams; subject to OI-L3-01). [trace: RFC 1122 §3.3.2 (EMTU_R >= 576); RFC 8200 §5 (>=1500)]
+- **EN-L3-101** (MUST) A reassembly context is keyed by (src, dst, protocol, ID) for IPv4 and (src, dst, ID) for
+  IPv6, plus LIF. [trace: RFC 791 §3.2; RFC 8200 §4.5]
+- **EN-L3-102** (MUST) Any fragment that overlaps a previously received fragment of the same datagram (other than an
+  exact duplicate) MUST cause the entire datagram to be discarded, and further fragments with that key MUST be
+  discarded until the context times out. Exact duplicates MAY be dropped silently. [trace: RFC 8200 §4.5 (incorporates RFC 5722); IPv4: RFC 6274 §4.1 / RFC 1858 §3 (design choice to apply the same rule)]
+- **EN-L3-103** (MUST) IPv6: if the first fragment does not contain the full IPv6 header chain through the upper-layer
+  header, the datagram MUST be discarded and ICMPv6 Parameter Problem code 3 MAY be sent. [trace: RFC 8200 §4.5; RFC 7112 §5]
+- **EN-L3-104** (MUST) IPv6 "atomic fragments" (Fragment header with offset 0 and M=0) MUST be processed in
+  isolation without touching any reassembly context. [trace: RFC 6946 §4; RFC 8200 §4.5]
+- **EN-L3-105** (MUST) If reassembly is not completed within the timeout, the context MUST be freed; if the first
+  fragment (offset 0) had been received, ICMP Time Exceeded code 1 MUST be sent (IPv6) / SHOULD be sent (IPv4),
+  rate-limited. IPv6 timeout is 60 s. IPv4 timeout `L3.REASM_TIMEOUT4` default 30 s, range 5-120 s (RFC 1122
+  recommends 60-120 s; the shorter default is a resource-exhaustion trade-off, OI-L3-12). [trace: RFC 8200 §4.5; RFC 1122 §3.3.2; RFC 792 (Time Exceeded code 1); RFC 4963 §4 (ID wrap at high rate)]
+- **EN-L3-106** (MUST) Reassembly resources MUST be bounded by `L3.REASM_CTX_MAX` concurrent contexts (default 8)
+  and `L3.REASM_BYTES_MAX` total buffered bytes (TBD, OI-L3-01). When a new fragment arrives and either bound is
+  reached, L3 MUST evict the oldest context (counting it as a reassembly failure) rather than drop all new
+  fragments; a per-source cap `L3.REASM_CTX_PER_SRC` (default 2) MUST be enforced. [trace: RFC 1122 §3.3.2 (resource policy implementation-defined); RFC 4963 §5; design (fragment-flood mitigation)]
+- **EN-L3-107** (MUST) Fragments with a non-final fragment payload that is not a multiple of 8, or whose offset+length
+  exceeds 65535 (IPv4 total) / 65535 payload (IPv6), MUST be discarded; IPv6 additionally sends Parameter Problem
+  code 0 per RFC 8200. [trace: RFC 791 §3.2; RFC 8200 §4.5]
+- **EN-L3-108** (MUST) IPv6 and IPv4 tiny fragments: a fragmented IPv4 datagram whose first fragment does not
+  contain the complete transport header (8 bytes UDP, 20 bytes TCP) MUST be discarded. [trace: RFC 1858 §3; RFC 3128]
+- **EN-L3-109** (MUST) Source fragmentation (UDP only, when `frag_allow`) MUST produce fragments no larger than the
+  destination-cache PMTU, with every non-final fragment payload a multiple of 8, and MUST NOT fragment datagrams
+  larger than `L3.FRAG_TX_MAX` (default = `L3.REASM_MAX`); larger requests fail with `MSG_TOO_BIG`. IPv6 fragments
+  carry a Fragment header whose 32-bit ID is unpredictable (keyed hash or per-destination randomized counter). [trace: RFC 791 §3.2; RFC 8200 §4.5, §5; RFC 7739 §5]
+- **EN-L3-110** (MUST NOT) L3 MUST NOT generate IPv6 atomic fragments in response to a PTB with MTU < 1280; it MUST
+  instead use 1280 as the PMTU. [trace: RFC 8021 §4; RFC 8200 §5]
+
+Reassembly insert pseudocode:
+
+```
+reasm_insert(key, frag):
+  ctx = lookup(key) or alloc_ctx(key)       // alloc may evict oldest (EN-L3-106)
+  if ctx.poisoned: drop; return             // after overlap (EN-L3-102)
+  if overlaps(ctx.holes, frag) and not exact_dup: ctx.poisoned = true; free_bufs(ctx); count(REASM_OVERLAP); return
+  if frag.is_last: ctx.total = frag.offset + frag.len
+  if ctx.total and ctx.total > L3.REASM_MAX: free(ctx); count(REASM_TOO_BIG); return
+  insert_sorted(ctx, frag); ctx.bytes += frag.len; global_bytes += frag.len
+  if ctx.total and no_holes(ctx): deliver(concat(ctx)); free(ctx)
+```
+
+## 6. IPv6
+
+### 6.1 Receive processing and extension headers
+
+```
+ipv6_rx(m):
+  if len < 40 or version != 6 or 40 + payload_length > len -> drop(IN_HDR_ERR)
+  trim to 40 + payload_length                            // jumbograms (RFC 2675) unsupported -> payload_length 0 => drop
+  if src is multicast or (src is ::/128 and not ND-DAD/MLD exception) -> drop
+  if dst not in {own unicast/anycast on LIF (incl. tentative only for NS/NA), joined multicast on LIF} -> drop
+  nh = next_header; off = 40; chain_len = 0
+  loop:
+    switch nh:
+      0  (HBH): only allowed immediately after IPv6 header, else ParamProblem code 1; process_options(); 
+      43 (Routing): process_routing()
+      44 (Fragment): reassemble (§5); continue with reassembled datagram
+      60 (DestOpts): process_options()
+      59 (No Next Header): drop silently
+      6, 17, 58: deliver upper layer; return
+      50 ESP / 51 AH: unsupported -> ParamProblem code 1 (pointer to Next Header field); return
+      else: ParamProblem code 1; return
+    chain_len += ext_len; if chain_len > L3.IPV6_EH_CHAIN_MAX or ext count > L3.IPV6_EH_COUNT_MAX -> drop(count)
+```
+
+- **EN-L3-130** (MUST) L3 MUST validate version and payload length and MUST discard IPv6 packets whose Payload
+  Length exceeds the received data. Jumbograms (Payload Length 0 with Jumbo option) are not supported and MUST be
+  discarded. [trace: RFC 8200 §3; RFC 2675 (not implemented)]
+- **EN-L3-131** (MUST) Extension headers MUST be processed strictly in the order they appear. A Hop-by-Hop Options
+  header anywhere other than immediately after the IPv6 header MUST cause discard with ICMPv6 Parameter Problem
+  code 1. [trace: RFC 8200 §4, §4.1]
+- **EN-L3-132** (MUST) Options in HBH and Destination Options headers MUST be processed per the two high-order bits
+  of the option type (skip / discard / discard+ICMP / discard+ICMP-if-not-multicast). Pad1 and PadN MUST be
+  supported; PadN content need not be zero but option runs MUST NOT extend beyond the header. [trace: RFC 8200 §4.2]
+- **EN-L3-133** (MUST) Routing header: if Segments Left = 0, ignore it and continue. If Segments Left != 0 and the
+  type is 0 or unrecognized, discard and send Parameter Problem code 0 pointing at the Routing Type field. RH0 MUST
+  never be processed. Because L3 is a host and never forwards (EN-L3-001), a Routing header with Segments Left != 0
+  of any recognized type MUST also be discarded. [trace: RFC 8200 §4.4; RFC 5095 §3; RFC 8754 §4.3 (SRH, host endpoint not supported)]
+- **EN-L3-134** (MUST) Unrecognized Next Header values (including ESP/AH while IPsec is unsupported) MUST elicit
+  ICMPv6 Parameter Problem code 1 with the pointer at the offending Next Header field. [trace: RFC 8200 §4; RFC 4443 §3.4]
+- **EN-L3-135** (MUST) To bound processing, the total extension-header chain length MUST be limited by
+  `L3.IPV6_EH_CHAIN_MAX` (default 256 bytes) and count by `L3.IPV6_EH_COUNT_MAX` (default 8); packets exceeding
+  either are discarded silently and counted. [trace: RFC 8504 §5.1 (hosts may limit); RFC 9098 §5; RFC 7045 §2]
+- **EN-L3-136** (MUST) L3 MUST NOT originate extension headers other than Fragment (EN-L3-109) and the HBH Router
+  Alert option on MLD reports. [trace: RFC 3810 §5; RFC 2711; design]
+
+### 6.2 IPv6 transmit and addressing
+
+- **EN-L3-140** (MUST) Default Hop Limit is `L3.IPV6_HLIM` (default 64), overridden by a non-zero Cur Hop Limit from
+  RAs. ND and MLD messages use Hop Limit 255 and 1 respectively. [trace: RFC 8200 §3; RFC 4861 §6.3.4; RFC 3810 §5]
+- **EN-L3-141** (SHOULD) The Flow Label SHOULD be set per transport flow from a keyed hash of (src, dst, proto,
+  ports), non-zero, stable for the flow lifetime. [trace: RFC 6437 §3; RFC 6438 (ECMP)]
+- **EN-L3-142** (MUST) L3 MUST support the address types of RFC 4291: link-local (fe80::/10, one per LIF, always),
+  global unicast, unique local (fc00::/7, treated as global scope for routing), multicast, loopback ::1, and the
+  unspecified address. Site-local (fec0::/10) MUST be treated as global unicast with no special semantics. [trace: RFC 4291 §2; RFC 4193; RFC 3879]
+- **EN-L3-143** (MUST) Interface identifiers for SLAAC global and link-local addresses MUST, by default, be generated
+  per RFC 7217 (semantically opaque, stable per prefix), using a secret key from SEC; EUI-64-derived IIDs MAY be
+  enabled by configuration (`L3.IPV6_IID_MODE` = STABLE_PRIVACY | EUI64). [trace: RFC 8064 §3; RFC 7217 §5; RFC 4291 App. A]
+- **EN-L3-144** (MAY) Temporary addresses MAY be supported (`L3.IPV6_TEMPADDR`, default off); when enabled,
+  generation and lifetime rules of RFC 8981 apply. [trace: RFC 8981]
+- **EN-L3-145** (MUST) Link-local destinations without a zone MUST be rejected by `l3_send`/`l3_route_query`
+  unless only one LIF exists. [trace: RFC 4007 §6, §11]
+
+### 6.3 MLDv2 (and IGMP)
+
+- **EN-L3-150** (MUST) L3 MUST implement the MLDv2 host side for all groups it joins, including solicited-node
+  groups (sent for those groups, but EN-L3-151 applies), and MUST interoperate with MLDv1 queriers (compatibility mode). [trace: RFC 8504 §5.10; RFC 3810 §6, §8]
+- **EN-L3-151** (MUST) MLD reports MUST be sent from the link-local address with Hop Limit 1 and a Router Alert option;
+  if no link-local address is yet valid (DAD in progress), the unspecified source is used. ff02::1 is never
+  reported. [trace: RFC 3810 §5, §5.2.13; RFC 4862 §5.4.2]
+- **EN-L3-152** (SHOULD) IGMPv3 host side (with IGMPv2/v1 compatibility) SHOULD be implemented for IPv4 multicast
+  sockets; if IGMP is disabled (`L3.IGMP_ENABLE`=false), joining an IPv4 multicast group MUST fail. [trace: RFC 3376 §5, §7; RFC 1112 Level 2; RFC 1122 §3.3.7 (Level 2 SHOULD)]
+- **EN-L3-153** (MUST) Unsolicited report retransmission: MLDv2/IGMPv3 state-change reports MUST be retransmitted
+  [Robustness Variable] times (default 2) at random intervals within [0, Unsolicited Report Interval] (1 s). [trace: RFC 3810 §6.1, §9.11; RFC 3376 §5.1, §8.11]
+
+## 7. Neighbor table, ARP and IPv6 Neighbor Discovery
+
+### 7.1 Unified neighbor table
+
+ARP (IPv4) and ND (IPv6) share one neighbor table model so that hardware/firmware has one lookup structure and
+one state machine. The ARP cache adopts the ND reachability states; this satisfies RFC 1122's ARP cache-validation
+requirements (§2.3.2.1) with the well-specified ND algorithm.
+
+Entry layout (logical; physical packing owned by MEM/HW, OI-L3-01):
+
+| Field | Size | Notes |
+|---|---|---|
+| lif | 1 | logical interface |
+| family | 1 | AF4 / AF6 |
+| ip | 16 | IPv4 uses first 4 bytes |
+| ll_addr | 6 | MAC address, valid unless INCOMPLETE |
+| state | 1 | INCOMPLETE, REACHABLE, STALE, DELAY, PROBE, (UNREACHABLE optional) |
+| is_router | 1 | IPv6 IsRouter flag; IPv4: set if entry is a default gateway |
+| probes_sent | 1 | |
+| timer_deadline | 4 | ms, device clock |
+| pending_q | handle | bounded queue of datagrams awaiting resolution |
+| static | 1 | administratively configured, never ages |
+
+- **EN-L3-180** (MUST) L3 MUST keep a neighbor table of at most `L3.NBR_MAX` entries (proposed default 64, shared by
+  both families across LIFs; scales with socket count, OI-L3-01) with states and transitions per §7.2. [trace: RFC 4861 §5.1, §7.3.2; RFC 1122 §2.3.2.1 (ARP cache validation)]
+- **EN-L3-181** (MUST) When the table is full and a new entry is needed, L3 MUST evict, in order: (1) a STALE
+  non-router entry with no pending queue, least recently used; (2) an INCOMPLETE entry with the most probes sent;
+  never a static entry or an entry referenced by a default router. If none is evictable, resolution fails with
+  `NOBUF` and the event is counted. [trace: RFC 4861 §11.1 (DoS via cache exhaustion); RFC 6583 §6 (prioritize entries, rate-limit creation); design]
+- **EN-L3-182** (MUST) Static entries MUST be configurable via MGT and never age, never be overwritten by received
+  ARP/ND, and count against `L3.NBR_MAX`. [trace: RFC 1122 §2.3.2.1 (manual entries allowed); design]
+
+### 7.2 Neighbor reachability state machine (ARP and ND)
+
+```mermaid
+stateDiagram-v2
+  [*] --> INCOMPLETE: send needs resolution / queue packet, send solicitation
+  INCOMPLETE --> REACHABLE: solicited reply/NA(S=1)
+  INCOMPLETE --> STALE: unsolicited reply/NA(S=0) or NS with SLLAO
+  INCOMPLETE --> [*]: MAX_MULTICAST_SOLICIT retries exhausted / drop queue, notify DEST_UNREACH
+  REACHABLE --> STALE: ReachableTime expires / or different LL addr in unsolicited NA(O=0)
+  STALE --> DELAY: packet sent to neighbor
+  DELAY --> REACHABLE: upper-layer reachability confirmation or solicited NA
+  DELAY --> PROBE: DELAY_FIRST_PROBE_TIME expires / send unicast solicitation
+  PROBE --> REACHABLE: solicited reply/NA(S=1)
+  PROBE --> [*]: MAX_UNICAST_SOLICIT retries exhausted
+  STALE --> [*]: GC (LRU eviction or L3.NBR_STALE_GC idle)
+```
+
+State table (complete; RFC 4861 Appendix C semantics, applied to ARP as described in the "ARP" column):
+
+| Current | Event | Action | Next |
+|---|---|---|---|
+| (none) | Packet to send | Create entry, queue packet, send multicast NS (ND) / broadcast ARP request (ARP), start RetransTimer | INCOMPLETE |
+| (none) | NS with SLLAO for our address / ARP request for our address | Create entry with LL addr | STALE |
+| (none) | Unsolicited NA / gratuitous ARP for unknown IP | Ignore (do not create) | (none) |
+| INCOMPLETE | Packet to send | Append to pending queue (drop oldest if full, EN-L3-187) | INCOMPLETE |
+| INCOMPLETE | RetransTimer, probes < MAX_MULTICAST_SOLICIT | Resend solicitation | INCOMPLETE |
+| INCOMPLETE | RetransTimer, probes == MAX | Delete; drop queue; ICMP/ctl DEST_UNREACH(addr unreachable) to sources | (none) |
+| INCOMPLETE | NA S=1 / ARP reply | Record LL, send queue | REACHABLE |
+| INCOMPLETE | NA S=0 / NS with SLLAO / ARP request from neighbor | Record LL, send queue | STALE |
+| REACHABLE | ReachableTime expiry | - | STALE |
+| REACHABLE | NA S=1 O=0 different LL | - (keep LL) | STALE |
+| REACHABLE | NA O=1 different LL / ARP from neighbor with different LL | Update LL | STALE (ND); STALE (ARP) |
+| REACHABLE | Upper-layer confirmation (TCP forward progress) | Restart ReachableTime | REACHABLE |
+| STALE | Packet to send | Send using cached LL, start DELAY_FIRST_PROBE_TIME | DELAY |
+| STALE | NA S=1 same LL / ARP reply same LL | Restart ReachableTime | REACHABLE |
+| DELAY | Upper-layer confirmation or NA S=1 | Restart ReachableTime | REACHABLE |
+| DELAY | Timer expiry | Send unicast NS / unicast ARP request, probes=1 | PROBE |
+| PROBE | RetransTimer, probes < MAX_UNICAST_SOLICIT | Resend unicast probe | PROBE |
+| PROBE | RetransTimer, probes == MAX | Delete (or UNREACHABLE per RFC 7048 if enabled); if router, mark router unreachable (§9) | (none) |
+| PROBE | NA S=1 / ARP reply | Record LL | REACHABLE |
+| any | NS/ARP request from neighbor with different LL | Update LL | STALE |
+| any | Link down (EN-L3-005) | - | STALE |
+
+Constants (RFC 4861 §10 values; ARP uses the same values):
+
+| Parameter | Default | Source |
+|---|---|---|
+| `L3.NBR_MAX_MCAST_SOLICIT` | 3 | RFC 4861 §10 |
+| `L3.NBR_MAX_UCAST_SOLICIT` | 3 | RFC 4861 §10 |
+| `L3.NBR_RETRANS_MS` | 1000 (overridden by RA Retrans Timer) | RFC 4861 §6.3.4, §10 |
+| `L3.NBR_BASE_REACHABLE_MS` | 30000 (overridden by RA Reachable Time) | RFC 4861 §6.3.4, §10 |
+| ReachableTime | uniform random in [0.5, 1.5] x BaseReachableTime, re-randomized at least every few hours and on each RA change | RFC 4861 §6.3.2 |
+| `L3.NBR_DELAY_FIRST_PROBE_MS` | 5000 | RFC 4861 §10 |
+| `L3.NBR_PENDING_Q_MAX` | 3 datagrams per entry | RFC 4861 §7.2.2 (SHOULD queue, bounded) |
+| `L3.NBR_STALE_GC_S` | 600 | design (RFC 4861 leaves GC to implementation) |
+
+- **EN-L3-183** (MUST) L3 MUST implement the transitions of the state table above for both ND and ARP. [trace: RFC 4861 §7.3.2, §7.3.3, App. C; RFC 1122 §2.3.2.1]
+- **EN-L3-184** (MUST) Transport MUST be able to signal forward-progress reachability confirmation for a next hop
+  (`l3_nbr_confirm(route_hint)`), which L3 uses as an upper-layer reachability hint. [trace: RFC 4861 §7.3.1]
+- **EN-L3-185** (MUST) Solicitations for an entry MUST NOT be sent more often than once per `L3.NBR_RETRANS_MS` per
+  destination. [trace: RFC 1122 §2.3.2.1 (ARP flood prevention, max 1/s); RFC 4861 §7.2.2]
+- **EN-L3-186** (MAY) RFC 7048 UNREACHABLE state with exponential-backoff retransmission MAY be implemented
+  (`L3.NBR_RFC7048`, default off). [trace: RFC 7048 §3]
+- **EN-L3-187** (MUST) The per-entry pending queue MUST be bounded (`L3.NBR_PENDING_Q_MAX`); on overflow the oldest
+  queued datagram is dropped. [trace: RFC 1122 §2.3.2.2; RFC 4861 §7.2.2]
+
+### 7.3 ARP specifics
+
+- **EN-L3-190** (MUST) L3 MUST implement ARP for Ethernet (hardware type 1, protocol 0x0800, HLEN 6, PLEN 4) and
+  MUST discard ARP packets with other values. [trace: RFC 826; RFC 5227 §1.1]
+- **EN-L3-191** (MUST) ARP receive MUST follow the RFC 826 merge algorithm: if the sender IP is already in the table,
+  update its MAC (subject to EN-L3-182 and the state table); if the target IP is one of our addresses on this LIF,
+  create/update the sender entry and, for a request, send a unicast reply. Entries MUST NOT be created for ARP
+  packets whose target is not us. [trace: RFC 826 "Packet Reception"; RFC 5227 §2.6]
+- **EN-L3-192** (MUST) Requests and replies whose sender MAC equals our own MAC, or whose sender IP is broadcast,
+  multicast, or 0.0.0.0 (except ACD probes, §8.3), MUST NOT update the table. [trace: RFC 5227 §2.1.1, §2.4; RFC 1122 §3.2.1.3]
+- **EN-L3-193** (MUST) Any received ARP (request or reply) whose sender IP equals one of our addresses and whose
+  sender MAC is not ours is an address conflict and MUST be handled per §8.3. [trace: RFC 5227 §2.4]
+- **EN-L3-194** (MUST) On assigning an IPv4 address, L3 MUST announce it with ANNOUNCE_NUM (2) ARP announcements
+  ANNOUNCE_INTERVAL (2 s) apart. [trace: RFC 5227 §2.3]
+- **EN-L3-195** (MUST) Multicast and broadcast IPv4 destinations MUST NOT be resolved via ARP; they map to
+  01:00:5e + low 23 bits and ff:ff:ff:ff:ff:ff respectively. [trace: RFC 1112 §6.4; RFC 1122 §3.3.6]
+
+ARP receive pseudocode:
+
+```
+arp_rx(lif, p):
+  if p.htype!=1 or p.ptype!=0x0800 or p.hlen!=6 or p.plen!=4: drop
+  if p.sha == own_mac(lif): drop
+  acd_check(lif, p)                                 // §8.3; may consume packet
+  if invalid_source(p.spa): drop                    // EN-L3-192
+  merged = false
+  e = nbr_lookup(lif, AF4, p.spa)
+  if e and not e.static: nbr_event(e, p.op==REPLY ? ARP_REPLY : ARP_FROM_NEIGH, p.sha); merged = true
+  if p.tpa in own_addrs(lif):
+     if not merged: nbr_create(lif, AF4, p.spa, p.sha, STALE)
+     if p.op == REQUEST: send unicast ARP reply (sha=own, spa=p.tpa, tha=p.sha, tpa=p.spa)
+```
+
+### 7.4 IPv6 Neighbor Discovery specifics
+
+- **EN-L3-220** (MUST) L3 MUST implement the host side of ND: Router Solicitation, Router Advertisement processing,
+  Neighbor Solicitation/Advertisement, Redirect processing, address resolution and NUD. [trace: RFC 4861 §2.3, §6.3, §7, §8; RFC 8504 §5.4]
+- **EN-L3-221** (MUST) Every received ND message MUST be validated per RFC 4861 (IP Hop Limit 255, ICMP code 0,
+  ICMP checksum, length, option lengths > 0, message-specific checks: RA source link-local, NS target not
+  multicast, NA target not multicast, NA with S=1 not to multicast destination, Redirect from link-local
+  current first-hop router). Invalid messages MUST be silently discarded. [trace: RFC 4861 §6.1.2, §7.1.1, §7.1.2, §8.1]
+- **EN-L3-222** (MUST) ND messages that arrive in IPv6 fragments MUST be discarded (except Certification Path
+  messages, which are not supported). [trace: RFC 6980 §5]
+- **EN-L3-223** (MUST) NS for address resolution MUST be sent to the solicited-node multicast address of the
+  target with a Source Link-Layer Address option (unless source is ::); NUD probes are unicast. [trace: RFC 4861 §7.2.2, §7.3.3]
+- **EN-L3-224** (MUST) L3 MUST answer NS for any of its assigned (non-tentative) unicast or anycast addresses with an
+  NA (S=1 when the NS source is not ::; O=1 for unicast, O=0 for anycast; R=0; TLLAO included when the NS was
+  multicast). NS with source :: (DAD) is answered with an NA to ff02::1. [trace: RFC 4861 §7.2.4]
+- **EN-L3-225** (MUST) Router Solicitations: on LIF enable/link-up, after a random delay in [0, 1 s], send up to
+  MAX_RTR_SOLICITATIONS (3) RSs at RTR_SOLICITATION_INTERVAL (4 s), then SHOULD continue with RFC 7559 exponential
+  backoff (MAX_RT 3600 s) until an RA is received. Source is a valid link-local, or :: without SLLAO while
+  link-local is tentative. [trace: RFC 4861 §6.3.7; RFC 7559 §2]
+- **EN-L3-226** (MUST) RA processing MUST update: default router list (Router Lifetime; 0 removes), Cur Hop Limit,
+  Reachable Time, Retrans Timer, link MTU (MTU option, accepted only if 1280 <= MTU <= link MTU from MAC), prefix
+  list (PIO with L=1), SLAAC (PIO with A=1, §8.1), RDNSS/DNSSL options, Route Information Options (if
+  `L3.IPV6_RIO_ENABLE`), and the M/O flags that trigger DHCPv6 (§12). [trace: RFC 4861 §6.3.4; RFC 4191 §3 (RIO, MAY); RFC 8106 §5.3.1; RFC 4862 §5.5.3]
+- **EN-L3-227** (MUST) Redirect messages MUST be accepted only if all RFC 4861 §8.1 checks pass; accepted redirects
+  update the destination cache (not the routing table) and set the target neighbor entry to STALE if a TLLAO is
+  present and differs or the entry is new. `L3.ACCEPT_REDIRECTS6` (default true) allows disabling. [trace: RFC 4861 §8.1, §8.3]
+- **EN-L3-228** (MUST) Unknown ND options MUST be skipped silently; options with length 0 MUST cause the whole message
+  to be discarded. [trace: RFC 4861 §4.6, §6.1, §7.1]
+- **EN-L3-229** (MUST) Per-LIF counts of default routers (`L3.DEFRTR_MAX`, default 4), prefixes (`L3.PREFIX_MAX`,
+  default 8), RDNSS servers (`L3.RDNSS_MAX`, default 3) and RIO routes (`L3.RIO_MAX`, default 4) MUST be bounded; new
+  entries beyond the bound are ignored and counted (existing entries are refreshed normally). [trace: RFC 6583 §6; RFC 8106 §5.3.1 (bounded list, MAX_RDNSS); RFC 4191 §3.1 (route limits)]
+
+## 8. Address configuration
+
+### 8.1 IPv6 SLAAC and DAD
+
+Address states:
+
+```mermaid
+stateDiagram-v2
+  [*] --> TENTATIVE: form address (link-local at LIF up, global on PIO A=1)
+  TENTATIVE --> PREFERRED: DAD succeeds (no NS/NA conflict after DupAddrDetectTransmits x RetransTimer)
+  TENTATIVE --> DUPLICATE: NA for address, or NS (src ::) for address from another node
+  PREFERRED --> DEPRECATED: preferred lifetime expires
+  DEPRECATED --> PREFERRED: PIO refresh with non-zero preferred lifetime
+  DEPRECATED --> [*]: valid lifetime expires (INVALID, removed)
+  PREFERRED --> [*]: valid lifetime expires
+  DUPLICATE --> TENTATIVE: (RFC 7217 only) regenerate with DAD_Counter+1, up to IDGEN_RETRIES
+  DUPLICATE --> [*]: give up / report to MGT
+```
+
+- **EN-L3-270** (MUST) On LIF enable, L3 MUST form a link-local address (fe80::/64 + IID per EN-L3-143) and perform
+  DAD on it before use. [trace: RFC 4862 §5.3, §5.4]
+- **EN-L3-271** (MUST) DAD MUST send `L3.DAD_TRANSMITS` (default 1) NS from :: to the solicited-node group of the
+  tentative address, after joining that group, with a random delay in [0, MAX_RTR_SOLICITATION_DELAY=1 s] before
+  the first NS on interface start; the address is a duplicate if an NA for it arrives, or an NS (from ::) for it
+  arrives that is not a loopback of our own NS. [trace: RFC 4862 §5.1, §5.4.2, §5.4.3, §5.4.4]
+- **EN-L3-272** (SHOULD) L3 SHOULD include a Nonce option in DAD NS and use it to detect looped-back NS. [trace: RFC 7527 §4]
+- **EN-L3-273** (MUST) Tentative addresses MUST NOT be used as a source (except :: for DAD/MLD) and MUST NOT
+  accept packets other than NS/NA for that address. Optimistic DAD is not used (OI-L3-14). [trace: RFC 4862 §5.4; RFC 4429 (not adopted)]
+- **EN-L3-274** (MUST) On DAD failure of a link-local address derived from EUI-64, IPv6 on that LIF MUST be disabled
+  and MGT notified; with RFC 7217 IIDs, L3 MUST retry with DAD_Counter+1 up to IDGEN_RETRIES (3), then disable. [trace: RFC 4862 §5.4.5; RFC 7217 §6]
+- **EN-L3-275** (MUST) For each PIO with A=1, prefix length 64 (other lengths ignored for SLAAC on Ethernet), and
+  preferred <= valid lifetime, L3 MUST form one address, apply the RFC 4862 §5.5.3(e) "two-hour rule" when
+  updating the valid lifetime of an existing address, and MUST ignore PIOs for link-local prefixes. [trace: RFC 4862 §5.5.3; RFC 2464 §4 (/64 IID length)]
+- **EN-L3-276** (MUST) Deprecated addresses MUST remain usable for existing transport connections and incoming
+  traffic, but MUST NOT be chosen as source for new connections when a preferred address is available; on address
+  removal L3 MUST emit `l3_addr_event(REMOVED)` and transport aborts connections bound to it (spec/21 §11). [trace: RFC 4862 §5.5.4; RFC 6724 §5 Rule 3]
+- **EN-L3-277** (MUST) Static IPv6 addresses configured via MGT MUST also undergo DAD. [trace: RFC 4862 §5.4]
+
+### 8.2 IPv4 static configuration
+
+- **EN-L3-280** (MUST) Each LIF MUST support at least one statically configured IPv4 address/prefix and default
+  gateway; `L3.IPV4_ADDR_MAX` (default 2) addresses per LIF. [trace: RFC 1122 §3.3.1.1, §3.3.1.6; design]
+
+### 8.3 IPv4 Address Conflict Detection (ACD)
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| IDLE | Address candidate (static or DHCPACK) | wait rand(0, PROBE_WAIT=1 s) | PROBING |
+| PROBING | timer, probes < PROBE_NUM (3) | ARP probe (spa=0, tpa=cand), next in rand(PROBE_MIN=1, PROBE_MAX=2 s) | PROBING |
+| PROBING | ANNOUNCE_WAIT (2 s) after last probe, no conflict | bind address, announce | ANNOUNCING |
+| PROBING | ARP with spa==cand (any op), or probe with tpa==cand from other MAC | abandon (DHCP: send DHCPDECLINE) ; conflicts++ | IDLE / FAILED |
+| ANNOUNCING | 2 announcements, 2 s apart | - | BOUND |
+| BOUND | conflicting ARP (spa==ours, sha!=ours), no conflict within DEFEND_INTERVAL (10 s) | send one announcement (defend) | BOUND |
+| BOUND | second conflict within DEFEND_INTERVAL | stop using address, notify MGT/DHCP, transport aborts | IDLE |
+
+- **EN-L3-285** (MUST) L3 MUST perform RFC 5227 probing before using any IPv4 address (static or DHCP); `L3.ACD_ENABLE`
+  default true. [trace: RFC 5227 §2.1; RFC 2131 §2.2, §4.4.1 (SHOULD probe)]
+- **EN-L3-286** (MUST) After MAX_CONFLICTS (10) conflicts, further probe attempts MUST be rate limited to one per
+  RATE_LIMIT_INTERVAL (60 s). [trace: RFC 5227 §2.1.1]
+- **EN-L3-287** (MUST) Conflict defense in BOUND state MUST follow the table (defend once per DEFEND_INTERVAL,
+  `L3.ACD_POLICY` = DEFEND_ONCE (default) | ALWAYS_DEFEND (static addresses) | GIVE_UP). [trace: RFC 5227 §2.4]
+
+## 9. Routing table, destination cache, source address selection
+
+### 9.1 Routing table (host)
+
+Entry: { lif, family, prefix, prefix_len, gateway (or ON_LINK), metric, origin (STATIC | DHCP | RA_PIO | RA_DEFRTR |
+RA_RIO | DHCP_OPT121), preference (IPv6 High/Med/Low), expiry }.
+
+- **EN-L3-340** (MUST) L3 MUST maintain a routing table of at most `L3.ROUTE_MAX` entries (default 16) per device,
+  populated from static config, DHCPv4 (Router option 3, Classless Static Route option 121), RA PIO with L=1
+  (on-link prefixes), RA default routers, and optionally RA RIO. [trace: RFC 1122 §3.3.1; RFC 4861 §5.1, §6.3.4; RFC 3442; RFC 4191]
+- **EN-L3-341** (MUST) Next-hop determination MUST use longest-prefix match, then lowest metric, then (IPv6) router
+  preference and reachability; for IPv6 default routers L3 MUST prefer routers that are not known unreachable
+  and round-robin over unreachable ones. [trace: RFC 1122 §3.3.1.1-§3.3.1.4; RFC 4861 §5.2, §6.3.6; RFC 4191 §3.2]
+- **EN-L3-342** (MUST) L3 MUST implement the strong host model: a datagram is accepted only on the LIF that owns its
+  destination address, and is sent only on the LIF that owns its source address. [trace: RFC 1122 §3.3.4.2 (strong ES model); RFC 8028 §3]
+- **EN-L3-343** (MUST) When DHCPv4 option 121 is present, L3 MUST ignore option 3 (Router) and use the option 121
+  routes (including its default route, if any). [trace: RFC 3442 p.5]
+- **EN-L3-344** (MUST) IPv6 destinations matching no on-link prefix and with no default router MUST fail with
+  NO_ROUTE (not be assumed on-link). [trace: RFC 4943; RFC 4861 §5.2]
+- **EN-L3-345** (SHOULD) When multiple IPv6 default routers advertise different prefixes, L3 SHOULD select the next
+  hop whose RA advertised the prefix of the chosen source address. [trace: RFC 8028 §3.2]
+
+Next-hop pseudocode:
+
+```
+route_query(dst, src_hint):
+  dc = destcache_lookup(dst, zone)
+  if dc and dc.valid and (src_hint == ANY or dc.src == src_hint): return dc
+  if dst is link-local or multicast: nh = dst; lif = zone_or_fail
+  else:
+    r = lpm(dst, constraint: src_hint==ANY or r.lif owns src_hint)       // EN-L3-342
+    if not r: return NO_ROUTE
+    nh = (r.gateway == ON_LINK) ? dst : r.gateway; lif = r.lif
+  src = (src_hint == ANY) ? select_source(dst, lif) : src_hint            // §9.3
+  if not src: return NO_SRC_ADDR
+  dc = destcache_insert(dst, zone, nh, lif, src, pmtu = link_mtu(lif))  // may evict, EN-L3-350
+  return dc
+```
+
+### 9.2 Destination cache
+
+- **EN-L3-350** (MUST) L3 MUST maintain a destination cache (`L3.DESTCACHE_MAX`, proposed default 128 = 2 x the 64
+  socket baseline) mapping destination -> {next hop, LIF, source, PMTU, PMTU timestamp, IPv4 ID state, redirect
+  flag}. Entries referenced by active connections (`refcount > 0`) MUST NOT be evicted; others are LRU-evicted. [trace: RFC 4861 §5.1, §5.2; RFC 1191 §5; RFC 8201 §5.2]
+- **EN-L3-351** (MUST) Destination-cache entries MUST be invalidated on route change, redirect, neighbor deletion
+  of a router, and address removal; transport handles via `route_hint` MUST then revalidate. [trace: RFC 4861 §5.2, §8.3; RFC 1122 §3.3.1.2]
+- **EN-L3-352** (MUST) ICMPv4 Redirects (code 0, 1) MUST be accepted only from the current first-hop gateway for
+  that destination and only if the new gateway is on-link; they update the destination cache. `L3.ACCEPT_REDIRECTS4`
+  default true. L3 MUST NOT send Redirects. [trace: RFC 1122 §3.2.2.2, §3.3.1.2; RFC 1812 §5.2.7.2 (host never sends)]
+
+### 9.3 Source address selection
+
+- **EN-L3-360** (MUST) For IPv6 (and IPv4 where applicable via the IPv4-mapped policy rows), source selection MUST
+  apply RFC 6724 §5 rules 1-8 (same address, scope, avoid deprecated, home address n/a, outgoing interface, matching
+  label, prefer temporary per `L3.IPV6_TEMPADDR`, longest matching prefix). [trace: RFC 6724 §5]
+- **EN-L3-361** (MUST) The resolver/API destination-ordering function (RFC 6724 §6) MUST be provided to the API block
+  via `l3_sort_destinations(list)`, using the default policy table of RFC 6724 §2.1, configurable via MGT. [trace: RFC 6724 §2.1, §6; RFC 8305 §4]
+
+## 10. ICMPv4, ICMPv6 and Path MTU Discovery
+
+### 10.1 ICMPv4
+
+- **EN-L3-300** (MUST) L3 MUST implement ICMPv4 Echo Reply in response to Echo Request addressed to its unicast
+  address, returning the identical data and identifier/sequence. `L3.ICMP_ECHO_ENABLE` default true. [trace: RFC 792; RFC 1122 §3.2.2.6]
+- **EN-L3-301** (SHOULD) Echo Requests sent to broadcast or multicast addresses SHOULD be silently discarded
+  (`L3.ICMP_ECHO_BCAST` default false). [trace: RFC 1122 §3.2.2.6 (MAY ignore); RFC 2644 (smurf)]
+- **EN-L3-302** (MUST) L3 MUST generate Destination Unreachable codes 2 (protocol) and 3 (port, on behalf of UDP via
+  transport request), and Time Exceeded code 1 (reassembly). It MUST NOT generate Source Quench, Redirect, Router
+  Advertisement or deprecated types (Information/Address Mask). [trace: RFC 1122 §3.2.2.1, §3.2.2.4; RFC 6633 §3 (Source Quench deprecated); RFC 6918]
+- **EN-L3-303** (MUST) L3 MUST NOT send an ICMP error in response to: an ICMP error, a datagram to a broadcast or
+  multicast address (except Parameter Problem/PTB rules for IPv6, §10.2), a link-layer broadcast, a non-initial
+  fragment, or a datagram whose source does not identify a single host. [trace: RFC 1122 §3.2.2; RFC 1812 §4.3.2.7]
+- **EN-L3-304** (MUST) ICMPv4 errors MUST include the IP header and at least the first 8 bytes of the offending
+  datagram, and SHOULD include as much as fits in 576 bytes total. [trace: RFC 792; RFC 1812 §4.3.2.3; RFC 1122 §3.2.2]
+- **EN-L3-305** (MUST) ICMP error generation (v4 and v6) MUST be rate-limited by a token bucket
+  (`L3.ICMP_ERR_RATE`, default 100/s burst 10, per device; and per-destination `L3.ICMP_ERR_RATE_DST` default 10/s). [trace: RFC 1812 §4.3.2.8; RFC 4443 §2.4(f)]
+- **EN-L3-306** (MUST) Received ICMPv4 errors (Dest Unreachable, Time Exceeded, Parameter Problem) MUST be matched to
+  the transport flow using the quoted header and passed to transport via `l3_ctl_notify`; unknown types MUST be
+  silently discarded. Received Source Quench MUST be ignored. [trace: RFC 1122 §3.2.2, §3.2.2.3, §4.2.3.9; RFC 6633 §3]
+- **EN-L3-307** (MAY) RFC 4884 extended ICMP (multi-part) MAY be parsed; the extension MUST NOT affect matching. [trace: RFC 4884 §5]
+
+### 10.2 ICMPv6
+
+- **EN-L3-310** (MUST) L3 MUST implement all ICMPv6 error and informational messages required of hosts: Destination
+  Unreachable (codes 0-6 receive; generate 1 admin? no; generate 4 port via transport), Packet Too Big (receive),
+  Time Exceeded code 1 (generate), Parameter Problem codes 0-3 (generate/receive), Echo Request/Reply. [trace: RFC 4443 §3, §4; RFC 8504 §5.2]
+- **EN-L3-311** (MUST) L3 MUST NOT generate ICMPv6 errors in response to: ICMPv6 errors or redirects, packets to
+  multicast destinations (except PTB, and Parameter Problem code 2 for unrecognized option with high bits 10), link-layer
+  multicast/broadcast (same exceptions), or packets whose source is unspecified, multicast or anycast. [trace: RFC 4443 §2.4(e)]
+- **EN-L3-312** (MUST) ICMPv6 errors MUST include as much of the invoking packet as fits without the error exceeding
+  1280 bytes. [trace: RFC 4443 §2.4(c)]
+- **EN-L3-313** (MUST) Unknown ICMPv6 error types MUST be passed to transport as a generic error; unknown
+  informational types MUST be silently discarded. [trace: RFC 4443 §2.4(a),(b)]
+- **EN-L3-314** (MUST) Echo Requests to a unicast address MUST be answered (`L3.ICMP6_ECHO_ENABLE` default true);
+  to a multicast address, answered only if `L3.ICMP6_ECHO_MCAST` (default false). [trace: RFC 4443 §4.2; RFC 8504 §5.2]
+- **EN-L3-315** (MUST) The ICMPv6 checksum including the pseudo-header MUST be verified on receive and computed on
+  transmit. [trace: RFC 4443 §2.3; RFC 8200 §8.1]
+
+### 10.3 Path MTU discovery (L3 part)
+
+The PMTU estimate lives in the destination cache; transport consumes it (MSS clamp, PLPMTUD, spec/21 §9).
+
+- **EN-L3-320** (MUST) L3 MUST implement classical PMTUD for IPv4 and IPv6: on a valid Packet Too Big / Frag Needed
+  (code 4) message, the destination-cache PMTU MUST be reduced to the reported MTU (never increased by an ICMP),
+  floored at `L3.PMTU_MIN4` (default 576; RFC 1191 suggests 68 minimum, see EN-L3-322) and 1280 (IPv6). [trace: RFC 1191 §3, §6.1; RFC 8201 §4, §5]
+- **EN-L3-321** (MUST) An ICMPv4 Frag Needed with Next-Hop MTU = 0 MUST be handled using the RFC 1191 plateau table
+  (next lower plateau below the quoted Total Length). [trace: RFC 1191 §5, §7]
+- **EN-L3-322** (MUST) PTB messages MUST be validated before use: quoted source is ours, quoted flow matches an
+  existing transport flow (transport validates TCP sequence numbers, spec/21), and reported MTU < current PMTU.
+  PMTU MUST NOT be reduced below `L3.PMTU_MIN4`; a smaller report sets PMTU to `L3.PMTU_MIN4` and clears DF for that
+  destination only if transport permits (UDP), otherwise relies on PLPMTUD. [trace: RFC 5927 §7; RFC 8201 §5.2, §6; RFC 1191 §6.1 (68-byte min)]
+- **EN-L3-323** (MUST) A reduced PMTU MUST be aged: L3 MUST attempt an increase (reset to link MTU) no sooner than
+  `L3.PMTU_AGE_S` (default 600 s) after the last reduction. [trace: RFC 1191 §6.3; RFC 8201 §4]
+- **EN-L3-324** (MUST) PMTU changes MUST be signaled to transport for all flows using the destination
+  (`l3_ctl_notify(PKT_TOO_BIG(mtu))`). [trace: RFC 1191 §6.2; RFC 8201 §5.2]
+
+### 10.4 Error delivery to transport
+
+- **EN-L3-330** (MUST) L3 MUST map ICMP errors to `l3_ctl` types and indicate soft vs hard: Dest Unreachable
+  net/host/proto/port (v4 codes 0,1,2,3; v6 codes 0,3,4) and Time Exceeded are soft for established TCP (spec/21),
+  Parameter Problem and admin-prohibited are reported with their codes for transport policy. [trace: RFC 1122 §3.2.2.1, §4.2.3.9; RFC 5461 §4; RFC 4443 §3.1]
+
+## 11. DHCPv4 client
+
+### 11.1 State machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> INIT: no lease
+  [*] --> INIT_REBOOT: stored lease (link up / reboot)
+  INIT --> SELECTING: send DHCPDISCOVER after rand(1..10 s) (first only)
+  SELECTING --> REQUESTING: collect DHCPOFFER(s), choose, send DHCPREQUEST (server-id, requested-ip)
+  REQUESTING --> CHECKING: DHCPACK
+  REQUESTING --> INIT: DHCPNAK / retries exhausted
+  CHECKING --> BOUND: ACD (§8.3) no conflict
+  CHECKING --> INIT: conflict / send DHCPDECLINE, wait 10 s
+  INIT_REBOOT --> REBOOTING: send DHCPREQUEST (requested-ip, no server-id)
+  REBOOTING --> CHECKING: DHCPACK
+  REBOOTING --> INIT: DHCPNAK or no reply
+  BOUND --> RENEWING: T1 expires / unicast DHCPREQUEST to server
+  RENEWING --> BOUND: DHCPACK
+  RENEWING --> REBINDING: T2 expires / broadcast DHCPREQUEST
+  REBINDING --> BOUND: DHCPACK
+  RENEWING --> INIT: DHCPNAK / stop using address
+  REBINDING --> INIT: DHCPNAK or lease expires / stop using address
+  BOUND --> [*]: admin release / send DHCPRELEASE
+```
+
+State table:
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| INIT | start | new xid (RNG); delay rand(1,10) s on first boot; broadcast DISCOVER | SELECTING |
+| SELECTING | OFFER (xid, chaddr match) | record; after first offer + `L3.DHCP4_OFFER_WAIT_MS` (default 0: take first) choose | REQUESTING |
+| SELECTING | retrans timer | rebroadcast DISCOVER, backoff | SELECTING |
+| REQUESTING | ACK | validate (§11.2), start ACD | CHECKING |
+| REQUESTING | NAK | discard offer | INIT |
+| REQUESTING | retrans exhausted (`L3.DHCP4_REQ_RETRIES` = 4) | - | INIT |
+| CHECKING | ACD conflict | DECLINE, wait 10 s | INIT |
+| CHECKING | ACD ok | configure address, routes, DNS, MTU; set T1/T2/lease timers; persist lease (if NVM, OI-L3-08) | BOUND |
+| BOUND | T1 | unicast REQUEST (ciaddr set) | RENEWING |
+| RENEWING | ACK | update lease | BOUND |
+| RENEWING | T2 | broadcast REQUEST | REBINDING |
+| REBINDING | lease expiry | remove address (l3_addr_event REMOVED) | INIT |
+| RENEWING/REBINDING | NAK | remove address | INIT |
+| any bound-like | link up after down | REQUEST w/o server-id (INIT-REBOOT) | REBOOTING |
+| BOUND | admin release | unicast RELEASE | (idle) |
+
+- **EN-L3-380** (MUST) The DHCPv4 client MUST implement the RFC 2131 client state machine as above, including
+  INIT-REBOOT for a remembered lease. [trace: RFC 2131 §4.4, Fig. 5]
+- **EN-L3-381** (MUST) Retransmission MUST use an initial timeout of 4 s doubling up to 64 s, each randomized by
+  +/-1 s; in RENEWING/REBINDING, retransmit at half the remaining time to T2/lease expiry, minimum 60 s. [trace: RFC 2131 §4.1, §4.4.5]
+- **EN-L3-382** (MUST) `xid` MUST be generated from the SEC RNG per transaction; responses with mismatched xid or
+  chaddr MUST be discarded. [trace: RFC 2131 §4.1, §4.4.1; RFC 5452-style spoof resistance (design)]
+- **EN-L3-383** (MUST) T1 defaults to 0.5 x lease and T2 to 0.875 x lease when options 58/59 are absent; if
+  T1 >= T2 or T2 >= lease, the defaults MUST be used. [trace: RFC 2131 §4.4.5]
+- **EN-L3-384** (MUST) The client MUST send a Client Identifier (option 61) of type 255 (IAID + DUID) using the same
+  DUID as DHCPv6, and MUST accept replies echoing it. [trace: RFC 4361 §6.1; RFC 6842 §3]
+- **EN-L3-385** (MUST) The Parameter Request List (option 55) MUST include 1, 3, 6, 15, 26, 28, 51, 54, 58, 59, 119,
+  121; and 108 when IPv6 is enabled and `L3.DHCP4_V6ONLY` is true. [trace: RFC 2132 §3.3, §3.5, §3.8, §3.17, §5.1, §5.3, §9.3, §9.11, §9.12; RFC 3397 (opt 119); RFC 3442 (opt 121); RFC 8925 (opt 108)]
+- **EN-L3-386** (MUST) The broadcast flag MUST be 0 (the device can receive unicast IP before configuration); the
+  device MUST accept unicast DHCPOFFER/ACK to its chaddr with yiaddr as destination before the address is bound. [trace: RFC 2131 §4.1, §3.1 item 3; RFC 1542 §3.1.1]
+- **EN-L3-387** (MUST) MTU option 26 MUST be applied as the LIF IPv4 MTU only if 576 <= value <= MAC link MTU. [trace: RFC 2132 §5.1 (min 68); RFC 1122 §3.3.3 (576); design (floor)]
+- **EN-L3-388** (MAY) The anonymity profile MAY be enabled (`L3.DHCP_ANON`, default off). [trace: RFC 7844 §3]
+- **EN-L3-389** (MUST) DHCPv4 MUST run over a reserved internal UDP endpoint on port 68 (EN-L3-503) and MUST
+  validate that responses come from port 67. [trace: RFC 2131 §4.1]
+
+### 11.2 Lease validation
+
+- **EN-L3-390** (MUST) An ACK MUST be rejected (treated as NAK-less failure, DECLINE not sent) if yiaddr is 0.0.0.0,
+  broadcast, multicast, loopback, or the subnet mask is non-contiguous, or the lease time option is absent. [trace: RFC 2131 §4.3.1 (server MUST include lease time); RFC 1122 §3.3.1.1 / §3.2.1.3; design]
+
+## 12. DHCPv6 client
+
+DHCPv6 runs when RA M flag = 1 (stateful: IA_NA + other config) or O flag = 1 (stateless: Information-request),
+or by configuration `L3.DHCP6_MODE` = AUTO (follow RA flags, default) | STATEFUL | STATELESS | OFF. IA_PD (prefix
+delegation) is not applicable to a host and is not supported.
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| IDLE | M=1 seen | delay rand(0, SOL_MAX_DELAY=1 s), Solicit (Rapid Commit if `L3.DHCP6_RAPID`) | SOLICIT |
+| SOLICIT | Advertise(pref 255) or SOL_TIMEOUT window ends with Advertise | choose highest preference | REQUEST |
+| SOLICIT | Reply with Rapid Commit | bind | BOUND |
+| SOLICIT | retrans (IRT 1 s, MRT SOL_MAX_RT 3600 s, honour SOL_MAX_RT option) | resend | SOLICIT |
+| REQUEST | Reply with IA_NA addresses | DAD each address (§8.1) | BOUND |
+| REQUEST | Reply NoAddrsAvail / REQ_MAX_RC (10) exceeded | - | SOLICIT |
+| BOUND | T1 | Renew (IRT 10 s, MRT 600 s) | RENEW |
+| RENEW | Reply | update lifetimes | BOUND |
+| RENEW | T2 | Rebind (IRT 10 s, MRT 600 s) | REBIND |
+| REBIND | valid lifetimes all expire | remove addresses | SOLICIT |
+| BOUND | link up after down | Confirm (IRT 1 s, MRT 4 s, MRD 10 s) | CONFIRM |
+| CONFIRM | Reply Success / no Reply after MRD | - | BOUND |
+| CONFIRM | Reply NotOnLink | remove addresses | SOLICIT |
+| BOUND | DAD failure on assigned address | Decline (IRT 1 s, MRC 4) | SOLICIT |
+| IDLE | O=1 (and M=0) seen | Information-request (IRT 1 s, MRT 3600 s) | INFO |
+| INFO | Reply | apply DNS etc.; refresh after Information Refresh Time (default 86400 s, min 600 s) | INFO (wait) |
+| BOUND | admin release | Release (IRT 1 s, MRC 4) | IDLE |
+
+- **EN-L3-420** (MUST) The DHCPv6 client MUST implement Solicit/Advertise/Request/Reply, Renew, Rebind, Confirm,
+  Release, Decline and Information-request exchanges as tabled, with the RFC 8415 retransmission algorithm
+  (RT = 2*RTprev + RAND*RTprev, RAND in [-0.1, +0.1], bounded by MRT/MRC/MRD). [trace: RFC 8415 §15, §18.2, §7.6]
+- **EN-L3-421** (MUST) Messages MUST be sent from the link-local address to ff02::1:2 UDP port 547, listening on 546;
+  transaction IDs MUST be random per transaction (SEC RNG). [trace: RFC 8415 §7.1, §7.2, §8, §16.1]
+- **EN-L3-422** (MUST) The client MUST use a DUID stable across reboots: DUID-LL from the factory MAC by default
+  (`L3.DUID_TYPE` = LL | UUID | EN), shared with DHCPv4 (EN-L3-384). [trace: RFC 8415 §11.4, §11.5; RFC 4361 §6.1]
+- **EN-L3-423** (MUST) The client MUST request (Option Request Option) DNS Recursive Name Server (23), Domain Search
+  List (24), SOL_MAX_RT (82), INF_MAX_RT (83) and Information Refresh Time (32, stateless only). [trace: RFC 8415 §21.7, §21.23, §21.24, §21.25; RFC 3646 §3, §4]
+- **EN-L3-424** (MUST) Addresses from IA_NA MUST be subject to DAD and installed as /128 (on-link determination from
+  RA PIO only). [trace: RFC 8415 §18.2.10.1; RFC 5942 §4]
+- **EN-L3-425** (MUST) Reconfigure messages MUST be ignored unless Reconfigure Key authentication is supported;
+  baseline does not support it (OI-L3-15). [trace: RFC 8415 §18.2.11, §20.4]
+
+## 13. DNS stub resolver
+
+### 13.1 Function
+
+The resolver serves `dns_query` requests from the API block (getaddrinfo-style) and internal clients. It is a
+non-recursive stub (RD=1) using configured recursive servers. It does not validate DNSSEC.
+
+Server list sources (merged, precedence high to low): static MGT config, DHCPv6 option 23, RA RDNSS, DHCPv4 option 6;
+at most `L3.DNS_SERVERS_MAX` (default 4).
+
+### 13.2 Query state per request
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| NEW | dns_query | validate name; special names (EN-L3-457); cache lookup | DONE (hit) / QUERYING |
+| QUERYING | (start) | for each qtype (A and/or AAAA, in parallel), for each name candidate (search list), send UDP query to server[i] | QUERYING |
+| QUERYING | valid UDP response, TC=0 | cache; follow CNAME (<= 8) | DONE / next candidate |
+| QUERYING | valid UDP response, TC=1 | retry same question over TCP to same server | QUERYING_TCP |
+| QUERYING | timeout (`L3.DNS_TIMEOUT_MS`=2000) | next server; after all servers, repeat up to `L3.DNS_ATTEMPTS`=2 | QUERYING / DONE(TIMEOUT) |
+| QUERYING | SERVFAIL/REFUSED/FORMERR | next server (FORMERR with EDNS: retry once without EDNS) | QUERYING |
+| QUERYING | NXDOMAIN | negative cache; next search-list candidate or DONE(NXDOMAIN) | QUERYING / DONE |
+| QUERYING_TCP | response / error | as UDP | DONE / QUERYING |
+| any | dns_cancel or overall `timeout_ms` | release sockets | DONE(cancelled/TIMEOUT) |
+
+Response acceptance pseudocode:
+
+```
+dns_accept(q, pkt, from):
+  if from.addr != q.server or from.port != 53 or to.port != q.src_port: drop     // RFC 5452 §9.1
+  h = parse_header(pkt); if h.id != q.id or h.QR != 1 or h.opcode != 0: drop
+  if question(pkt) != (q.name (case-insensitive), q.qtype, IN): drop
+  parse answers with compression-pointer loop guard (pointer must point strictly backward, <= 32 hops)
+  ignore records outside answer section's CNAME chain for q.name (bailiwick: stub accepts only answer chain)
+  return rcode, answers, min(ttl over chain, L3.DNS_TTL_MAX)
+```
+
+- **EN-L3-450** (MUST) The resolver MUST construct standard queries (opcode 0, RD=1, one question, class IN) for A
+  and AAAA, and parse responses including name compression. [trace: RFC 1035 §4.1, §4.1.4; RFC 1034 §5.3.1; RFC 3596 §2]
+- **EN-L3-451** (MUST) Each query MUST use a random 16-bit ID and a random UDP source port (allocated via the
+  transport ephemeral-port allocator, spec/21 EN-TCP ephemeral port requirements), both from the SEC RNG. [trace: RFC 5452 §9.2, §10; RFC 6056 §3]
+- **EN-L3-452** (MUST) Responses MUST be accepted only if source address and port, destination port, ID and question
+  section all match (case-insensitive name). [trace: RFC 5452 §4.1, §9.1]
+- **EN-L3-453** (MUST) Truncated (TC=1) responses MUST be retried over TCP; TCP queries use a 2-byte length prefix. [trace: RFC 7766 §5, §6.2; RFC 1035 §4.2.2; RFC 1123 §6.1.3.2]
+- **EN-L3-454** (SHOULD) Queries SHOULD carry an EDNS(0) OPT record advertising a UDP payload size of
+  `L3.DNS_EDNS_UDP` (default 1232) with DO=0; on FORMERR/NOTIMP the query is retried once without OPT. [trace: RFC 6891 §6.2.5, §7; RFC 9715 §3]
+- **EN-L3-455** (MUST) Name validation: total length <= 253 characters in text form (255 octets wire), each label
+  1-63 octets; names failing validation return BADNAME without network traffic. [trace: RFC 1035 §2.3.4; RFC 1123 §2.1; RFC 2181 §11]
+- **EN-L3-456** (MUST) The resolver MUST cache positive answers for min(TTL, `L3.DNS_TTL_MAX` default 86400 s) and
+  negative answers (NXDOMAIN, NODATA) for min(SOA MINIMUM, SOA TTL, `L3.DNS_NEG_TTL_MAX` default 300 s) in a cache
+  of `L3.DNS_CACHE_MAX` entries (default 32, LRU). TTL 0 answers MUST NOT be cached. [trace: RFC 1035 §7.4; RFC 2181 §8; RFC 2308 §3, §5]
+- **EN-L3-457** (MUST) "localhost" and names under ".localhost." MUST resolve to 127.0.0.1 / ::1 without network
+  queries; ".invalid." MUST return NXDOMAIN locally. [trace: RFC 6761 §6.3, §6.4]
+- **EN-L3-458** (MUST) For ANY_ADDR requests, A and AAAA queries MUST be issued in parallel and answered together
+  (or after `L3.DNS_RESOLUTION_DELAY_MS` default 50 ms if AAAA arrives first and A is pending), with addresses ordered
+  by `l3_sort_destinations` (EN-L3-361). Connection racing itself is an API-block function. [trace: RFC 8305 §3, §4]
+- **EN-L3-459** (SHOULD) Search list (from DHCPv4 option 119, DHCPv6 option 24, RA DNSSL, or MGT) SHOULD be applied to
+  names with fewer than `L3.DNS_NDOTS` (default 1) dots, and never to names ending in '.'. [trace: RFC 1535 §4 (search-list hazards); RFC 3397; RFC 8106 §5.2; design]
+- **EN-L3-460** (MUST) The AD bit in responses MUST NOT be reported to applications as validation (not validating). [trace: RFC 4035 §4.9.3; RFC 6840 §5.7]
+- **EN-L3-461** (MUST) Concurrent outstanding resolver requests MUST be bounded by `L3.DNS_INFLIGHT_MAX` (default 4);
+  excess requests are queued up to `L3.DNS_QUEUE_MAX` (default 8) and beyond that fail with NOBUF. [trace: design; RFC 5452 §9.3 (limit duplicate outstanding queries)]
+- **EN-L3-462** (SHOULD) Identical outstanding questions SHOULD be coalesced into one network query. [trace: RFC 5452 §9.3]
+
+## 14. Resource limits and exhaustion behavior
+
+Proposed defaults are derived from the working assumptions (1GbE baseline, 64 sockets). Byte budgets are TBD
+pending MEM (OI-L3-01). Every parameter is runtime-readable via MGT; "build-time" parameters size hardware
+tables, "runtime" ones may be lowered at runtime.
+
+| Parameter | Default | Kind | Exhaustion behavior | Req |
+|---|---|---|---|---|
+| `L3.LIF_MAX` | 1 (option: 4 for VLANs) | build | config rejected | EN-L3-003 |
+| `L3.NBR_MAX` | 64 | build | evict per EN-L3-181, else NOBUF | EN-L3-180 |
+| `L3.NBR_PENDING_Q_MAX` | 3 per entry | runtime | drop oldest | EN-L3-187 |
+| `L3.ROUTE_MAX` | 16 | build | new route ignored, counted, MGT event | EN-L3-340 |
+| `L3.DESTCACHE_MAX` | 128 | build | LRU evict unreferenced; else l3_route_query NOBUF | EN-L3-350 |
+| `L3.DEFRTR_MAX` / `PREFIX_MAX` / `RDNSS_MAX` / `RIO_MAX` | 4 / 8 / 3 / 4 per LIF | build | ignore new | EN-L3-229 |
+| `L3.IPV4_ADDR_MAX` / `L3.IPV6_ADDR_MAX` | 2 / 8 per LIF (LL + 7) | build | ignore new PIO/IA_NA addr, counted | EN-L3-280, EN-L3-275 |
+| `L3.MCAST_GROUPS_MAX` | 16 per LIF (incl. solicited-node) | build | join fails ENOBUFS | EN-L3-004 |
+| `L3.REASM_CTX_MAX` | 8 | build | evict oldest | EN-L3-106 |
+| `L3.REASM_BYTES_MAX` | TBD (proposal 32 KiB) | build | evict oldest | EN-L3-106 |
+| `L3.REASM_MAX` | 9216 | runtime | drop datagram | EN-L3-100 |
+| `L3.DNS_CACHE_MAX` | 32 | build | LRU | EN-L3-456 |
+| `L3.DNS_INFLIGHT_MAX` / `DNS_QUEUE_MAX` | 4 / 8 | build | queue / NOBUF | EN-L3-461 |
+| Internal UDP endpoints | 2 per LIF (DHCPv4, DHCPv6) + `DNS_INFLIGHT_MAX` | build | reserved, never exhausted by host | EN-L3-503 |
+| Internal TCP connections | 1 (DNS over TCP) | build | TC answer returned as SERVFAIL | EN-L3-503 |
+
+- **EN-L3-500** (MUST) Every L3 table and queue MUST be bounded by a parameter in the table above; no L3 code path
+  may allocate unbounded memory in response to received traffic. [trace: RFC 6583 §6; RFC 4861 §11.1; design]
+- **EN-L3-501** (MUST) Each exhaustion event MUST increment a dedicated counter and (rate-limited, at most 1/s per
+  type) raise an MGT event. [trace: design; RFC 4293 (IP-MIB discard counters, informative)]
+- **EN-L3-502** (MUST) Receive-path buffer shortage at L3 MUST result in drop-and-count of the incoming datagram,
+  never in blocking the MAC RX pipeline. [trace: design; RFC 1122 §1.2.2 (robustness)]
+- **EN-L3-503** (MUST) L3-internal clients (DHCPv4, DHCPv6, DNS) MUST use transport endpoints from a reserved pool not
+  counted against the host-visible socket limit. [trace: design; working assumption "64 concurrent sockets"]
+
+## 15. Security considerations
+
+- **EN-L3-530** (MUST) All random values used by L3 (IPv4 ID seeds, IPv6 fragment IDs, flow-label key, RFC 7217
+  secret, DHCP xid/DUID-UUID, DNS ID and port, ND/ACD jitter) MUST come from the SEC CSPRNG interface. [trace: RFC 4086 §1; RFC 7739 §5; RFC 5452 §10]
+- **EN-L3-531** (MUST) L3 MUST NOT create neighbor entries from unsolicited NA or gratuitous ARP for unknown
+  addresses (limits cache poisoning/exhaustion). [trace: RFC 4861 §7.2.5; RFC 826; RFC 6583 §6]
+- **EN-L3-532** (MUST) ND messages MUST be accepted only with Hop Limit 255 (off-link spoofing defense). [trace: RFC 4861 §6.1, §7.1; RFC 3756 §4]
+- **EN-L3-533** (MUST) All received TLVs (IPv4 options, IPv6 extension headers/options, ND options, DHCP options,
+  DNS records) MUST be bounds-checked against the containing length before use; a malformed element causes discard
+  of the message (or, for DHCP, of the option if the option is self-contained). [trace: RFC 6274 §3; RFC 8200 §4; RFC 2131 §4.1; RFC 1035 §4.1]
+- **EN-L3-534** (MUST) Martian and spoofed-source filtering per EN-L3-055 and EN-L3-130 MUST apply before any state
+  change. [trace: RFC 1122 §3.2.1.3; RFC 6890]
+- **EN-L3-535** (SHOULD) Neighbor-entry creation for INCOMPLETE state SHOULD be rate-limited
+  (`L3.NBR_NEW_RATE`, default 50/s) to mitigate off-link scanning of large IPv6 subnets. [trace: RFC 6583 §6.2]
+- Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (no SEND/RFC 3971 support),
+  rogue DHCP/RA servers, DNS spoofing by on-path attackers (no DNSSEC validation, no DoT/DoH; OI-L3-06), and ICMP
+  attacks against transport (mitigated in spec/21 via RFC 5927 checks). These are reported to the Security Engineer
+  via OI-L3-07.
+
+## 16. Counters and management
+
+- **EN-L3-560** (MUST) L3 MUST maintain per-LIF, per-family 64-bit counters modelled on IP-MIB ipSystemStats:
+  InReceives, InHdrErrors, InAddrErrors, InUnknownProtos, InTruncatedPkts, InDiscards, InDelivers, OutRequests,
+  OutNoRoutes, OutDiscards, OutFragReqds, OutFragCreates, ReasmReqds, ReasmOKs, ReasmFails, plus ICMP in/out per
+  type, neighbor-resolution failures, DAD/ACD conflicts, DHCP state transitions, DNS queries/timeouts/cache hits,
+  and every exhaustion counter of §14. Encoding is owned by MGT/REG. [trace: RFC 4293 §5 (ipSystemStatsTable, icmpMsgStatsTable); design]
+- **EN-L3-561** (MUST) Address, route, lease and DAD/ACD events MUST be reported to MGT as asynchronous events. [trace: design; RFC 4862 §5.4.5 (manual intervention on DAD failure)]
+
