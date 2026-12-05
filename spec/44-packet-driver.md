@@ -21,7 +21,7 @@ not repeat:
 | Topic | Owner document |
 |---|---|
 | L2 registers, `L2_ADMIN` opcodes, classifier and egress-filter encoding, privilege split | REG 40 Section 4.6, Sections 9.3 and 10.8 |
-| Descriptor and completion bit layouts, DMA engine, SPI window layout | HIF 12 (Hardware Engineer; not yet written, OI-PKT-02) |
+| Descriptor and completion bit layouts, DMA engine, SPI window layout | HIF 12 v0.4 Section 11 (Hardware Engineer); alignment items OI-PKT-02 |
 | Security requirements of the host path (isolation, DMA, anti-spoofing, fair share) | SEC 31 Section 13.2 (EN-SEC-210 to 229) |
 | Path configuration keys, counters, audit, reset levels, firmware update | MGT 42 Sections 4.10, 5, 6, 8, 10 |
 | Socket library, transport abstraction (`EnTransport`), privileged path | API 41 Sections 3 and 9 |
@@ -148,8 +148,10 @@ Sequence (after the DO reached `STATE` = RUN, MGT 42 Section 3):
 
 ### 5.2 Descriptor content required from HIF 12
 
-REG and PKT do not define bit layouts. HIF 12 is expected to define TX and RX descriptors and their completions with at least
-the content below (OI-PKT-02), and no field may carry a device-internal address (SEC EN-SEC-224).
+REG and PKT do not define bit layouts; HIF 12 v0.4 Section 11.2 defines them (16-byte TX descriptor, 16-byte TX
+completion, 16-byte RX buffer descriptor, 32-byte RX completion, separate completion rings with phase bit). The table is
+the content PKT relies on; HIF 11.2 covers it except as listed in OI-PKT-02. No field may carry a device-internal
+address (SEC EN-SEC-224).
 
 | Descriptor | Host writes | Device writes back |
 |---|---|---|
@@ -363,9 +365,9 @@ IF-25 `l2pt` is reserved in IFC v0.9. The L2 path needs IF-25 to define (OI-PKT-
 | ID | Issue | Proposed resolution | Owner |
 |---|---|---|---|
 | OI-PKT-01 | ARCH v0.9 and IFC v0.9 still say the L2 path is out of v1 (`FEAT_L2PT` reserved, IF-25 reserved, OI-ARCH-09/OI-IFC-07 resolved "out"), contradicting Scott's later scope change. | Flip `FEAT_L2PT` to a v1 tag (no new `FEAT_L2` tag needed; its meaning matches) and define IF-25 per Section 12; add the `L2_HOST` pool to ARCH Section 7.6 sizing (also SEC OI-SEC-29). | Systems Architect |
-| OI-PKT-02 | HIF 12 (descriptor and completion layouts, SPI window layout for DEV rings and buffer slots, DMA engine) does not exist yet. | Content per Section 5.2; REG 40 only defines registers and commands. | Hardware Engineer |
-| OI-PKT-03 | Completion indication: descriptor write-back with phase bit versus `HEAD` register only; on SPI write-back costs bus time. | PCIe: write-back with phase (authoritative), `HEAD` as a hint; SPI: `HEAD` authoritative. | Hardware Engineer |
-| OI-PKT-04 | RSS hash function, key size and indirection; number of rings (1..4) per build. | Toeplitz, 40-byte key, 64-entry indirection table, configured by `L2_ADMIN` (new parameters when defined). | Hardware Engineer |
+| OI-PKT-02 | HIF 12 v0.4 Section 11 appeared during this revision; differences to reconcile: (a) HIF uses separate completion rings with completion-head doorbells at 0x1300 + 8q / 0x1304 + 8q, while REG 40 v0.4 has `L2_xXR_HEAD` and no completion-ring base in L2_RING_SETUP; (b) HIF allows up to 16 + 16 queues (default 4 + 4), REG 4 + 4; (c) HIF RX buffer >= 2048 B, REG >= 256 B; (d) HIF TX descriptor `ADDR` = DMEM address on SPI, which conflicts with SEC EN-SEC-224 (use window offset or slot index); (e) HIF requests tags `FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO` while REG reports these as `L2_OFFLOAD_CAP` bits under `FEAT_L2PT`; (f) HIF TX completion reports anti-spoof drops as `PERMISSION` (matches OI-PKT-05). | REG 40 next revision adopts (a) (completion ring base and vector in L2_RING_SETUP, completion-head doorbells at 0x1300/0x1304), (b) with `L2_RING_CAP` 4-bit fields extended, (c) HIF value; HIF to change (d); ARCH to decide (e). | Hardware Engineer, Systems Architect |
+| OI-PKT-03 | Completion indication: HIF 12 v0.4 uses completion rings with a phase bit; REG 40 v0.4 also exposes `L2_xXR_HEAD`. | Completion ring with phase is authoritative (HIF 11.2); `HEAD` is informative; see OI-PKT-02 (a). | Hardware Engineer |
+| OI-PKT-04 | RSS: HIF 12 v0.4 proposes Toeplitz with a 128-entry indirection table in MAC (`FEAT_RSS` requested). | Adopt HIF; key and indirection table configured by new `L2_ADMIN` parameters in REG 40 next revision. | Hardware Engineer |
 | OI-PKT-05 | Whether the TX completion should report "dropped by egress filter" (gives the host an oracle of the filter state) or plain success. | Report it (the host is trusted to configure; it already knows the filter). | Security Engineer |
 | OI-PKT-06 | Linux mapping (auxiliary bus between DO and PD) and a reference PD are informative; the project has no host OS owner. | Keep informative here; Project Lead to decide whether a reference driver is a v1 deliverable. | Project Lead |
 | OI-PKT-07 | SPI/QSPI L2 throughput expectation (Section 11.2) is a rough estimate. | Hardware Engineer to confirm with HIF 12 window timing. | Hardware Engineer |

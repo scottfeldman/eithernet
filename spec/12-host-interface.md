@@ -1,6 +1,6 @@
 # 12 - Host Interface: PCIe and SPI/QSPI Transports, Queues, DMA, Interrupts (HIF)
 
-| Module | HIF | Version | 0.3 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, REG, SCE, MEM, MAC, SEC, VER |
+| Module | HIF | Version | 0.4 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, REG, SCE, MEM, MAC, SEC, VER |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Field | Value |
@@ -10,7 +10,7 @@
 | Block | HIF (ARCH 00 §3.2) |
 | Interfaces owned | IF-13 `hif_sce`, IF-23 `hif_irq` |
 | Interfaces consumed | IF-14 `hif_reg` (REG), IF-16 `buf` (PBM), IF-25 `l2pt` (MAC, packet path; activation pending in IFC, OI-HIF-01), IF-17, IF-18, IF-19, IF-20, IF-21, IF-26 |
-| Aligned with | ARCH v0.9, IFC v0.9, REG (40) v0.2, SCE (43) v0.2, MEM (13) v0.3, MAC (11) v0.4, VER (50) v0.5 |
+| Aligned with | ARCH v0.9, IFC v0.9, REG (40) v0.2, SCE (43) v0.2, MEM (13) v0.4, MAC (11) v0.5, VER (50) v0.5 |
 | Last updated | 2026-12-04 |
 
 ## 0. Conventions
@@ -29,7 +29,8 @@ activated), `FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO` requested (OI-HIF
 ## 1. Overview and scope
 
 HIF attaches the device to one embedded or PC host through exactly one active transport, selected by the `HOST_SEL`
-strap at POR (MEM 13 §10.1): PCIe Gen3 x1 endpoint (`FEAT_PCIE`), or an SPI (1-bit) / QSPI (4-bit) target
+strap at POR (MEM 13 §10.1): a PCIe endpoint (`FEAT_PCIE`) whose generation and width are the build parameters
+`PCIE_GEN` / `PCIE_LANES` (EN-HIF-146; v1 baseline Gen3 x1 at 1G), or an SPI (1-bit) / QSPI (4-bit) target
 (`FEAT_QSPI`). Both transports are on the one die (ARCH EN-ARCH-015). Above the transport, HIF implements one queue
 engine (REG 40 §7) with identical behaviour for both (EN-IFC-028):
 
@@ -55,7 +56,7 @@ Out of scope: register layouts and command semantics (REG 40), socket semantics 
 ```mermaid
 flowchart LR
   subgraph TRANS["Transport front ends"]
-    PCIE["PCIe Gen3 x1 endpoint<br/>PHY, DL, TL, config space<br/>(rst_hif_n domain)"]
+    PCIE["PCIe endpoint<br/>PCIE_GEN / PCIE_LANES<br/>PHY, DL, TL, config space<br/>(rst_hif_n domain)"]
     SPI["SPI / QSPI target<br/>framing, CRC, wait tokens"]
   end
   DEC["Host access decoder<br/>regs -> IF-14, doorbells,<br/>MSI-X/PBA, WIN"]
@@ -386,16 +387,34 @@ PERM_STICKY and `SPI_STATUS.LAST_ERR_ADDR`.
 
 ### 7.1 Link and configuration space
 
+PCIe generation and width are build parameters, tied to `FEAT_10G`:
+
+| Build | `PCIE_GEN` | `PCIE_LANES` | Line rate | Role |
+|---|---|---|---|---|
+| v1 baseline (no `FEAT_10G`, 1G) | 3 | 1 | 8 GT/s x1 | required default |
+| `FEAT_10G` | 3 | 2 | 8 GT/s x2 | required for a 10G build |
+| `FEAT_10G` alternative | 4 | 1 | 16 GT/s x1 | allowed alternative to Gen3 x2 |
+
+A `FEAT_10G` build MUST NOT use Gen3 x1. Lane 1 pins exist only when `PCIE_LANES` = 2 (12 §16.1, MEM 13 §17.1).
+The parameters are reported in `HIF_CAP` and `PLT_BUILD_CFG`.
+
+- **EN-HIF-146** [MUST] Every `FEAT_PCIE` build MUST implement the (`PCIE_GEN`, `PCIE_LANES`) pair of the table
+  above: Gen3 x1 when `FEAT_10G` is absent; Gen3 x2 when `FEAT_10G` is present, or Gen4 x1 as the allowed
+  alternative. The device MUST train and operate at the built generation and width, remaining backward compatible
+  to lower generations (and to x1 if built as x2), and MUST report the parameters in `HIF_CAP` and
+  `PLT_BUILD_CFG`. *Ref:* Project Lead 2026-12-04 (OI-HIF-07 closed); ARCH EN-ARCH-004. *Verify:* build-configuration
+  review; DFT-12 readout; PCIe compliance at the built rate and width.
+
 | Item | Value |
 |---|---|
-| Link | PCIe Base 4.0 compliant endpoint, Gen3 (8 GT/s) x1, backward compatible to Gen1/Gen2; polarity inversion; Gen3 equalization phases 0-3 |
+| Link | PCIe Base 4.0 compliant endpoint at the built (`PCIE_GEN`, `PCIE_LANES`); polarity inversion; Gen3 equalization phases 0-3 (and the 16.0 GT/s EQ when `PCIE_GEN` = 4) |
 | Reference clock | 100 MHz HCSL, common-clock and SRIS (separate reference with independent spread) supported |
 | Functions | 1 physical function, Type 0 header; no SR-IOV, ARI, ATS, PASID |
-| IDs | Vendor ID / Device ID / Subsystem IDs from OTP (loaded by hardware autoload before link training; OI-HIF-06); class code 0x02_80_00 (other network controller, so generic NIC drivers do not bind) |
+| IDs | Vendor ID, Device ID, Subsystem Vendor ID and Subsystem ID from OTP (hardware autoload before link training, EN-HIF-147). Class code 0x028000 (other network controller, so generic NIC drivers do not bind), fixed, not taken from OTP. Placeholder values until official assignment (a pre-silicon step): Vendor ID `0xFFFF`, Device ID `0xE001`, Subsystem Vendor ID `0xFFFF`, Subsystem ID `0x0000` |
 | BAR0 | 64-bit, non-prefetchable memory, 64 KiB = REGWIN (EN-REG-009) |
 | BAR2-5, expansion ROM | not implemented (BAR2/3 reserved for `FEAT_ZCOPY`) |
 | Capabilities | PCI Power Management (D0, D3hot; PME from D3hot), MSI (64-bit, per-vector mask, 32 vectors), MSI-X (table and PBA in BAR0 at 0x2000 / 0x3000), PCI Express capability v2 (MPS supported 512 B, extended tags, FLR, ASPM L0s and L1, completion timeout ranges A-C and disable, LTR) |
-| Extended capabilities | AER, Device Serial Number (from OTP), LTR, L1 PM Substates (L1.1, L1.2), Secondary PCIe (Gen3) |
+| Extended capabilities | AER, Device Serial Number (from OTP), LTR, L1 PM Substates (L1.1, L1.2), Secondary PCIe (Gen3); Physical Layer 16.0 GT/s Extended Cap when `PCIE_GEN` = 4 |
 | Credits advertised | Posted: 32 header / 256 data units (4 KiB); Non-posted: 8 header / 8 data; Completion: infinite (endpoint) backed by a 16 KiB completion buffer |
 
 ### 7.2 Transaction rules
@@ -423,7 +442,12 @@ PERM_STICKY and `SPI_STATUS.LAST_ERR_ADDR`.
 | Malformed TLP, DL protocol error, flow-control protocol error, surprise link down | fatal | function reset R2 path (§9); IF-19 FATAL; REG `DEV_STATUS` = FAULT if repeated > 3 times in 1 s |
 
 - **EN-HIF-140** [MUST] The PCIe endpoint MUST implement the link, configuration space, capabilities and credits of
-  §7.1. *Ref:* PCIe Base 4.0; REG EN-REG-009..011. *Verify:* PCI-SIG compliance (CV tests), PCIe exerciser.
+  §7.1 for the built (`PCIE_GEN`, `PCIE_LANES`). *Ref:* PCIe Base 4.0; REG EN-REG-009..011; EN-HIF-146. *Verify:* PCI-SIG compliance (CV tests), PCIe exerciser.
+- **EN-HIF-147** [MUST] Hardware MUST autoload Vendor ID, Device ID, Subsystem Vendor ID and Subsystem ID from OTP
+  before link training, and MUST advertise class code 0x028000. Until official PCI-SIG assignment (a pre-silicon
+  step, not a silicon strap), the OTP image MUST use the placeholders of §7.1: Vendor ID `0xFFFF`, Device ID
+  `0xE001`, Subsystem Vendor ID `0xFFFF`, Subsystem ID `0x0000`. *Ref:* Project Lead 2026-12-04 (OI-HIF-06 closed).
+  *Verify:* config-space read after PERST#; OTP-autoload test with the placeholder image and with a programmed image.
 - **EN-HIF-141** [MUST] HIF MUST follow the transaction rules of §7.2. *Ref:* PCIe Base 4.0 §2; REG EN-REG-010,
   EN-REG-055, EN-REG-056. *Verify:* PCIe exerciser with protocol checker.
 - **EN-HIF-142** [MUST] HIF MUST handle PCIe errors as in §7.3 and report each in AER, the HIF counters and IF-19.
@@ -436,12 +460,18 @@ PERM_STICKY and `SPI_STATUS.LAST_ERR_ADDR`.
 
 ### 7.4 PCIe performance
 
-Gen3 x1 delivers 984.6 MB/s raw per direction; with MPS 256 B (about 9 % TLP overhead) and DLLP traffic about
-860 MB/s (6.9 Gb/s) of DMA payload per direction. That carries 1 GbE full duplex with large margin, but not 10 GbE
-payload (OI-HIF-07).
+Approximate payload with MPS 256 B (about 9 % TLP overhead) and DLLP traffic:
 
-- **EN-HIF-145** [MUST] With MPS >= 256 B and MRRS >= 512 B the DMA engine MUST sustain >= 6.4 Gb/s payload per
-  direction concurrently (>= 93 % of the link's payload capacity). *Verify:* PERF with a PCIe exerciser.
+| Build | Raw per direction | Payload per direction | 1G host path | 10G host path |
+|---|---|---|---|---|
+| Gen3 x1 (v1 baseline) | 984.6 MB/s | about 6.9 Gb/s | yes, large margin | no (not a permitted `FEAT_10G` build) |
+| Gen3 x2 (`FEAT_10G` required) | 1969 MB/s | about 13.8 Gb/s | yes | yes |
+| Gen4 x1 (`FEAT_10G` alternative) | 1969 MB/s | about 14 Gb/s | yes | yes |
+
+- **EN-HIF-145** [MUST] With MPS >= 256 B and MRRS >= 512 B the DMA engine MUST sustain, in each direction
+  concurrently, at least 93 % of the payload capacity of the table above for the built link (Gen3 x1: >= 6.4 Gb/s;
+  Gen3 x2 or Gen4 x1: >= 12.8 Gb/s), and a `FEAT_10G` build MUST sustain >= 10 Gb/s payload per direction.
+  *Ref:* EN-HIF-146. *Verify:* PERF with a PCIe exerciser.
 
 ## 8. Device memory (DMEM) and the WIN window
 
@@ -658,7 +688,7 @@ Drop-reason codes use the MEM 13 §16.1 format (block code 0x03).
 | Offset | Name | Access | Fields |
 |---|---|---|---|
 | 0x000 | `HIF_ID` | RO | block ID 0x0012, version |
-| 0x004 | `HIF_CAP` | RO | transport present bits, active transport, `N_HQ`, `N_PKT_TXQ`, `N_PKT_RXQ`, `DMEM_SIZE`, `N_CMD_CTX` |
+| 0x004 | `HIF_CAP` | RO | transport present bits, active transport, `PCIE_GEN`, `PCIE_LANES`, `N_HQ`, `N_PKT_TXQ`, `N_PKT_RXQ`, `DMEM_SIZE`, `N_CMD_CTX` |
 | 0x008 | `HIF_CTRL` | RW | ENABLE, PKT_EN |
 | 0x010 | `HIF_INT_STATUS` / 0x014 `HIF_INT_MASK` | W1C / RW | DB_INVALID, WIN_VIOL, SPI_ERR, AER_COR, AER_UNCOR, DMA_ERR, Q_ERR, PERST, FLR, PKT_DROP |
 | 0x020 | `HIF_DMA_W_SOCK` / 0x024 `HIF_DMA_W_PKT` | RW | 1 / 1 (1-15) |
@@ -674,9 +704,9 @@ Drop-reason codes use the MEM 13 §16.1 format (block code 0x03).
 
 ## 14. Performance summary
 
-| Metric | PCIe Gen3 x1 | QSPI 50 MHz | SPI 50 MHz |
+| Metric | PCIe (built link) | QSPI 50 MHz | SPI 50 MHz |
 |---|---|---|---|
-| Payload per direction | >= 6.4 Gb/s (EN-HIF-145) | >= 160 Mb/s (EN-HIF-106) | >= 40 Mb/s |
+| Payload per direction | EN-HIF-145 (Gen3 x1 >= 6.4 Gb/s; Gen3 x2 or Gen4 x1 >= 12.8 Gb/s) | >= 160 Mb/s (EN-HIF-106) | >= 40 Mb/s |
 | Doorbell to SQE fetch issued | <= 300 ns | n/a (DMEM, <= 100 ns) | same |
 | CQE to interrupt | <= 500 ns | <= 1 µs | <= 1 µs |
 | Small-command rate (NOP) | >= 1 M commands/s | >= 60 k/s | >= 15 k/s |
@@ -702,6 +732,8 @@ characterisation; the Architect owns presentation.
 |---|---|---|---|---|---|
 | PCIE_TX_P/N | out | CML diff, AC-coupled on board (75-265 nF) | VDDA_PCIE | electrical idle | PCIe lane 0 transmit |
 | PCIE_RX_P/N | in | CML diff, on-die 50 ohm termination | VDDA_PCIE | high-Z until PERST_N release | PCIe lane 0 receive |
+| PCIE_TX1_P/N | out | CML diff, AC-coupled on board (75-265 nF) | VDDA_PCIE | electrical idle | PCIe lane 1 transmit; present only when `PCIE_LANES` = 2 (`FEAT_10G` Gen3 x2); unbonded or absent on Gen3 x1 and Gen4 x1 |
+| PCIE_RX1_P/N | in | CML diff, on-die 50 ohm termination | VDDA_PCIE | high-Z until PERST_N release | PCIe lane 1 receive; same presence rule as `PCIE_TX1_P/N` |
 | PCIE_REFCLK_P/N | in | HCSL 100 MHz | VDDA_PCIE | - | PCIe reference clock |
 | PERST_N | in | CMOS, Schmitt, no pull | VDDIO_HOST | - | PCIe fundamental reset |
 | CLKREQ_N | bidir | open-drain | VDDIO_HOST | released | reference-clock request (L1 substates) |
@@ -715,7 +747,8 @@ characterisation; the Architect owns presentation.
 | SPI_RST_N | in | CMOS, Schmitt, weak pull-up | VDDIO_HOST | - | SPI front-end reset |
 
 Pins of the transport not selected by `HOST_SEL` are held in their reset state; in the SPI-only package option
-(MEM 13 §17.2) the PCIe pins are absent and VDDA_PCIE balls are not bonded.
+(MEM 13 §17.2) the PCIe pins are absent and VDDA_PCIE balls are not bonded. Lane-1 pins are bonded only on
+`PCIE_LANES` = 2 builds.
 
 ### 16.2 DC characteristics (VDDIO_HOST pins)
 
@@ -751,26 +784,28 @@ Pins of the transport not selected by `HOST_SEL` are held in their reset state; 
 
 | Parameter | Value |
 |---|---|
-| Electrical | PCIe Base 4.0, 8.0 GT/s Gen3 transmitter and receiver specifications (lower rates per spec) |
+| Electrical | PCIe Base 4.0 transmitter and receiver specifications at the built `PCIE_GEN` (8.0 GT/s Gen3; 16.0 GT/s Gen4; lower rates per spec) |
 | REFCLK | 100 MHz +/- 300 ppm, HCSL; common clock or SRIS with up to 5000 ppm down-spread |
 | PERST_N assertion | >= 100 µs after power and REFCLK stable (per CEM) |
 | PERST_N release to LTSSM Detect | <= 20 ms |
 | PERST_N release to configuration requests accepted (no CRS) | <= 100 ms (EN-HIF-143) |
 | FLR completion | <= 100 ms |
 | L1 exit latency (reported) | < 8 µs; L0s exit < 1 µs; L1.2 exit < 70 µs (LTR reported) |
-| Power (link active, Gen3 x1) | target <= 150 mW in VDDA_PCIE (MEM 13 §17.5) |
+| Power (link active) | target <= 150 mW in VDDA_PCIE at Gen3 x1; <= 250 mW at Gen3 x2; <= 220 mW at Gen4 x1 (est., MEM 13 §17.5) |
 
 ### 16.5 Host-visible identity and capabilities summary
 
 | Item | Value |
 |---|---|
 | PCI class code | 0x028000 |
-| Vendor / Device / Subsystem ID | from OTP (OI-HIF-06); Vendor ID to be assigned (Scott) |
+| Vendor / Device / Subsystem ID | from OTP (EN-HIF-147); placeholders 0xFFFF / 0xE001 / 0xFFFF / 0x0000 until official assignment |
+| Class code | 0x028000 (fixed) |
 | BAR0 | 64 KiB, 64-bit non-prefetchable (REGWIN) |
+| Link | `PCIE_GEN` / `PCIE_LANES` (EN-HIF-146): Gen3 x1 baseline; Gen3 x2 required with `FEAT_10G`; Gen4 x1 allowed |
 | Interrupts | MSI-X up to 64, MSI 32, INTA; SPI_IRQ_N on SPI/QSPI |
 | Queues | `N_HQ` I/O pairs + admin + event CQ; `N_PKT_TXQ` / `N_PKT_RXQ` packet rings (4 / 4 default PCIe) |
 | SPI/QSPI | 50 MHz, modes 0 and 3, CRC-protected frames, READ_ID signature "ENET" |
-| Throughput | PCIe >= 6.4 Gb/s per direction payload; QSPI >= 160 Mb/s; SPI >= 40 Mb/s socket goodput |
+| Throughput | PCIe per EN-HIF-145; QSPI >= 160 Mb/s; SPI >= 40 Mb/s socket goodput |
 
 ## 17. Verification hooks
 
@@ -783,7 +818,7 @@ Pins of the transport not selected by `HOST_SEL` are held in their reset state; 
 | Drop-reason counters | EN-HIF-240 | DFT-08, OI-VER-05 |
 | Capability readout per build | EN-HIF-060 | DFT-12 |
 | Ordering checker points (IF-13, PCIe TLP stream, DMEM writes) | EN-HIF-068 | BLK scoreboard |
-| PCIe compliance | EN-HIF-140, EN-HIF-141 | PSI |
+| PCIe compliance, link build, identity | EN-HIF-140, EN-HIF-141, EN-HIF-146, EN-HIF-147 | PSI; DFT-12 |
 
 ## 18. Open issues
 
@@ -794,8 +829,8 @@ Pins of the transport not selected by `HOST_SEL` are held in their reset state; 
 | OI-HIF-03 | IF-13 instance 1 (HIF -> REG for management opcodes) needs to be recorded in IFC and matched with REG OI-REG-08. | Systems Architect |
 | OI-HIF-04 | INT-block state (per-CQ pending, coalescing) lives in HIF while REG decodes 0x0000-0x0FFF; HIF latches `DMW_BASE` from IF-14 writes. Needs an agreed state bus or a REG-side mirror, and REG §3.5 should say WIN is served by HIF. | Host Software Interface Engineer |
 | OI-HIF-05 | Register offsets for packet doorbells (proposed 0x1200-0x13FF), packet queue registers (proposed 0x4000-0x4FFF) and admin opcodes for packet queue create/delete. | Host Software Interface Engineer |
-| OI-HIF-06 | Vendor ID, Device ID and subsystem IDs: assignment (Scott) and OTP fields/autoload (SEC field map). | Scott; Security Engineer |
-| OI-HIF-07 | Gen3 x1 carries about 6.9 Gb/s payload per direction, so `FEAT_10G` with host-terminated traffic needs Gen3 x2 or Gen4 x1 (the PHY lane and pin count change). Decide before any 10G variant. | Project Lead; Scott |
+| OI-HIF-06 | Closed (Project Lead 2026-12-04): Vendor, Device and Subsystem IDs are OTP-loaded before link training, with the documented placeholders of §7.1 until official assignment (a pre-silicon step). Class code 0x028000 is fixed (EN-HIF-147). SEC still places the words in the OTP map. | - |
+| OI-HIF-07 | Closed (Project Lead 2026-12-04): v1 baseline is PCIe Gen3 x1 at 1G. `FEAT_10G` requires Gen3 x2; Gen4 x1 is an allowed alternative. Build parameters `PCIE_GEN` / `PCIE_LANES` (EN-HIF-146); lane-1 pins are added only for Gen3 x2. | - |
 | OI-HIF-08 | `N_HQ` on SPI/QSPI is capped at 2 I/O pairs (DMEM budget); confirm with the host driver team. | Host Software Interface Engineer |
 | OI-HIF-09 | Shared-MAC mode hands host-owned reassembled datagrams from NET to the host packet path (RX completion `from_stack`); needs the NET -> IF-25 handover path. | Protocol Stack Engineer |
 | OI-HIF-10 | Packet-path verification: netdev driver model, IF-25 BFM and mixed socket/packet performance scenarios need adding to 50-verification.md. | Verification Engineer |

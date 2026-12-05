@@ -1,15 +1,22 @@
 # 41 - Socket API, Host Library Contract and Driver Model (API)
 
-| Module | API | Version | 0.1 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, SCE, MGT, TLS, TCP, L3, SEC, HIF |
+| Module | API | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, SCE, MGT, TLS, TCP, L3, SEC, HIF |
 
 File spec/41-socket-api.md. Requirement IDs `EN-API-NNN`, open issues `OI-API-NN`. Reports to Project Lead. Aligned with
-ARCH (00) v0.8 and IFC (01) v0.8. Consumed by host library and driver implementers, application developers and VER (50)
+ARCH (00) v0.9 and IFC (01) v0.9. Consumed by host library and driver implementers, application developers and VER (50)
 (HDRV level, DEMU, oracle O8). Capacity parameters `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are
 build-time values that the library reads from REG `CAP2` at run time; no count is hard-coded here. Last updated 2026-12-04.
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are
 used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-API-NNN`. Byte = 8 bits; structures passed to the device
 follow REG 40 (little-endian, **BE** fields in network order); LSB = bit 0.
+
+Change log: v0.2 (2026-12-04): TLS 1.3 only (version options fixed at 0x0304); 0-RTT not in v1 (`TLS_EARLY_DATA`,
+`TLS_EARLY_STATUS`, `EN_MSG_TLS_EARLY`, `EN_RI_TLS_EARLY` reserved); new option 35 `TLS_REQUIRE_PQ` and the hybrid PQ
+group list (TLS 30 OI-TLS-26, OI-TLS-18); ownership, test-mode and L2_ADMIN wrappers (REG 40 Sections 10.7, 10.8);
+coexistence with a packet driver (Section 9.9, PKT 44); plaintext PSK import rule (SEC EN-SEC-044, OI-API-06 closed).
+TLS 30 confirmed the option ids and the Section 8.2 error map (OI-TLS-02) and the host TLS bypass over a plain TCP
+socket (OI-TLS-11).
 
 Scope split: this file is the **host side** (application API, host library, driver, transport abstraction).
 Device behaviour behind each call is in SCE (43); encodings are in REG (40); management semantics are in MGT (42).
@@ -71,9 +78,9 @@ type EnFamily   enum u8 { EN_AF_INET = 4, EN_AF_INET6 = 6 }
 type EnType     enum u8 { EN_SOCK_STREAM = 1, EN_SOCK_DGRAM = 2 }
 type EnProto    enum u16 { EN_PROTO_DEFAULT = 0, EN_PROTO_TCP = 6, EN_PROTO_UDP = 17 }
 type SockFlags  bits<32>            // bit0 EN_SOCK_TLS, bit1 EN_SOCK_NONBLOCK, bit2 EN_SOCK_ZC_RX (`FEAT_ZCOPY`, reserved)
-type SendFlags  bits<32>            // bit0 EN_MSG_MORE, bit1 EN_MSG_PUSH, bit2 EN_MSG_TLS_EARLY, bit8 EN_MSG_DONTWAIT
+type SendFlags  bits<32>            // bit0 EN_MSG_MORE, bit1 EN_MSG_PUSH, bit2 reserved (0-RTT not in v1; EN_EINVAL), bit8 EN_MSG_DONTWAIT
 type RecvFlags  bits<32>            // bit0 EN_MSG_PEEK, bit1 EN_MSG_WAITALL, bit8 EN_MSG_DONTWAIT
-type RecvInfo   bits<32>            // bit0 EN_RI_EOF, bit1 EN_RI_TRUNC, bit2 EN_RI_TLS_EARLY
+type RecvInfo   bits<32>            // bit0 EN_RI_EOF, bit1 EN_RI_TRUNC, bit2 reserved (0)
 type EnDetail   struct { u16 dev_status; u16 rsvd; u32 result1; u32 result2; }   // REG CQE STATUS/RESULT1/RESULT2
 ```
 
@@ -393,6 +400,10 @@ op en_fw_update     (in EnDevice d, in EnImageReader rd, in u32 size, in u8 type
 op en_fw_activate   (in EnDevice d, in bool immediate) -> EnErr blocking;
 op en_fw_confirm    (in EnDevice d) -> EnErr blocking;
 op en_attest        (in EnDevice d, in opaque<32> nonce, in MutBytes report, out u32 len) -> EnErr blocking;
+op en_sec_challenge (in EnDevice d, in u8 kind /*1 UNLOCK, 2 CLAIM, 3 TM_ENTER*/, out opaque<72> challenge) -> EnErr blocking;   // SUBOP 0
+op en_sec_submit    (in EnDevice d, in u8 kind, in ConstBytes sec_token) -> EnErr blocking;   // SUBOP 1; UNLOCK/CLAIM end with R3 (EN_EDEVRESET on pending ops)
+op en_tm_exit       (in EnDevice d) -> EnErr blocking;
+op en_l2_admin      (in EnDevice d, in u8 opcode /*0x90-0x98*/, in u32 p0, in u32 p1, in u32 p2, in u32 p3, in ConstBytes in, in MutBytes out, out u32 r0, out u32 r1) -> EnErr blocking;
 callback EnImageReader(u32 offset, MutBytes dst, out u32 got, opaque ctx) -> EnErr;
 callback EnProgressCb(u32 done, u32 total, opaque ctx);
 ```
@@ -490,8 +501,8 @@ with `EN_ETLS` (detail STATE) once the handshake has started (TLS EN-TLS-120).
 | 2 | TLS_MIN_VERSION | S G | 19 | TLS_SESSION_TICKETS | S G |
 | 3 | TLS_MAX_VERSION | S G | 20 | TLS_NUM_TICKETS | S G |
 | 4 | TLS_CIPHERSUITES | S G | 21 | TLS_PSK_MODES | S G |
-| 5 | TLS_GROUPS | S G | 22 | TLS_EARLY_DATA | S G |
-| 6 | TLS_SIGALGS | S G | 23 | TLS_EARLY_STATUS | G |
+| 5 | TLS_GROUPS | S G | 22 | reserved (was TLS_EARLY_DATA; `EN_EOPNOTSUPP`) | - |
+| 6 | TLS_SIGALGS | S G | 23 | reserved (was TLS_EARLY_STATUS; `EN_EOPNOTSUPP`) | - |
 | 7 | TLS_CRED_ID (u32[] <= 4) | S G | 24 | TLS_HS_TIMEOUT_MS | S G |
 | 8 | TLS_TRUST_ID | S G | 25 | TLS_RECORD_LIMIT | S G |
 | 9 | TLS_VERIFY_MODE | S G | 26 | TLS_PAD_POLICY | S G |
@@ -503,9 +514,16 @@ with `EN_ETLS` (detail STATE) once the handshake has started (TLS EN-TLS-120).
 | 15 | TLS_GET_ALPN | G | 32 | TLS_SESSION (EnSession, resumption) | S G |
 | 16 | TLS_PIN_SPKI | S G | 33 | TLS_PSK_ID (EnPsk) | S G |
 | 17 | TLS_OCSP_STAPLE | S G | 34 | TLS_ERROR (u32: [7:0] TLS code, [15:8] alert) | G |
+| - | - | - | 35 | TLS_REQUIRE_PQ (u8; default MGT `tls.require_pq`; TLS EN-TLS-212) | S G |
 
-`TLS_MIN_VERSION`/`TLS_MAX_VERSION` value 0x0303 requires `FEAT_TLS12`; without it `EN_EOPNOTSUPP`. TLS actions
+`TLS_MIN_VERSION`/`TLS_MAX_VERSION` accept only 0x0304 (TLS 1.3 only, TLS EN-TLS-216); any other value fails with `EN_EOPNOTSUPP`. TLS actions
 (handshake, key update, exporter) are functions (Section 5.5), not options.
+
+`TLS_GROUPS` values (u16[], ordered, TLS 30 Section 3.3): 0x11EC X25519MLKEM768 (hybrid post-quantum, always
+supported, mandatory per TLS EN-TLS-210), 0x11EB SecP256r1MLKEM768 (only if `CAP_CRY.GRP_SECP256R1MLKEM768`), 0x001D x25519, 0x0017 secp256r1,
+0x0018 secp384r1 (if `CAP_CRY.GRP_SECP384R1`). Default = MGT `tls.groups` = {0x11EC, 0x001D, 0x0017, 0x0018 if built};
+the first entry gets the initial key_share. A list naming an unsupported group fails with `EN_EOPNOTSUPP`; with
+`TLS_REQUIRE_PQ` = 1 a handshake that does not negotiate a hybrid group fails with `EN_ETLS`.
 
 - **EN-API-027** [MUST] The library MUST handle every option marked L locally without a device command, MUST pass every option marked D to the device unchanged in level, id and value, and MUST return the device's effective value for D options on get. *Ref:* SCE EN-SCE-031.
 
@@ -765,6 +783,16 @@ deviations) is proposed in OI-API-03.
 
 - **EN-API-044** [MUST] The library MUST range-check every length, index and handle read from the device (CQE fields, IDENTIFY data, records) before using it to access host memory, and MUST treat an out-of-range value as `EN_EPROTO` without memory access outside the caller's or its own buffers. *Verify:* fuzzed CQEs from DEMU.
 
+### 9.9 Coexistence with a packet driver (`FEAT_L2PT`)
+
+When the host also runs an OS network stack over the L2 path, the host software instance that runs this library on
+the admin path is the device owner (DO) of PKT 44 Section 3: it owns bring-up, resets, firmware update, interrupt
+mode and vector allocation and every `L2_ADMIN` command, and offers the PKT 44 Section 3.3 services to the packet
+driver. The socket path and the L2 path never share queues, vectors or handles.
+
+- **EN-API-045** [MUST] A library acting as DO MUST notify the packet driver (QUIESCE) and wait for its acknowledgement, bounded by 100 ms, before it issues a host-initiated R2, R3 or FWUP_ACTIVATE, and MUST send RESUME after re-applying the L2 configuration. *Ref:* PKT 44 Section 10.
+- **EN-API-046** [MUST] `en_psk_put` MUST pass a plaintext PSK to the device unchanged on the privileged path and return the device result; in lifecycle SECURED and later the device rejects it (`SECURITY_POLICY` -> `EN_EPERM`) and the library MUST NOT retry, wrap or store the key itself. *Ref:* SEC EN-SEC-044.
+
 ---
 
 ## 10. Per-call mapping
@@ -811,6 +839,9 @@ deviations) is proposed in OI-API-03.
 | en_reset | RESET 0x20 or RESET_CTRL | Admin / register | |
 | en_fw_update / activate / confirm | FWUP_BEGIN 0x29, FWUP_DATA 0x2A, FWUP_END 0x2B, FWUP_ABORT 0x2C / FWUP_ACTIVATE 0x2D / FWUP_CONFIRM 0x2E | Admin | |
 | en_attest | SEC_ATTEST 0x2F | Admin | |
+| en_sec_challenge / en_sec_submit | SEC_OWNER_UNLOCK 0x30, SEC_OWNER_CLAIM 0x31, SEC_TM_ENTER 0x32 (SUBOP 0 / 1) | Admin or mailbox (CLAIM: mailbox, RECOVERY_MODE) | Privilege FW |
+| en_tm_exit | SEC_TM_EXIT 0x33 | Admin or mailbox | |
+| en_l2_admin | L2_ADMIN_SET 0x90 .. L2_ADMIN_SAVE 0x98 | Admin | Privilege L2 for 0x90, 0x92, 0x94, 0x96, 0x98 |
 | en_op_cancel | ABORT 0x0C | Admin | |
 
 ---
@@ -833,4 +864,4 @@ deviations) is proposed in OI-API-03.
 | OI-API-03 | Coding rule set for the MCU library (VER OI-VER-16). | MISRA C:2012 + Amendment 4, required and mandatory rules, documented deviations, for C implementations; language-neutral rules of Section 9.8 for others. | Project Lead, Verification Engineer |
 | OI-API-04 | `IPV6_V6ONLY` default 1 (SCE OI-SCE-08). | v6 sockets carry no IPv4 traffic. | Protocol Stack Engineer |
 | OI-API-05 | Socket-to-I/O-queue assignment by index modulo is fixed; a host may want per-thread queues. | Fixed rule in v1. | Project Lead |
-| OI-API-06 | PSK bytes cross the host bus in `en_psk_put` unless wrapped; SEC policy on plaintext PSK import. | Plaintext allowed only if SEC policy permits; otherwise wrapped. | Security Engineer |
+| OI-API-06 | PSK bytes cross the host bus in `en_psk_put` unless wrapped. | Resolved by SEC 31 v0.2.1 EN-SEC-044: plaintext only in TEST and PROVISIONING (wrapped immediately by KEY); wrapped only in SECURED (EN-API-046). | none |

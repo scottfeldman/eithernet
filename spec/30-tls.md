@@ -1,6 +1,6 @@
 # 30 — TLS Engine (TLS)
 
-| Module | TLS | Version | 0.2.1 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
+| Module | TLS | Version | 0.3 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,11 +9,11 @@
 | ARCH block | TLS (record layer in RTL, handshake in firmware on the control CPU) |
 | Requirement / open-issue IDs | `EN-TLS-NNN` / `OI-TLS-NN` |
 | Interfaces | Provides IF-08 `tls_svc` (to SCE). Consumes IF-07, IF-09, IF-10, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21. IF-11 (secret plane) and IF-24 (NVM) are used only by KEY and CRY on TLS's behalf (ARCH Section 9 rule 1 and 4); TLS never touches them. |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9; IFC 01 v0.9; L3 20 v0.5; TCP 21 v0.5; REG 40 v0.3; API 41 v0.1; MGT 42 v0.1; SCE 43 v0.2; VER 50 v0.5; DS 60 v0.2 |
-| Last updated | 2026-12-04 (v0.2.1) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9 (v0.10 in progress, not landed); IFC 01 v0.9; L3 20 v0.5; TCP 21 v0.5; REG 40 v0.4; API 41 v0.1; MGT 42 v0.1; SCE 43 v0.2; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3 |
+| Last updated | 2026-12-04 (v0.3) |
 | Capacity parameters | `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are build-time parameters (Scott's decision relayed by Project Lead, 2026-12-04; ARCH 00 v0.9 uses the same defaults). Every limit, buffer and table size in this file is stated as a function of them (Section 16); no count is hard-coded. |
 | Decided by Scott (final) | Post-quantum hybrid X25519MLKEM768 is MUST in TLS 1.3, both roles (EN-TLS-210). |
-| Decided by Scott (final, 2026-12-04) | TLS 1.2 is dropped: v1 is TLS 1.3 only (Section 2). Certification: EU CRA compliance plus a FIPS-ready design now, certification later (Section 3.6, SEC Section 17). |
+| Decided by Scott (final, 2026-12-04) | TLS 1.2 is dropped: v1 is TLS 1.3 only (Section 2). Certification: EU CRA compliance plus a FIPS-ready design now, certification later (Section 3.6, SEC Section 17). The FIPS 140-3 boundary is the whole chip, so the TLS 1.3 KDF is a module service (SEC EN-SEC-199). |
 
 Conventions follow PROJECT.md. Requirement markup: `- **EN-TLS-nnn** [MUST|SHOULD|MAY] [FEAT_x if gated] text. *Ref:* ... *Verify:* ...`
 (*Ref* and *Verify* are optional and appear where useful). IDs are never reused or renumbered; a withdrawn requirement stays as
@@ -159,7 +159,7 @@ TLS 1.2 is dropped in v1 (Scott, final, 2026-12-04); no TLS 1.2 suite exists and
 
 Decided by Scott (final, 2026-12-04): the design is EU CRA compliant and FIPS-ready, certification comes later. These requirements are not provisional. The device-level part is SEC Section 17.
 
-- **EN-TLS-215** [MUST] The engine MUST implement an approved-only mode, enabled by the device policy `APPROVED_ONLY` (MGT; SEC EN-SEC-190), default off in the general build and required on in the certified configuration. When active the engine offers and accepts only: suites 0x1301 and 0x1302; groups secp256r1, secp384r1, X25519MLKEM768 and SecP256r1MLKEM768 (the hybrids qualify because the ML-KEM-768 shared secret is an approved secret concatenated per SP 800-56C Rev. 2; to be confirmed by the validation lab); signature algorithms ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, rsa_pss_rsae_sha256/384 and rsa_pss_pss_sha256/384. It MUST NOT offer or accept x25519 alone or ChaCha20-Poly1305, and MUST NOT offer or accept Ed25519 unless the validated module lists EdDSA (FIPS 186-5). The mode is visible in `get_info` and telemetry. *Ref:* SEC EN-SEC-190..196. *Verify:* T with a peer that offers only non-approved choices.
+- **EN-TLS-215** [MUST] The engine MUST implement an approved-only mode, enabled by the device policy `APPROVED_ONLY` (MGT; SEC EN-SEC-190), default off in the general build and required on in the certified configuration. When active the engine offers and accepts only: suites 0x1301 and 0x1302; groups secp256r1, secp384r1, X25519MLKEM768 and SecP256r1MLKEM768; signature algorithms ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, rsa_pss_rsae_sha256/384 and rsa_pss_pss_sha256/384. The TLS 1.3 KDF (RFC 8446 §§7.1 and 4.4.1; CMVP IG 2.4.B) and the hybrid combiner (SP 800-227 §4.6.2, FIPS 140-3 IG KEM Scenario 2) run inside the whole-chip module (SEC EN-SEC-199). It MUST NOT offer or accept X25519 alone or ChaCha20-Poly1305, and MUST NOT offer or accept Ed25519 unless the validated module lists EdDSA (FIPS 186-5). ECDH P-256 and P-384 are approved standalone (SP 800-56A Rev. 3, IG D.F). The mode is visible in `get_info` and telemetry. *Ref:* SEC Section 17.1 (answers OI-VER-33). *Verify:* T with a peer that offers only non-approved choices.
 - **EN-TLS-218** [MAY] The engine MAY support group SecP256r1MLKEM768 (0x11EB) as an approved-path hybrid, offered after X25519MLKEM768 in the default order.
 - **EN-TLS-219** [MUST] The engine MUST use only the RFC 8446 deterministic AEAD nonce construction (EN-TLS-041), HKDF (SP 800-56C Rev. 2 KDF) and the usage limits of EN-TLS-042 for every record key, and MUST route every primitive through CRY (SEC EN-SEC-001), so that the approved path contains no firmware cryptography.
 - **EN-TLS-220** [MUST] When SEC reports a self-test or integrity failure (SEC error state `SEC_FAULT`, EN-SEC-193) the engine MUST fail every session creation and handshake with `EN_TLS_ERR_CRYPTO` (`ST_HW_ERR`), abort established sessions without sending protected data, and report IF-19 event 0x0104.
@@ -675,31 +675,32 @@ Scope change (Project Lead, attributed to Scott, 2026-12-04): v1 adds an L2 pack
 
 - **EN-TLS-224** [MUST] TLS sessions and their XPT connections (`owner = TLS`) are device-stack flows: TLS MUST NOT accept ciphertext or any other input from the L2 host path, MUST NOT place plaintext, ciphertext, key handles or session state in any buffer or interface reachable by the L2 host path (TLS_REC, TX, SOCK and CTRL cells are never `L2_HOST` cells, SEC EN-SEC-210), and every TLS-owned connection MUST be entered in the device-stack flow table before its first packet so that the classifier never steers its frames to the host path (SEC EN-SEC-211). *Ref:* SEC EN-SEC-210 to 215. *Verify:* T with the SEC EN-SEC-229 negative tests against live TLS sessions.
 
-### 15.6 TLS snapshot record (answers MGT OI-MGT-03)
+### 15.6 TLS snapshot record (answers MGT OI-MGT-03 and VER TF-MGT-03)
 
-MGT SNAPSHOT_GET for the TLS group (MGT 42 Table 5.4, snapshots 4-8) returns a sequence of the following 64-byte records, one per allocated session, in slot order. The record contains no key material, tickets, plaintext or ciphertext (EN-MGT-022).
+MGT 42 Table 5.4 id 8 is `TLS_SESSIONS`; this section is the owner of that record. `SNAPSHOT_GET` with P0 = 8 returns a tightly packed sequence of the following **64-byte** records, one per allocated session slot in increasing slot order (including FREE slots, so the total record count is `N_TLS_SESSIONS`). All multi-byte integer fields are little-endian, consistent with other host-visible MGT records. The record contains no key material, tickets, plaintext or ciphertext (EN-MGT-022, REG EN-REG-127).
 
-| Offset | Size | Field |
-|--------|------|-------|
-| 0 | 2 | Session slot (0 .. `N_TLS_SESSIONS` - 1) |
-| 2 | 1 | State (0 FREE, 1 HANDSHAKE, 2 OPEN, 3 CLOSING, 4 ERROR) |
-| 3 | 1 | Flags: bit 0 resumed, bit 1 server role, bit 2 peer certified, bit 3 PQ hybrid, others 0 |
-| 4 | 2 | Negotiated version (0 or 0x0304) |
-| 6 | 2 | Cipher suite (IANA) |
-| 8 | 2 | Group (IANA) |
-| 10 | 2 | Signature algorithm (IANA) |
-| 12 | 4 | Verify-result bitmask (Section 13.2) |
-| 16 | 4 | Host socket handle or 0 |
-| 20 | 8 | records_tx |
-| 28 | 8 | records_rx |
-| 36 | 4 | keyupdates_tx + (keyupdates_rx << 16) |
-| 40 | 2 | record_size_limit in effect |
-| 42 | 1 | ALPN length (0..16) |
-| 43 | 1 | Reserved, 0 |
-| 44 | 16 | ALPN, zero-padded (truncated if longer; full value via TLS_GET_ALPN) |
-| 60 | 4 | Reserved, 0 |
+| Offset | Size | Type | Field |
+|--------|------|------|-------|
+| 0 | 2 | u16 | Session slot (0 .. `N_TLS_SESSIONS` - 1) |
+| 2 | 1 | u8 | State: 0 FREE, 1 HANDSHAKE, 2 OPEN, 3 CLOSING, 4 ERROR; other values reserved |
+| 3 | 1 | u8 | Flags: bit 0 resumed, bit 1 server role, bit 2 peer presented a certificate, bit 3 negotiated a PQ hybrid group, bit 4 approved-mode session, bits 7:5 reserved and 0 |
+| 4 | 2 | u16 | Negotiated version: 0x0304, or 0 if state is FREE or the handshake has not finished |
+| 6 | 2 | u16 | Cipher suite (IANA), or 0 if none |
+| 8 | 2 | u16 | Named group (IANA), or 0 if none |
+| 10 | 2 | u16 | Signature algorithm (IANA), or 0 if none |
+| 12 | 4 | u32 | Verify-result bitmask (Section 13.2), or 0 if not verified |
+| 16 | 4 | u32 | Host socket handle (REG handle bits) or 0 if unattached |
+| 20 | 8 | u64 | records_tx (TLS record-layer records sent) |
+| 28 | 8 | u64 | records_rx |
+| 36 | 2 | u16 | keyupdates_tx |
+| 38 | 2 | u16 | keyupdates_rx |
+| 40 | 2 | u16 | record_size_limit in effect (bytes), 0 if none negotiated |
+| 42 | 1 | u8 | ALPN length in this record (0..16) |
+| 43 | 1 | u8 | Reserved, 0 |
+| 44 | 16 | bytes | ALPN protocol, zero-padded; truncated if longer than 16 (full value via TLS_GET_ALPN) |
+| 60 | 4 | u32 | Reserved, 0 |
 
-- **EN-TLS-225** [MUST] A TLS snapshot record MUST contain only the fields of this section and MUST NOT include key material, tickets, exporter output, plaintext, ciphertext or peer-certificate bytes.
+- **EN-TLS-225** [MUST] A TLS snapshot record MUST be exactly 64 bytes as in this section, MUST be little-endian, MUST contain only these fields, and MUST NOT include key material, tickets, exporter output, plaintext, ciphertext or peer-certificate bytes. *Ref:* MGT 42 Table 5.4 id 8; answers TF-MGT-03.
 
 ## 16. Resource limits and memory
 

@@ -1,14 +1,17 @@
 # 43 - Socket Command Engine (SCE)
 
-| Module | SCE | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, HIF, MEM, L3, TCP, TLS, SEC, REG, MGT |
+| Module | SCE | Version | 0.3 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, HIF, MEM, L3, TCP, TLS, SEC, REG, MGT |
 
 File spec/43-socket-engine.md. Requirement IDs `EN-SCE-NNN`, open issues `OI-SCE-NN`. Reports to Project Lead. Aligned
-with ARCH (00) v0.8 and IFC (01) v0.8. Consumed by API (41), REG (40), HIF (12), VER (50) and the firmware/RTL
+with ARCH (00) v0.9 and IFC (01) v0.9. Consumed by API (41), REG (40), HIF (12), VER (50) and the firmware/RTL
 implementers of SCE. Capacity parameters `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are build-time values
 read from REG `CAP2`; this file never assumes a count. Last updated 2026-12-04.
 
 Change log: v0.2 (2026-12-04) adopts the binding document conventions, the 8 / 4 capacity defaults, canonical `FEAT_*`
 tags and IFC v0.8; adds Section 9.5 (socket-table snapshot, buffer accounting, drop counting) for VER OI-VER-05/-10.
+v0.3 (2026-12-04): ARCH/IFC v0.9 (IF-07 v0.2 `owner_ctx`, REUSEADDR flag, `early_data`; IF-17 budget of 4 timers,
+Section 9.6); TLS 1.3 only and no 0-RTT (TLS_INFO version and early-data byte, EN-SCE-028 deleted); TLS 30 v0.2.1 IF-08
+proposal used (`resume_ref`, `tcp_opts`, `REQUIRE_PQ`, `export_keying_material`, `peer_cert`, `sess_event.tls_code`).
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are
 used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-SCE-NNN`. Byte = 8 bits; host-visible structures are
@@ -225,13 +228,16 @@ until SOCK_CLOSE (the host still owns the handle).
 
 ### 4.2 Per-opcode behaviour
 
-"Plain" = socket without `flags.TLS`. All IF-07/IF-08 ops are issued with SCE as the event consumer (`owner = SCE` for
-plain IF-07 connections; TLS sockets have `owner = TLS` on IF-07, set by TLS itself, IFC OI-IFC-14).
+"Plain" = socket without `flags.TLS`. All IF-07/IF-08 ops are issued with SCE as the event consumer: plain TCP
+`open(..., owner = SCE, owner_ctx = socket handle)` and `udp_open(local, flags, owner = SCE, owner_ctx = socket handle)`;
+TLS sockets have `owner = TLS` on IF-07 with `owner_ctx` = TLS session index (TLS EN-TLS-172), and SCE receives their
+events on IF-08. IF-07 open flags come from socket options: bit0 NODELAY, bit1 KEEPALIVE, bit2 REUSEADDR (SO_REUSEADDR),
+bit3 ECN, bit4 LINGER0 (SO_LINGER {on, 0}); bits 5-8 are not set by SCE in v1 (bit8 TFO needs `FEAT_TFO`, off).
 
 | Opcode | Valid states | Device action | Completes when | State-specific errors |
 |---|---|---|---|---|
 | SOCK_OPEN | - | Allocate entry (Section 3.1); store family/type/protocol/flags/evt_cq; ZC_RX requires `FEAT_ZCOPY`. No XPT/TLS resource is allocated yet. | Immediately. | `AF_NOT_SUPPORTED` (family 6 with CAP0.IPV6 = 0), `PROTO_NOT_SUPPORTED` (STREAM+UDP, DGRAM+TCP, DGRAM+TLS), `SOCKET_LIMIT`, `NOT_SUPPORTED` (ZC_RX) |
-| SOCK_BIND | OPEN | Validate address is one of the device's addresses or wildcard (`ADDR_NOT_AVAIL`); check SCE bind table plus XPT/NET reserved ports for conflicts honoring SO_REUSEADDR (`ADDR_IN_USE`); port 0 = SCE picks an ephemeral port from `TCP.EPHEMERAL_*`/`UDP` range. DGRAM: IF-07 `udp_open(local)`. | Immediately. | `INVALID_STATE` if not OPEN |
+| SOCK_BIND | OPEN | Validate address is one of the device's addresses or wildcard (`ADDR_NOT_AVAIL`); check SCE bind table plus XPT/NET reserved ports for conflicts honoring SO_REUSEADDR (`ADDR_IN_USE`; pre-check only, EN-SCE-050); port 0 = SCE picks an ephemeral port from `TCP.EPHEMERAL_*`/`UDP` range. DGRAM: IF-07 `udp_open(local)`. | Immediately. | `INVALID_STATE` if not OPEN |
 | SOCK_LISTEN | BOUND (OPEN: implicit bind to wildcard, ephemeral port) | Plain: IF-07 `open(PASSIVE, local, backlog)`. TLS: IF-08 `sess_create(template cfg)` then `listen(tmpl, local, backlog)`. | Op response. | `PROTO_NOT_SUPPORTED` (DGRAM), `TLS_RESOURCE`, `TLS_CONFIG` |
 | SOCK_ACCEPT | LISTENING | Queue in `acc_q`. When IF-07 `INCOMING` / IF-08 accept is ready: allocate a new entry (state ESTABLISHED, flags.ACCEPTED, inherits options and evt_cq unless P0 given), call IF-07 `accept` or IF-08 `accept`, write peer EN_ADDR if BUF given. DONTWAIT and nothing pending: `WOULD_BLOCK`. | New socket ready (TLS: after handshake unless `TLS_ACCEPT_EARLY` = 1, then state TLS_HANDSHAKE). | `NOT_LISTENING`, `SOCKET_LIMIT` (connection stays queued in XPT), `WOULD_BLOCK` |
 | SOCK_CONNECT | OPEN, BOUND (STREAM); OPEN, BOUND, ESTABLISHED (DGRAM) | STREAM plain: IF-07 `open(ACTIVE, local, remote, opts)`. STREAM TLS: IF-08 `sess_create(cfg)` then `connect(sess, remote, local)` (TLS opens XPT). DGRAM: `udp_open` if needed, then `udp_connect` (FAMILY 0 = disconnect). DONTWAIT: complete `IN_PROGRESS` at once, post `SOCK_CONNECTED` or `SOCK_ERROR` later. | STREAM: CONNECTED (plain), TLS handshake done (TLS with `TLS_AUTO_HS` = 1), or CONNECTED (TLS with `TLS_AUTO_HS` = 0). DGRAM: immediately. | `IS_CONNECTED`, `ALREADY` (connect pending), `CONN_REFUSED`, `CONN_TIMEOUT`, `HOST_UNREACH`, `NET_UNREACH`, `NET_DOWN`, `TLS_*` |
@@ -248,8 +254,8 @@ plain IF-07 connections; TLS sockets have `owner = TLS` on IF-07, set by TLS its
 | TLS_SESSION_SAVE | ESTABLISHED TLS client | Bind the session's latest ticket into a SESSION object (Section 7.4). | Immediately. | `NOT_FOUND`, `TLS_RESOURCE` |
 | TLS_SESSION_DELETE | (session handle) | Free SESSION object. | Immediately. | - |
 | TLS_KEY_UPDATE | ESTABLISHED TLS 1.3 | IF-08 `key_update(sess, request_peer)`. | Op response. | `TLS_STATE` |
-| TLS_PEER_CERT | TLS, after peer certificate received | IF-08 `get_info` peer chain element P0; write DER. | Op response. | `NOT_FOUND`, `BUFFER_TOO_SMALL` |
-| TLS_EXPORTER | ESTABLISHED TLS | RFC 8446 Section 7.5 exporter via IF-08 (OI-SCE-04). | Op response. | `NOT_SUPPORTED`, `TLS_STATE` |
+| TLS_PEER_CERT | TLS, after peer certificate received | IF-08 `peer_cert(sess, P0)`; write DER. | Op response. | `NOT_FOUND`, `BUFFER_TOO_SMALL` |
+| TLS_EXPORTER | ESTABLISHED TLS | RFC 8446 Section 7.5 exporter via IF-08 `export_keying_material(sess, label, context, len <= 64)`. | Op response. | `NOT_SUPPORTED`, `TLS_STATE` |
 | SEND / SENDTO | STREAM: ESTABLISHED, PEER_CLOSED (send allowed). DGRAM: BOUND/ESTABLISHED (implicit bind if OPEN) | Section 5.3. | REG 40 Section 10.4.1. | `NOT_CONNECTED`, `PIPE` (WR_SHUT), socket error (Section 8), `MSG_SIZE`, `NO_RESOURCES` |
 | RECV / RECVFROM | STREAM: ESTABLISHED, PEER_CLOSED, WR_SHUT, TLS_HANDSHAKE (queued until ready). DGRAM: BOUND/ESTABLISHED | Section 5.4. | REG 40 Section 10.4.2. | `NOT_CONNECTED`, socket error (Section 8), `NO_RESOURCES`, `INVALID_STATE` (ZC_RX) |
 | ZC_RELEASE | (pool handle; `FEAT_ZCOPY` only) | Return loaned buffers to the pool; resume blocked delivery. | Immediately. | `INVALID_FIELD`, `NOT_SUPPORTED` |
@@ -258,6 +264,9 @@ plain IF-07 connections; TLS sockets have `owner = TLS` on IF-07, set by TLS its
 - **EN-SCE-016** [MUST] An implicit bind (CONNECT, LISTEN, SENDTO on an unbound socket) MUST choose an ephemeral port as XPT would (TCP 21) and MUST be visible through SOCK_GETNAME after the command completes.
 - **EN-SCE-017** [MUST] For a TLS listening socket, a connection whose handshake fails MUST NOT be presented to SOCK_ACCEPT; SCE MUST count it (`sce.tls_accept_fail`) and report it on IF-19 at severity INFO with the TLS error code.
 - **EN-SCE-018** [MUST] A DONTWAIT SOCK_CONNECT MUST complete with `IN_PROGRESS` and later produce exactly one of `SOCK_CONNECTED` or `SOCK_ERROR` (always delivered, REG 40 Section 12.1), and SOCK_STATUS MUST report CONNECT_PENDING until then.
+- **EN-SCE-049** [MUST] SCE MUST set `owner_ctx` to the full socket handle (CLASS/GEN/INDEX) in every IF-07 `open` and `udp_open` it issues and MUST demultiplex `tsi_event` / `udp_event` by `owner_ctx`; an event whose handle generation no longer matches the socket table entry MUST be discarded and counted (`sce.stale_event`), never applied to a reused entry. *Ref:* IFC IF-07 v0.2.
+- **EN-SCE-050** [MUST] SCE MUST map SO_REUSEADDR to IF-07 open / `udp_open` flag bit2 REUSEADDR and leave enforcement to XPT; its bind-time pre-check (EN-SCE-015) MAY reject early but MUST NOT accept any bind that XPT would refuse, and an XPT refusal at `open`/`udp_open` (`ST_ADDR_IN_USE` or owner-range `ST_XPT_ADDR_NOT_AVAIL` 128) MUST complete the host command with `ADDR_IN_USE` or `ADDR_NOT_AVAIL`. *Ref:* ARCH v0.9 item 3.
+- **EN-SCE-051** [MUST] SCE MUST pass an empty `early_data` in every IF-07 `open` in v1 (0-RTT is not in v1, TLS EN-TLS-070, and `FEAT_TFO` is off); XPT returns `ST_UNSUPP` for non-empty early data without `FEAT_TFO`.
 
 ---
 
@@ -306,7 +315,7 @@ Mapping of protocol-engine events:
 | IF-08 TCP FIN without close_notify | `so_error` = TLS_TRUNCATED (TLS EN-TLS-121). | RECV fails with TLS_TRUNCATED, not EOF. |
 | IF-08 `sess_event ticket` | Record ticket availability. | SOCK_TLS_TICKET. |
 | IF-08 `tx_space` | As SEND_SPACE. | As above. |
-| IF-08 `data_rx` | Serve `rx_q`; flags.EARLY -> RESULT1 bit 2. | RECV completions. |
+| IF-08 `data_rx` | Serve `rx_q` (IF-08 `flags.EARLY` is reserved in v1 and never set). | RECV completions. |
 
 ### 5.3 TX path (SEND/SENDTO)
 
@@ -350,7 +359,7 @@ on EOF reached with rx_q non-empty and no data -> complete heads with RESULT0 = 
 - **EN-SCE-025** [MUST] SCE MUST return receive credit to XPT (`recv_done`) or TLS (`rx_credit`) only for bytes whose host write has been confirmed by `credit(RX_WRITTEN)` and not for PEEK reads, so that the TCP window reflects host consumption (TCP EN-TCP-007, TLS EN-TLS-140, ARCH EN-ARCH-010).
 - **EN-SCE-026** [MUST] Without a posted RECV, SCE MUST leave stream data in XPT/TLS buffers (not pull it into SCE), so a slow host reader closes only that connection's window.
 - **EN-SCE-027** [MUST] UDP datagrams arriving when the socket's receive queue (SO_RCVBUF) is full MUST be dropped and counted by XPT (UDP drop point, ARCH 7.4) and by SCE per socket (`rx_dgram_drop`).
-- **EN-SCE-028** [MUST] Data delivered with IF-08 flags.EARLY MUST be reported with RECV RESULT1 bit 2 TLS_EARLY and MUST NOT be merged in one RECV completion with non-early data.
+- **EN-SCE-028** [DELETED] 0-RTT is not in v1 (TLS 30 EN-TLS-070); RECV RESULT1 bit 2 is reserved (REG 40 v0.4).
 
 ---
 
@@ -367,7 +376,7 @@ defines where SCE applies each class of option and when it may change.
 | SOL_SOCKET: SO_ERROR, SO_TYPE, SO_DOMAIN, SO_ACCEPTCONN; IPPROTO_TCP: TCP_INFO | SCE (get only) | - | SO_ERROR returns and clears `so_error`; TCP_INFO from IF-07 `status`. |
 | IPPROTO_IP / IPPROTO_IPV6: TTL, hop limit, TOS/TCLASS, MTU discovery, V6ONLY, multicast membership | XPT/NET | TTL/TOS any time; V6ONLY before bind | Passed in `open`/`udp_open`/`udp_sendto`; membership via IF-07 UDP options (OI-SCE-03). |
 | SOL_TLS (all set options of TLS 30 Section 13) | TLS via `TlsConfig` at `sess_create` | Before the handshake starts | Stored in the socket's TLS configuration; rejected with `TLS_STATE` once the handshake has started, except gets (EN-TLS-120). |
-| SOL_TLS gets (TLS_GET_ALPN, TLS_EARLY_STATUS, TLS_GET_VERIFY_RESULT, TLS_ERROR) | TLS `get_info` / SCE | After handshake start | Read from IF-08 `get_info` or SCE `so_error` detail. |
+| SOL_TLS gets (TLS_GET_ALPN, TLS_GET_VERIFY_RESULT, TLS_ERROR; TLS_EARLY_STATUS reserved: `OPT_NOT_SUPPORTED`) | TLS `get_info` / SCE | After handshake start | Read from IF-08 `get_info` or SCE `so_error` detail. |
 | Library-local options (SO_RCVTIMEO, SO_SNDTIMEO, SO_NONBLOCK) | Host library only | - | Never sent; SCE completes them with `OPT_NOT_SUPPORTED` if received. |
 
 - **EN-SCE-029** [MUST] SCE MUST complete SOCK_SETOPT/SOCK_GETOPT for an unknown level/option, a get-only option on set, or a set-only option on get, with `OPT_NOT_SUPPORTED`, and a value of the wrong length or out of range with `INVALID_FIELD`, without changing any option.
@@ -386,14 +395,16 @@ group `tls.*`):
 | TlsConfig field (IFC IF-08) | Source |
 |---|---|
 | role | Client for SOCK_CONNECT, server template for SOCK_LISTEN, P0 of TLS_HANDSHAKE. |
-| versions, suites, groups, sigalgs | TLS_MIN/MAX_VERSION, TLS_CIPHERSUITES, TLS_GROUPS, TLS_SIGALGS, else `tls.*` defaults. |
+| versions, suites, groups, sigalgs | min/max_version always 0x0304 (TLS 1.3 only); TLS_CIPHERSUITES, TLS_GROUPS (default `tls.groups`, X25519MLKEM768 first), TLS_SIGALGS, else `tls.*` defaults. |
 | SNI, verify name | TLS_SNI, TLS_VERIFY_NAME (default = SNI). |
 | ALPN | TLS_ALPN. |
 | trust_set id | TLS_TRUST_ID (0 = device default trust store). |
 | cert chain ref, KeyHandle | TLS_CRED_ID list (credential sets hold key handle + chain, TLS 30 Section 12). |
 | verify mode, depth, pins, OCSP, time policy | TLS_VERIFY_MODE, TLS_VERIFY_DEPTH, TLS_PIN_SPKI, TLS_OCSP_STAPLE, TLS_TIME_POLICY. |
-| resumption | TLS_SESSION (session handle, Section 7.4), TLS_SESSION_TICKETS, TLS_PSK_MODES, TLS_PSK_ID. |
-| early data, record limit, padding, timeouts | TLS_EARLY_DATA, TLS_RECORD_LIMIT, TLS_PAD_POLICY, TLS_HS_TIMEOUT_MS. |
+| resumption | `resume_ref` = TLS_SESSION handle (Section 7.4); TLS_SESSION_TICKETS, TLS_PSK_MODES; `psk_id` = TLS_PSK_ID. |
+| record limit, padding, timeouts | TLS_RECORD_LIMIT, TLS_PAD_POLICY, TLS_HS_TIMEOUT_MS (TLS_EARLY_DATA is reserved: `OPT_NOT_SUPPORTED`). |
+| flags.REQUIRE_PQ (bit5) | TLS_REQUIRE_PQ, else `tls.require_pq`. |
+| tcp_opts | The socket's TCP-level options (TCP_NODELAY, keepalive, user timeout, MSS, ...) encoded in the XPT option block that TLS passes to IF-07 `open` (layout TCP 21). |
 
 - **EN-SCE-032** [MUST] SCE MUST refuse to start a client handshake with TLS_VERIFY_MODE = NONE unless MGT policy `tls.allow_insecure` = 1, completing the command with `TLS_POLICY` (TLS EN-TLS-095).
 - **EN-SCE-033** [MUST] SCE MUST pass credential, trust-store and PSK ids to TLS unchanged and MUST NOT access key material (ARCH EN-ARCH-013); an id that does not exist when the handshake starts MUST fail the command with `TLS_NO_CRED` (credential set) or `TLS_CONFIG` (trust store, PSK).
@@ -414,13 +425,13 @@ TLS 30 OI-TLS-11 (host-side TLS bypass) is supported simply by opening a plain T
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 2 | Negotiated version (0x0304, 0x0303) |
+| 0 | 2 | Negotiated version (always 0x0304) |
 | 2 | 2 | Cipher suite (IANA) |
 | 4 | 2 | Key-exchange group (IANA) |
 | 6 | 2 | Signature algorithm (IANA) |
 | 8 | 4 | Verify-result bitmask (TLS 30 Section 13.2) |
-| 12 | 1 | Flags: bit 0 resumed, bit 1 server role, bit 2 peer presented certificate, bit 3 OCSP staple valid |
-| 13 | 1 | Early-data status (0 not sent, 1 accepted, 2 rejected) |
+| 12 | 1 | Flags: bit 0 resumed, bit 1 server role, bit 2 peer presented certificate, bit 3 OCSP staple valid, bit 4 hybrid post-quantum group negotiated (IF-08 `PeerInfo.flags` bit2) |
+| 13 | 1 | Reserved, 0 (was early-data status; 0-RTT not in v1) |
 | 14 | 1 | ALPN length (0..32 reported here; full value via TLS_GET_ALPN) |
 | 15 | 1 | Validated chain depth |
 | 16 | 32 | SHA-256 fingerprint of peer leaf certificate (zeros if none) |
@@ -472,7 +483,7 @@ context column disambiguates codes that IFC merges.
 | ST_LIMIT | XPT/TLS tables | NO_RESOURCES; TLS_RESOURCE (TLS) |
 | ST_POISON | any | DATA_POISONED |
 
-- **EN-SCE-037** [MUST] When IF-08 reports a TLS 30 Section 13.1 code, SCE MUST return status 0x0400 + code rather than the generic mapping above, with RESULT1 = alert and RESULT2 = verify bitmask where applicable (OI-SCE-06).
+- **EN-SCE-037** [MUST] When IF-08 reports a TLS 30 Section 13.1 code, SCE MUST return status 0x0400 + code rather than the generic mapping above, with RESULT1 = alert and RESULT2 = verify bitmask where applicable using the owner-range `Status` 128 + code and `sess_event.tls_code` / `alert` of IF-08 (TLS EN-TLS-188).
 - **EN-SCE-038** [MUST] SCE MUST NOT expose any IFC `Status` value directly in a CQE (EN-IFC-015). The host error (errno-style) mapping of every REG status is defined once, in API 41 Section 8.
 
 ### 8.2 Pending socket error (`so_error`)
@@ -575,6 +586,22 @@ SCE snapshot `SCE_SOCKETS` (MGT 42 Table 5.4, read with REG SNAPSHOT_GET) return
 - **EN-SCE-047** [MUST] SCE MUST account every PBM cell it holds per socket (offset 40 above) and per pool through IF-16 owner counters, and MUST hold zero cells for an entry in state FREE and zero cells in total when no socket is open and no command is outstanding. *Ref:* ARCH EN-ARCH-012. *Verify:* end-of-test leak check (VER EN-VER-007 c).
 - **EN-SCE-048** [MUST] Every event SCE drops because of event-CQ overflow MUST be counted under drop reason 50 `SCE_EVENT` (REG 40 Table 4.7) in addition to `sce.events_dropped`. *Ref:* ARCH EN-ARCH-018.
 
+### 9.6 IF-17 timer budget (ARCH EN-ARCH-023: 4 timers)
+
+SCE has no per-socket timer. All deadlines live on sorted lists; one IF-17 timer is armed for the earliest entry of
+each list and re-armed when the head changes.
+
+| Timer | Use | Load |
+|---|---|---|
+| T0 | Deadline list: SQE `TIMEOUT_MS` of class L commands, SO_RCVTIMEO/SO_SNDTIMEO-derived waits, SO_LINGER {on, t > 0} close deadlines, guard deadlines on outstanding IF-05/IF-07/IF-08 ops | At most `N_SOCKETS` x (1 + `MAX_SEND_POSTED` + pending ACCEPTs) entries; O(log n) insert |
+| T1 | Event coalescing and SOCK_ARM re-evaluation (REG 40 Section 12) | One periodic tick while any event is held, else stopped |
+| T2 | Housekeeping, 1 s period: SESSION object expiry (Section 7.4), counter roll-up, stale ACCEPT queue sweep | Constant |
+| T3 | Spare, held for `TLS_ACCEPT_EARLY` sockets in TLS_HANDSHAKE (handshake guard beyond the TLS 30 timeout) and future use | - |
+
+The budget is sufficient: every per-socket deadline is on T0, so the count is independent of `N_SOCKETS`.
+
+- **EN-SCE-052** [MUST] SCE MUST use at most 4 IF-17 timers in every build and MUST NOT allocate a timer per socket or per command; deadline accuracy MUST be within 1 ms plus one IF-17 tick of the requested time. *Ref:* ARCH EN-ARCH-023, IFC EN-IFC-030.
+
 ---
 
 ## 10. Open issues
@@ -582,12 +609,12 @@ SCE snapshot `SCE_SOCKETS` (MGT 42 Table 5.4, read with REG SNAPSHOT_GET) return
 | ID | Issue | Assumption in this draft | Needs |
 |---|---|---|---|
 | OI-SCE-01 | IF-13 types lack command references: `HostTxData`/`HostRxData` need `CmdRef` + offset, `credit` needs an RX_WRITTEN acknowledgement, and SCE needs generic read/write of command input/output buffers (A-SCE-01, Section 2.3). | Fields as in Section 2.3. | Hardware Engineer, Systems Architect |
-| OI-SCE-02 | IF-07 has no bind/port-reservation op; BSD bind-time `ADDR_IN_USE` needs XPT's and NET's reserved ports. | SCE keeps a bind table and queries XPT reserved ranges; XPT `open` failure still mapped to ADDR_IN_USE. | Protocol Stack Engineer |
-| OI-SCE-03 | For TLS sockets TLS opens the XPT connection (`owner = TLS`, IFC OI-IFC-14), so SCE cannot call IF-07 `setopt` for TCP options; UDP multicast membership has no IF-07 op. | IF-08 `TlsConfig` carries a TCP option block passed through to IF-07 `open`; IF-07 UDI gains `udp_setopt`. | Security Engineer, Protocol Stack Engineer, Systems Architect |
-| OI-SCE-04 | IF-08 has no exporter op and `get_info` does not return chain elements by index. | IF-08 adds `export_keying_material` and `peer_cert(index)`. | Security Engineer |
+| OI-SCE-02 | IF-07 bind/port reservation. | Resolved by IF-07 v0.2: REUSEADDR open flag (bit2), XPT enforces; SCE pre-check per EN-SCE-050. | none |
+| OI-SCE-03 | TCP options for TLS-owned connections; UDP multicast membership. | Resolved for TCP options by the TLS 30 v0.2.1 IF-08 proposal (`tcp_opts`, OI-TLS-13), pending IFC adoption; UDP multicast membership still lacks an IF-07 op. | Systems Architect (IFC adoption, multicast op) |
+| OI-SCE-04 | Exporter and peer chain by index on IF-08. | Resolved by TLS 30 v0.2.1 IF-08 proposal: `export_keying_material`, `peer_cert(index)` (pending IFC adoption). | none |
 | OI-SCE-05 | `MAX_SEND_POSTED` (8) and pending-ACCEPT limit (4) are not reported in a capability register. | Fixed values; add CAP fields in REG minor version. | Host SW Interface Engineer (self) |
-| OI-SCE-06 | IF-08 responses return IFC `Status` only; the host needs the TLS 30 Section 13.1 code and alert. | IF-08 responses and `sess_event` carry `tls_code` and `alert`. | Security Engineer, Systems Architect |
-| OI-SCE-07 | Resumption from a host-held SESSION handle needs a ticket reference field in `TlsConfig`. | Added as `resume_ref`. | Security Engineer |
+| OI-SCE-06 | TLS code and alert on IF-08. | Resolved by TLS 30 v0.2.1 EN-TLS-188: owner-range Status 128 + code, `sess_event.tls_code` / `alert`. | none |
+| OI-SCE-07 | Resumption from a host SESSION handle. | Resolved by TLS 30 v0.2.1 `TlsConfig.resume_ref`. | none |
 | OI-SCE-08 | IPv6 sockets and IPv4-mapped addresses: default `IPV6_V6ONLY`. | Default 1 (v6 only); an AF 6 socket never carries IPv4 traffic. | Protocol Stack Engineer, Project Lead |
 | OI-SCE-09 | TIME_WAIT and background closes occupy XPT connection entries; they must not reduce the `N_SOCKETS` host handles available. | XPT sizes its table for `N_SOCKETS` + `N_INT_CONN` + TIME_WAIT reserve. | Protocol Stack Engineer |
 | OI-SCE-10 | ARCH 4 places SCE command parsing in firmware and data steering in RTL; the split of Sections 5.3/5.4 between them and the IF-26 notifications needed are not yet defined. | Credit/steering RTL, everything else firmware. | Hardware Engineer |

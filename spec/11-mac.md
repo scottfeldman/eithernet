@@ -1,6 +1,6 @@
 # 11 - Ethernet MAC (MAC)
 
-| Module | MAC | Version | 0.4 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, PHY, MEM, L3, REG, MGT, VER |
+| Module | MAC | Version | 0.5 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, PHY, MEM, L3, REG, MGT, VER |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Field | Value |
@@ -10,7 +10,7 @@
 | Block | MAC (ARCH 00 §3.2) |
 | Interfaces owned | IF-03 `mac_net`, IF-25 `l2pt` (packet path, §12) |
 | Interfaces consumed | IF-25 peer: HIF (12); IF-01 `phy_mac` (PHY 10), IF-16 `buf` (PBM, MEM 13), IF-17 `tmr` `time_ns` (PLT), IF-18 `cfg`, IF-19 `evt`, IF-20 `trace`, IF-21 `crp`, IF-26 `cpu_irq` |
-| Aligned with | ARCH v0.9, IFC v0.9, PHY (10) v0.3, MEM (13) v0.3, HIF (12) v0.3, L3 (20) draft, VER (50) v0.5 |
+| Aligned with | ARCH v0.9, IFC v0.9, PHY (10) v0.4, MEM (13) v0.4, HIF (12) v0.4, L3 (20) draft, VER (50) v0.5 |
 | Last updated | 2026-12-04 |
 
 ## 0. Conventions
@@ -33,11 +33,12 @@ insert with a VID-to-LIF map, IEEE 802.3x PAUSE and (with `FEAT_PFC`) 802.1Qbb P
 (internal loopback, FCS-corruption injection). With `FEAT_L2PT` it also steers frames between the device stack
 and a host netdev (IF-25), replicates ARP/ND and multicast, shares TX between both, and polices host frames (§12).
 
-Out of scope: half-duplex and CSMA/CD (full duplex only, PHY OI-PHY-02); IEEE 1588 / 802.1AS (ARCH OI-ARCH-10; the
+Out of scope: half-duplex and CSMA/CD (full duplex only, EN-MAC-001, PHY EN-PHY-005; OI-PHY-02 resolved pending Scott objection); IEEE 1588 / 802.1AS (ARCH OI-ARCH-10; the
 64-bit timestamp is kept); IEEE 802.3 length-field / LLC frames (counted and dropped); Q-in-Q; MACsec.
 
 - **EN-MAC-001** [MUST] The MAC MUST operate full duplex only at the rates selected by `IF_MODE` (1 Gb/s; 10 Gb/s with
-  `FEAT_10G`), as reported by IF-01 `speed`. *Ref:* ARCH §2; PHY 10 §1. *Verify:* BLK, CONF (CS-ETH).
+  `FEAT_10G`), as reported by IF-01 `speed`. *Ref:* ARCH §2; PHY 10 §1; EN-PHY-005; Project Lead 2026-12-04
+  (OI-PHY-02 resolved, pending Scott objection). *Verify:* BLK, CONF (CS-ETH).
 - **EN-MAC-002** [MUST] The MAC MUST transmit and accept Ethernet II frames per IEEE 802.3 Clause 3 (preamble of 7 x
   0x55, SFD 0xD5, DA, SA, optional 802.1Q tag, EtherType >= 0x0600, payload, FCS). *Ref:* IEEE 802.3 cl.3, cl.4.
   *Verify:* BLK, CONF.
@@ -567,6 +568,10 @@ levels (EN-MAC-142).
 - **EN-MAC-295** [MUST] Pause interaction MUST follow the paragraph above: no deficit grows while paused, and no host
   queue whose head is in an unpaused class waits for a paused queue. *Ref:* IEEE 802.3 Annex 31B; 802.1Qbb.
   *Verify:* BLK.
+- **EN-MAC-304** [MUST] Reset defaults MUST be `MAC_TX_W_STACK` : `MAC_TX_W_HOST` = 1 : 1 and `MAC_CTRL_RATE` = 20 %
+  of line rate with a 16 KiB burst; MGT MAY change the weights in the range 1-15 and the ctrl bucket rate and burst
+  at runtime through `MAC_TX_W` and `MAC_CTRL_RATE`. *Ref:* Project Lead 2026-12-04 (OI-MAC-10 closed). *Verify:* BLK
+  reset-value and MGT-write tests; PERF at the defaults and at the ends of the range.
 
 ### 12.7 Host TX anti-spoof
 
@@ -790,7 +795,7 @@ Drop-reason codes use the MEM 13 §16.1 format (block code 0x02).
 | Reset and quiesce | EN-MAC-061, EN-MAC-260..262 | FI, STA (CDC) |
 | Performance, latency, EEE | EN-MAC-240, EN-MAC-241, EN-MAC-245 | PERF, BLK |
 | Packet path: modes, IF-25, classifier, replication | EN-MAC-280..292 | BLK reference classifier, IF-25 BFM, HDRV |
-| TX arbitration and pause | EN-MAC-293..295 | BLK, PERF mixed traffic |
+| TX arbitration and pause | EN-MAC-293..295, EN-MAC-304 | BLK, PERF mixed traffic |
 | Anti-spoof | EN-MAC-296, EN-MAC-297 | BLK spoof set, FI, security review |
 | Host offloads, counters, performance | EN-MAC-298..303 | BLK, HDRV, PERF |
 
@@ -802,10 +807,10 @@ Drop-reason codes use the MEM 13 §16.1 format (block code 0x02).
 | OI-MAC-02 | IF-03 v0.2 minor additions: `TxDone`, `LinkState`, `FilterEntry` types, `status` bit 6 `ip_frag`, `flags` bit 4 `want_ts`, `csum_offload` encoding. | As §3.1. | Systems Architect (IFC), Protocol Stack Engineer (NET) |
 | OI-MAC-03 | NET RX stall bound: the 32-entry descriptor FIFO gives 2 µs at 10G minimum frames before `RX_NET_STALL`. | NET keeps `ready` high in steady state (IFC IF-03); NET to state its worst stall. | Protocol Stack Engineer |
 | OI-MAC-04 | Multiple LIFs: VID map and per-LIF filters support `L3.LIF_MAX` up to 4 (answers L3 OI-L3-18). | Baseline 1 LIF. | Protocol Stack Engineer |
-| OI-MAC-05 | Hardware timestamps accuracy (+/- 16 ns) is not IEEE 1588 grade. | Keep field for future use (ARCH OI-ARCH-10). | Scott (confirm no 1588 product need) |
+| OI-MAC-05 | Hardware timestamps accuracy (+/- 16 ns) is not IEEE 1588 grade. Keep the field for future use (ARCH OI-ARCH-10). | confirm no 1588 product need | with Scott via Project Lead |
 | OI-MAC-06 | Uniform drop-reason enumeration (MEM OI-MEM-04). | MAC codes as §14. | Systems Architect, Verification Engineer |
 | OI-MAC-07 | IF-25 `l2pt` is "reserved" in IFC v0.9 and `FEAT_L2PT` is reserved in ARCH §2. Activate both with the IDL of §12.2; add pools PKT_RX / PKT_TX (MEM OI-MEM-18); add tags `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`. | §12.2 as written. | Systems Architect |
 | OI-MAC-08 | Shared-MAC mode: NET reassembles all fragments, demultiplexes by port ownership and hands host-owned datagrams back on the new IF-03 `to_host` channel (IF-03 v0.3); NET must also program TO_HOST / TO_DEVICE port entries and `MAC_DEV_IP4/6`. | §12.2, §12.5. | Protocol Stack Engineer; Systems Architect (IF-03 v0.3) |
 | OI-MAC-09 | Host isolation policy: confirm the anti-spoof checks of §12.7 as the security boundary between host netdev traffic and the device stack, and that `MAC_PKT_SPOOF` is `MG`. | All checks on, `MG`. | Security Engineer |
-| OI-MAC-10 | Default DWRR weights (1:1 stack vs host) and ctrl bucket (20 % line rate). | As §12.6. | Project Lead |
+| OI-MAC-10 | Closed (Project Lead 2026-12-04): DWRR default 1:1 between stack and host data; control token bucket 20 % of line rate, 16 KiB burst; both configurable via MGT (EN-MAC-304). | - | - |
 | OI-MAC-11 | Packet-path verification content (reference classifier, spoof set, mixed-traffic fairness) to be added to 50-verification.md. | §19 hooks. | Verification Engineer |

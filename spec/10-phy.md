@@ -1,13 +1,13 @@
 # 10 - PHY / SerDes / MDIO, Link (PHY)
 
-| Module | PHY | Version | 0.3 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, MAC, MEM, REG, MGT, VER |
+| Module | PHY | Version | 0.4 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, MAC, MEM, REG, MGT, VER |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Field | Value |
 |---|---|
 | File | spec/10-phy.md |
 | Requirement / OI IDs | `EN-PHY-NNN` / `OI-PHY-NN` |
-| Aligned with | ARCH (00) v0.9, IFC (01) v0.9, MAC (11) v0.4, MEM (13) v0.3, REG (40) v0.2, VER (50) v0.5 |
+| Aligned with | ARCH (00) v0.9, IFC (01) v0.9, MAC (11) v0.5, MEM (13) v0.4, REG (40) v0.2, VER (50) v0.5 |
 | Consumed by | MAC (11), MGT (42), VER (50), DS (60) |
 | Interfaces owned | IF-01 `phy_mac`, IF-02 `phy_mgmt` (IFC catalog). Consumed: IF-18 `cfg`, IF-19 `evt`, IF-20 `trace`, IF-21 `crp`, IF-26 `cpu_irq`; SFP management by MGT over IF-27 `i2c` |
 | Feature tags | `FEAT_10G` (= build `PHY_CFG=10G`), `FEAT_EEE`, `FEAT_FEC` (requires `FEAT_10G`), `FEAT_JUMBO` (frame size only) |
@@ -65,10 +65,15 @@ the effective value to the PHY, which loads `PHY_CTRL.IF_MODE` from it; firmware
   §10.1 (EN-MEM-300); ARCH OI-ARCH-18. *Verify:* BLK strap tests; DFT-12 readout.
 - **EN-PHY-008** [MUST] `FEAT_FEC` MUST only be built together with `FEAT_10G`, and `PHY_ID` MUST report which of
   `FEAT_10G`, `FEAT_EEE` and `FEAT_FEC` are present. *Ref:* ARCH §2. *Verify:* build-configuration review; DFT-12.
+- **EN-PHY-009** [MUST] The PHY MUST NOT implement 10GBASE-KR (IEEE 802.3 Clause 72 link training or Clause 73
+  backplane autonegotiation) in v1; a `FEAT_10G` build MUST attach as 10GBASE-R over SFP+/SFI or as USXGMII only.
+  *Ref:* Project Lead 2026-12-04 (OI-PHY-07 closed). *Verify:* build-configuration review; no cl.72/73 logic in the
+  RTL inventory.
 
-Out of scope: BASE-T DSP, 2.5G/5GBASE-T (USXGMII carries them if the external PHY supports them, but v1 only
-validates 10M/100M/1G/10G), 25G+, PTP timestamping (hook only, OI-PHY-06), backplane KR AN/link training
-(cl.72/73, OI-PHY-07).
+Out of scope: half-duplex and CSMA/CD (full duplex only, EN-PHY-005); BASE-T DSP; 2.5G/5GBASE-T (USXGMII carries
+them if the external PHY supports them, but v1 only validates 10M/100M/1G/10G); 25G+; PTP timestamping (hook only,
+OI-PHY-06, with Scott via Project Lead); 10GBASE-KR Clause 72 training and Clause 73 backplane autonegotiation
+(EN-PHY-009; the 10G attach is SFP+/SFI or USXGMII only).
 
 - **EN-PHY-001** [MUST] Every build MUST support 1000 Mb/s full-duplex operation. *Ref:* Project Lead working assumption "1GbE baseline". *Verify:* build-configuration review; CONF.
 - **EN-PHY-002** [MUST] The `1G_RGMII` and `1G_SGMII` builds MUST also support 100 Mb/s and 10 Mb/s full-duplex
@@ -79,7 +84,8 @@ validates 10M/100M/1G/10G), 25G+, PTP timestamping (hook only, OI-PHY-06), backp
   multi-rate PHY. *Verify:* build-configuration review; CONF.
 - **EN-PHY-005** [MUST] Only full-duplex operation is supported. The PHY MUST advertise full-duplex abilities only
   and, if autonegotiation resolves to half duplex or to no common ability, MUST keep the link down and raise
-  `PHY_INT_STATUS.AN_FAIL`. *Ref:* design - half-duplex CSMA/CD omitted from MAC (11 §1); OI-PHY-02. *Verify:* build-configuration review; CONF.
+  `PHY_INT_STATUS.AN_FAIL`. *Ref:* Project Lead 2026-12-04 (OI-PHY-02 resolved, pending Scott objection); MAC 11 §1
+  (full duplex only). *Verify:* build-configuration review; CONF; BLK AN of a half-duplex partner.
 - **EN-PHY-006** [MUST] One network port per device in v1. All PHY state, registers and interfaces are per port and
   are written with a port index `p = 0` so that a multi-port build is an instantiation, not a redesign. *Ref:* design; L3 LIF model (20 EN-L3-003). *Verify:* build-configuration review; CONF.
 
@@ -311,9 +317,16 @@ synchronizer latency (3 cycles each side) and the 8-octet lane-alignment shift.
   `RX_POL`) to absorb board P/N swaps. *Ref:* design. *Verify:* BLK with line-side BFM; CONF.
 - **EN-PHY-074** [MUST] The SerDes MUST report CDR lock and signal-detect in `PHY_STATUS` and MUST hold the PCS in
   reset (forcing Local Fault toward MAC per EN-PHY-033) while CDR is unlocked. *Ref:* design. *Verify:* BLK with line-side BFM; CONF.
-- **EN-PHY-075** [SHOULD] TX amplitude and pre/post-cursor emphasis SHOULD be programmable from at least 4 presets
-  (`SERDES_CTRL.TX_PRESET`) to meet SFI host-compliance at the SFP+ connector; analog parameter values are vendor/IP
-  specific (OI-PHY-04). *Verify:* BLK with line-side BFM; CONF.
+- **EN-PHY-075** [MUST] The SerDes MUST provide at least 4 TX presets (`SERDES_CTRL.TX_PRESET`) and MUST be
+  configurable to meet the required ranges and compliance points of §15.5: IEEE 802.3 Clause 36 PMA at the 1G
+  SFP or SGMII connector, and SFF-8431 SFI host at the SFP+ connector for `FEAT_10G`. Analog bias codes, the
+  preset-to-voltage map, and CTLE/DFE ranges are [IP-DEPENDENT] and are filled at implementation; they MUST NOT
+  relax those ranges or points. *Ref:* IEEE 802.3 cl.36, cl.49; SFF-8431; Project Lead 2026-12-04 (OI-PHY-04,
+  OI-PHY-14 closed). *Verify:* characterisation against the cited compliance points; CONF.
+- **EN-PHY-076** [MUST] This specification is SerDes-IP-agnostic. Any selected SerDes IP MUST meet EN-PHY-072..075
+  and the required ranges and compliance points of §15.5. Values marked [IP-DEPENDENT] are implementation fill-ins
+  and are not requirements of this specification; they MUST NOT be used to weaken a required range or point.
+  *Ref:* Project Lead 2026-12-04 (OI-PHY-04, OI-PHY-14 closed). *Verify:* design review at IP selection.
 
 ## 5. Autonegotiation
 
@@ -644,8 +657,9 @@ flowchart LR
 
 ## 15. DATASHEET INPUTS
 
-Inputs for 60-datasheet.md (Systems Architect). PHY does not edit DS. Pin groups match MEM 13 §17.1; values marked
-"est." wait for the SerDes IP choice (OI-PHY-04, OI-PHY-14).
+Inputs for 60-datasheet.md (Systems Architect). PHY does not edit DS. Pin groups match MEM 13 §17.1. Required
+ranges and compliance points in this section are normative. Values marked [IP-DEPENDENT] are filled when the SerDes
+IP is chosen and do not change those requirements. Values marked "est." are engineering estimates for datasheet use.
 
 ### 15.1 Pins
 
@@ -699,23 +713,31 @@ In the SPI-only package option (MEM 13 §17.2) SerDes balls are absent, so only 
 | tVAL_I | PHY read data valid after MDC rising (sampled with `RD_SAMPLE_DLY`) | - | 300 | ns |
 | tRST | PHY_RST_N low pulse (`PHY_RST_CFG.ASSERT_MS`) | 10 (default) | - | ms |
 
-### 15.5 SerDes electrical (est.)
+### 15.5 SerDes electrical
 
-| Item | SGMII / 1000BASE-X | 10GBASE-R (SFI) |
+Required ranges and compliance points are normative (EN-PHY-075, EN-PHY-076). Analog codes, the preset-to-voltage
+map and equalizer ranges are [IP-DEPENDENT].
+
+| Item | SGMII / 1000BASE-X | 10GBASE-R (SFI, `FEAT_10G`) |
 |---|---|---|
 | Line rate | 1.25 Gbaud +/- 100 ppm | 10.3125 Gbaud +/- 100 ppm |
-| TX differential swing | 400-800 mVppd (preset dependent) | SFF-8431 host TX at the SFP+ connector (presets, OI-PHY-04) |
-| RX sensitivity | <= 200 mVppd | SFF-8431 host RX |
-| Reference clock | 125 MHz, +/- 100 ppm, <= 1 ps RMS jitter (12 kHz-20 MHz) | 156.25 MHz, same |
+| Compliance point | IEEE 802.3 cl.36 PMA, at the SFP or SGMII connector | SFF-8431 SFI host, at the SFP+ connector; IEEE 802.3 cl.49 |
+| TX differential swing | 400-800 mVppd at the device pads, met by at least 4 presets | SFF-8431 host transmitter output mask at the compliance point |
+| RX sensitivity | MUST acquire lock and operate at BER <= 1e-12 with a differential input of 200 mVppd | MUST operate with a SFF-8431-compliant host input at the compliance point, BER <= 1e-12 (or the cl.74 residual with `FEAT_FEC`) |
+| Reference clock | 125 MHz +/- 100 ppm, <= 1 ps RMS jitter (12 kHz-20 MHz) | 156.25 MHz, same jitter |
+| TX emphasis, CTLE/DFE, analog bias, preset-to-voltage map | [IP-DEPENDENT]; MUST be sufficient to meet the rows above | same |
 | Standards | IEEE 802.3 cl.36, cl.37; Cisco SGMII 1.8 | IEEE 802.3 cl.49, cl.74 (`FEAT_FEC`); SFF-8431; USXGMII (Cisco ENG-46158) |
 
 ### 15.6 Power and latency (est., typical, 25 °C)
 
+Latency targets are normative under EN-PHY-261. SerDes macro power is [IP-DEPENDENT]; the figures below are
+estimates for datasheet use.
+
 | Mode | PHY block power | TX / RX latency (EN-PHY-261) |
 |---|---|---|
-| 1G_RGMII, link up, line rate | 20 mW digital + RGMII I/O 35 mW at 2.5 V | <= 64 ns / <= 80 ns |
-| 1G_SGMII, link up | 45 mW (SerDes 30 mW) | <= 120 ns / <= 150 ns |
-| 10GBASE-R, link up | 180 mW (SerDes 140 mW); +15 mW with FEC | <= 150 ns / <= 200 ns (+ about 300 ns with FEC) |
+| 1G_RGMII, link up, line rate | 20 mW digital + RGMII I/O 35 mW at 2.5 V (est.) | <= 64 ns / <= 80 ns |
+| 1G_SGMII, link up | 15 mW digital + SerDes [IP-DEPENDENT] (est. 30 mW, 45 mW total) | <= 120 ns / <= 150 ns |
+| 10GBASE-R, link up | 40 mW digital + SerDes [IP-DEPENDENT] (est. 140 mW, 180 mW total; +15 mW with FEC) | <= 150 ns / <= 200 ns (+ about 300 ns with FEC, [IP-DEPENDENT] if the IP adds latency) |
 | `PD_PHY` off (SLEEP) | < 0.1 mW leakage | - |
 
 These are the PHY share of MEM 13 §17.5.
@@ -724,18 +746,18 @@ These are the PHY share of MEM 13 §17.5.
 
 | ID | Issue | Needs |
 |---|---|---|
-| OI-PHY-01 | Integrated 1000BASE-T PHY (analog + DSP) vs external PHY only. v1 assumes external (RGMII/SGMII). Integration cuts BOM but costs significant area/risk. | Scott |
-| OI-PHY-02 | Half-duplex (10/100 CSMA/CD) excluded (EN-PHY-005). Confirm acceptable for target embedded markets (some legacy hubs). | Scott / Project Lead |
+| OI-PHY-01 | Integrated 1000BASE-T PHY (analog + DSP) vs external PHY only. v1 assumes external (RGMII/SGMII). Integration cuts BOM but costs significant area/risk. | with Scott via Project Lead |
+| OI-PHY-02 | Resolved (pending Scott objection), Project Lead 2026-12-04: full duplex only is accepted. EN-PHY-005 is normative; half-duplex CSMA/CD is out of scope. | Scott (objection window); Project Lead |
 | OI-PHY-03 | PHY CSR block (§8) needs a base address and host-visibility policy (host direct vs MGT mailbox only) in the global map. | Host Software Interface Engineer (REG) |
-| OI-PHY-04 | SerDes analog parameters (presets, CTLE/DFE, reference-clock jitter) depend on the SerDes IP/foundry choice. | Scott (IP selection) |
+| OI-PHY-04 | Closed (Project Lead 2026-12-04, for spec purposes): the PHY remains SerDes-IP-agnostic. Required ranges and compliance points are in §4.4 and §15.5 (EN-PHY-075, EN-PHY-076); IP-specific analog values are marked [IP-DEPENDENT]. IP selection is an implementation decision. | - |
 | OI-PHY-05 | CLOSED (IFC v0.5): SFP management uses IF-27 `i2c` (PLT generic I2C master, 13 §12.2); MGT owns SFP policy. | - |
-| OI-PHY-06 | PTP / IEEE 1588 timestamping is out of scope for v1 (ARCH OI-ARCH-10 agrees); MAC keeps descriptor timestamps at MAC-level accuracy (11 §4). Keep open only to confirm with Scott that no 1588 product requirement exists. | Scott |
-| OI-PHY-07 | 10GBASE-KR (cl.72 training, cl.73 AN) for backplane use not supported; SFP+/USXGMII only. | Project Lead |
-| OI-PHY-08 | MDIO voltage: cl.45 PHYs at 1.2 V need level shifting; decide whether to offer a 1.2 V MDIO IO option. | Scott |
+| OI-PHY-06 | PTP / IEEE 1588 timestamping is out of scope for v1 (ARCH OI-ARCH-10 agrees); MAC keeps descriptor timestamps at MAC-level accuracy (11 §4). Keep open only to confirm that no 1588 product requirement exists. | with Scott via Project Lead |
+| OI-PHY-07 | Closed (Project Lead 2026-12-04): no 10GBASE-KR in v1. Clause 72 training and Clause 73 backplane AN are out of scope (EN-PHY-009). The 10G attach is SFP+/SFI or USXGMII only. | - |
+| OI-PHY-08 | MDIO voltage: cl.45 PHYs at 1.2 V need level shifting; decide whether to offer a 1.2 V MDIO IO option. | with Scott via Project Lead |
 | OI-PHY-09 | CLOSED (IFC v0.5): CSR-mapped IF-02 accepted; `phy_irq` moved to IF-26 `cpu_irq` (IFC OI-IFC-12). | - |
 | OI-PHY-10 | `IF_MODE[2:0]` strap and its OTP override (ARCH OI-ARCH-18): PLT latches it at POR (13 §10.1) and the PHY maps it per §1 (EN-PHY-007). The Security Engineer must allocate the OTP override field and say whether it is lifecycle-locked. | Security Engineer |
 | OI-PHY-11 | VER (50) v0.5 still uses provisional names IF-PHY-MAC / IF-PHY-MDIO; IFC §4.3 maps them to IF-01 / IF-02. VER to rename in its next revision. | Verification Engineer |
 | OI-PHY-12 | IF-01 internal width fixed at W = 64 with clock enable for all speeds (§3.1); IFC skeleton lists W = 8/32/64 per mode. Request IFC to record "W owner-defined, 64 in v1". | Systems Architect |
 | OI-PHY-13 | PHY interrupt causes are forwarded to the host only by MGT policy (IF-15 `async_event`); REG/MGT to define the host-visible link event and whether link state is mirrored in a REG status register for fast polling by the host driver. | Host Software Interface Engineer |
-| OI-PHY-14 | PHY power and SerDes electrical values in §15 are estimates until the SerDes IP is chosen (with OI-PHY-04). | Scott |
+| OI-PHY-14 | Closed (Project Lead 2026-12-04, for spec purposes): same resolution as OI-PHY-04. Power and electrical figures that depend on the SerDes IP are marked [IP-DEPENDENT] in §15.5-§15.6. | - |
 | OI-PHY-15 | VER TF-PHY-02 proposes "9600 with `FEAT_JUMBO`"; this file follows EN-ARCH-025 (9018 / 9022 B) and keeps 9600 B only as FIFO margin. VER to update TF-PHY-02 and EN-PHY-260 trace text. | Verification Engineer |

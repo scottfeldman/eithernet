@@ -1,6 +1,6 @@
 # 13 - Platform: Packet Memory and Buffer Manager (PBM), Platform (PLT), Control CPU and Firmware Platform (MEM)
 
-| Module | MEM | Version | 0.3 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, SEC, REG, MGT, SCE, TCP, TLS, VER |
+| Module | MEM | Version | 0.4 | Status | Draft | Owner | Hardware Engineer | Depends on | ARCH, IFC, SEC, REG, MGT, SCE, TCP, TLS, VER |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Field | Value |
@@ -986,7 +986,7 @@ monitor, optional EEPROM). 7-bit addressing, repeated start, clock stretching; n
 | Offset | Name | Access | Fields |
 |---|---|---|---|
 | 0x00_000 | `PLT_ID` | RO | [15:0] block ID 0x0013, [23:16] minor, [31:24] major |
-| 0x00_004 | `PLT_BUILD_CFG` | RO | feature tag bits: 0 `FEAT_10G`, 1 `FEAT_PCIE`, 2 `FEAT_QSPI`, 3 `FEAT_TLS12`, 4 `FEAT_TFO`, 5 `FEAT_JUMBO`, 6 `FEAT_EEE`, 7 `FEAT_L2PT`, 8 `FEAT_ZCOPY`, 9 `FEAT_EXTMEM` (requested); feeds REG capability registers (DFT-12) |
+| 0x00_004 | `PLT_BUILD_CFG` | RO | feature tag bits: 0 `FEAT_10G`, 1 `FEAT_PCIE`, 2 `FEAT_QSPI`, 3 `FEAT_TLS12`, 4 `FEAT_TFO`, 5 `FEAT_JUMBO`, 6 `FEAT_EEE`, 7 `FEAT_L2PT`, 8 `FEAT_ZCOPY`, 9 `FEAT_EXTMEM` (requested); [18:16] `PCIE_GEN` (0 none, else the generation number 3 or 4), [20:19] `PCIE_LANES` (0 none, 1 or 2) per EN-HIF-146; feeds REG capability registers (DFT-12) |
 | 0x00_008 | `PLT_BUILD_SIZES` | RO | [15:0] `N_SOCKETS`, [31:16] `N_TLS_SESSIONS` |
 | 0x00_03C | `PLT_BUILD_SIZES2` | RO | [7:0] `N_HQ`, [15:8] `N_INT_CONN`, [31:16] `N_TIMERS` |
 | 0x00_00C | `PLT_BUILD_MEM` | RO | [15:0] `PKT_MEM_SIZE` in 64 KiB units, [19:16] log2(`CELL_SIZE`), [31:20] `DTCM_SIZE` in KiB / 16 |
@@ -1229,7 +1229,7 @@ PBM / PLT reasons (PBM does not drop frames itself; it refuses allocations, whic
 | Reference clocks | XTAL_IN, XTAL_OUT (25 MHz); XTAL32_IN, XTAL32_OUT (32.768 kHz, optional) | 4 | analog | §6.1 |
 | Reset, power | POR_N (input, Schmitt), WAKE_IN | 2 | in | §7, §8 |
 | Straps | HOST_SEL[1:0], IF_MODE[2:0], BOOT_SRC | 6 | in, weak pull-down, sampled at POR | §10.1 |
-| Host: PCIe | PCIE_REFCLK_P/N, PCIE_TX_P/N, PCIE_RX_P/N, PERST_N, CLKREQ_N, WAKE_N | 9 | diff / OD | HIF 12 |
+| Host: PCIe | PCIE_REFCLK_P/N, PCIE_TX_P/N, PCIE_RX_P/N, PERST_N, CLKREQ_N, WAKE_N; plus PCIE_TX1_P/N, PCIE_RX1_P/N when `PCIE_LANES` = 2 (`FEAT_10G` Gen3 x2) | 9 (x1) / 13 (x2) | diff / OD | HIF 12 §16.1 |
 | Host: SPI/QSPI | SPI_SCLK, SPI_CS_N, SPI_IO[3:0], SPI_IRQ_N, SPI_RST_N | 8 | in / bidir / OD | HIF 12 |
 | Ethernet RGMII | TXC, TX_CTL, TXD[3:0], RXC, RX_CTL, RXD[3:0] | 12 | out / in | PHY 10 |
 | Ethernet SerDes | SD_TX_P/N, SD_RX_P/N, SD_REFCLK_P/N | 6 | diff | PHY 10 |
@@ -1240,13 +1240,15 @@ PBM / PLT reasons (PBM does not drop frames itself; it refuses allocations, whic
 | JTAG | TCK, TMS, TDI, TDO, TRST_N | 5 | in / out | §15.7 |
 | Debug | UART_TX, UART_RX, TRACE_CLK, TRACE_D[3:0], CLK_OBS | 8 | out / in | §15.4, §15.7 |
 | GPIO | GPIO[3:0] (LEDs: link, activity default) | 4 | bidir | §13.2 |
-| **Total signals** | | **84** | | |
+| **Total signals** | | **84** (Gen3 x1 / Gen4 x1); **88** with `PCIE_LANES` = 2 | | |
 
 ### 17.2 Package (proposal)
 
-196-ball FCBGA, 0.8 mm pitch, 12 x 12 mm, 84 signals + 112 power/ground/analog supply balls. Differential pairs
-(PCIe, SerDes) on the outer two rows. Alternative for SPI-only products: same die in a 144-ball 0.65 mm 9 x 9 mm
-package bonding out SPI/QSPI only (PCIe and SerDes balls absent; strap fallback EN-MEM-300 handles HOST_SEL).
+196-ball FCBGA, 0.8 mm pitch, 12 x 12 mm. The Gen3 x1 / Gen4 x1 baseline uses 84 signals + 112 power/ground/analog
+supply balls; a `PCIE_LANES` = 2 (`FEAT_10G` Gen3 x2) build uses 88 signals + 108 of those power/ground balls in the
+same outline. Differential pairs (PCIe, SerDes) on the outer two rows. Alternative for SPI-only products: same die
+in a 144-ball 0.65 mm 9 x 9 mm package bonding out SPI/QSPI only (PCIe and SerDes balls absent; strap fallback
+EN-MEM-300 handles HOST_SEL).
 
 ### 17.3 Supplies and electrical
 
@@ -1282,7 +1284,7 @@ fail-safe (no back-powering) when their VDDIO is off.
 
 ### 17.5 Power (est., 22 nm-class LP process, 25 °C, typical silicon)
 
-| State / build | 8 / 4 default, 1G RGMII, QSPI host | 1G SGMII, PCIe Gen3 x1 | `FEAT_10G`, PCIe Gen3 x1 |
+| State / build | 8 / 4 default, 1G RGMII, QSPI host | 1G SGMII, PCIe Gen3 x1 | `FEAT_10G`, PCIe Gen3 x2 (or Gen4 x1) |
 |---|---|---|---|
 | RUN, line rate, TLS on all traffic | 0.55 W | 0.85 W | 2.4 W |
 | READY, link up, idle traffic | 0.30 W | 0.55 W | 1.4 W |

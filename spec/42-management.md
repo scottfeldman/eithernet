@@ -1,11 +1,17 @@
 # 42 - Configuration, Management, Telemetry and Error Handling (MGT)
 
-| Module | MGT | Version | 0.1 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, API, SCE, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC |
+| Module | MGT | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, API, SCE, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC |
 
 File spec/42-management.md. Requirement IDs `EN-MGT-NNN`, open issues `OI-MGT-NN`. Reports to Project Lead. Aligned with
 ARCH (00) v0.9 and IFC (01) v0.9. Consumed by REG (40), API (41), SCE (43), every block that reports events (IF-19) or
 trace (IF-20), VER (50) and host management software. Capacity parameters `N_SOCKETS` (default 8) and `N_TLS_SESSIONS`
 (default 4) are build-time values (REG `CAP2`). Last updated 2026-12-04.
+
+Change log: v0.2 (2026-12-04): Project Lead decisions and SEC 31 / TLS 30 v0.2.1 feedback: TLS 1.3 only
+(`tls.min_version` fixed), hybrid PQ group defaults (`tls.groups`, `tls.require_pq`); L2 path configuration moved to
+privileged `L2_ADMIN` commands (REG 40 Section 4.6; `l2.*` keys 0x0B02-0x0B07 withdrawn, shared-MAC mode removed,
+EN-MGT-018 deleted); TIME_SET source codes; ownership transfer and test-mode sequencing (Section 10.6);
+`fw.confirm_timeout` is the TRIAL rollback deadline, never an auto-commit; OI-MGT-03 and OI-MGT-05 closed.
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are
 used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-MGT-NNN`. Byte = 8 bits; host-visible records are
@@ -204,30 +210,33 @@ Types: `b` bool (u8 0/1), `u8/u16/u32`, `ip4` (4 bytes **BE**), `ip6` (16 bytes)
 | 0x0604 | tcp.cc_algo | u8 | 0 NewReno | | 1 CUBIC needs `FEAT_CUBIC` |
 | 0x0605 | tcp.ephemeral_low / 0x0606 tcp.ephemeral_high | u16 | 49152 / 65535 | N | Device stack ephemeral range (Section 4.10) |
 | 0x0701 | tls.allow_insecure | b | 0 | | TLS EN-TLS-095 / SCE EN-SCE-032 |
-| 0x0702 | tls.min_version | u16 | 0x0304 | | Device floor; 0x0303 needs `FEAT_TLS12` |
+| 0x0702 | tls.min_version | u16 | 0x0304 | | Fixed at 0x0304: TLS 1.3 only in v1 (TLS 30 EN-TLS-216); any other value `CFG_INVALID_VALUE` |
 | 0x0703 | tls.session_cache | u16 | TLS 30 | | Client ticket cache entries |
+| 0x0704 | tls.groups | u16[] <= 8 | 0x11EC, 0x001D, 0x0017, (0x0018 if built) | | Device default `TLS_GROUPS` order (TLS 30 Section 3.3): X25519MLKEM768 first; 0x11EB SecP256r1MLKEM768 allowed only if `CAP_CRY.GRP_SECP256R1MLKEM768`; a list without 0x11EC is `CFG_INVALID_VALUE` (hybrid PQ is MUST, TLS EN-TLS-210) |
+| 0x0705 | tls.require_pq | b | 0 | | Device default for `TLS_REQUIRE_PQ` (TLS EN-TLS-212) |
 | 0x0801 | sys.auto_net_up | b | 1 | | Bring network up at boot |
 | 0x0802 | sys.temp_warn | u16 1/16 C | 85 C | | Sets HEALTH_STATUS.TEMP_WARN |
 | 0x0803 | sys.temp_crit | u16 1/16 C | 105 C | | Fatal policy threshold |
 | 0x0804 | sys.fatal_policy | u8 | 0 | | 0 wait for host, 1 auto R3 after crash capture |
 | 0x0805 | sys.host_wdt_default | u16 100 ms | 0 off | | Initial HOST_WDT_CTRL.TIMEOUT |
 | 0x0806 | sys.telemetry_interval_ms | u32 | 1000 | | HEALTH sampling and RESOURCE_LOW evaluation |
-| 0x0807 | fw.confirm_timeout | u32 s | 600 | | TRIAL image confirm deadline (Section 10.1) |
+| 0x0807 | fw.confirm_timeout | u32 s | 600 | | TRIAL rollback deadline: without FWUP_CONFIRM in this time the TRIAL image is rolled back, never committed automatically (Section 10.1; SEC 31 Section 10.4) |
 | 0x0901 | time.sntp_enable | b | 0 | | `FEAT_SNTP` only (off in v1) |
 | 0x0902 | time.sntp_servers | ip4 / ip6 list | none | | `FEAT_SNTP` only |
 | 0x0A01 | log.min_severity | u8 | 1 WARN | | Ring capture threshold |
 | 0x0A02 | log.host_min_severity | u8 | 2 ERROR | | Threshold for LOG events to the host |
 | 0x0A03 | log.persist | b | 1 | | Keep ERROR/FATAL entries across R3 in NVM |
-| 0x0B01 | l2.enable | b | 0 | N | Enable the L2 packet path (PKT 44); needs `CAP_FEAT.FEAT_L2PT` (REG 40 Section 4.6) |
-| 0x0B02 | l2.mac_mode | u8 | 1 separate | N | 0 shared MAC with the device stack, 1 separate MAC (Section 4.10) |
-| 0x0B03 | l2.mac | mac | factory + 1 | N | MAC of the L2 path when mac_mode = 1 |
-| 0x0B04 | l2.mtu | u16 | 1500 | N | Maximum L2 payload on the packet rings; 9000 with `FEAT_JUMBO` |
-| 0x0B05 | l2.default_policy | u8 | 0 | | Frames matching no steering rule: 0 to the device stack, 1 to L2, 2 to both (multicast/broadcast only), 3 drop |
-| 0x0B06 | l2.promisc | b | 0 | | Deliver all frames (after device-stack steering) to L2 |
-| 0x0B07 | l2.allmulti | b | 0 | | Deliver all multicast to L2 |
+| 0x0B01 | l2.enable | - | - | - | Withdrawn in v0.2 (id not reused): now `L2_ADMIN` parameter 2 ENABLE (REG 40 Table 4.9); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B02 | l2.mac_mode | - | - | - | Withdrawn in v0.2 (id not reused): none: shared-MAC mode removed (SEC EN-SEC-217) (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B03 | l2.mac | - | - | - | Withdrawn in v0.2 (id not reused): parameter 1 MAC_HOST (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B04 | l2.mtu | - | - | - | Withdrawn in v0.2 (id not reused): parameter 10 MTU (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B05 | l2.default_policy | - | - | - | Withdrawn in v0.2 (id not reused): none: unmatched unicast is always DROP (SEC EN-SEC-211) (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B06 | l2.promisc | - | - | - | Withdrawn in v0.2 (id not reused): parameter 3 PROMISC (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
+| 0x0B07 | l2.allmulti | - | - | - | Withdrawn in v0.2 (id not reused): driver register `L2_CTRL.MC_FILTER_EN` (REG 40 Section 4.6); CONFIG_SET/GET return `CFG_UNKNOWN_KEY` |
 
-Steering rules, unicast/multicast address lists and offloads of the L2 path are configured through registers
-(REG 40 Section 4.6) so that the netdev driver can change them without the management command path.
+L2 path configuration is not in the key table: privileged settings (enable, `MAC_host`, MTU, promiscuous mode,
+classifier rules, allow/deny lists, rate limits, ring setup) are `L2_ADMIN` commands (REG 40 Sections 4.6 and 10.8,
+blocked by `ADMIN_LOCK.L2_LOCK`); offloads, interrupts and multicast/broadcast narrowing are driver registers (PKT 44).
 
 - **EN-MGT-012** [MUST] CONFIG_SET MUST reject an unknown key with `CFG_UNKNOWN_KEY`, a malformed or out-of-range value with `CFG_INVALID_VALUE`, a key that requires a tag that is not built with `NOT_SUPPORTED`, and an `N` key while its LIF is up with `CFG_REQUIRES_NET_DOWN`, each with RESULT0 = index of the failing TLV and no key applied. *Ref:* REG EN-REG-093.
 - **EN-MGT-013** [MUST] CONFIG_GET MUST return the effective running value of every key in the requested range that exists in the build, in ascending key order.
@@ -239,6 +248,7 @@ Sections 4.3-4.7 are reserved (numbering kept stable for REG references).
 
 Trusted wall-clock time is set by the host (ARCH OI-ARCH-15, IFC OI-IFC-10): TIME_SET calls IF-17 `utc_set` with source
 HOST or HOST_NTS_VERIFIED. On-device SNTP exists only with `FEAT_SNTP` (off in v1) and only when `time.sntp_enable` = 1.
+Source codes (SEC 31 time-source table, IF-17 `source`): 0 HOST, 1 HOST_NTS_VERIFIED (host-settable), 2 SNTP, 3 NTS, 4 ROUGHTIME (device-internal, with `FEAT_SNTP` / `FEAT_NTS` / `FEAT_ROUGHTIME`; the latter two are requested tags, TLS OI-TLS-19), 0xFF none. TIME_SET with 2-4 or 0xFF fails with `INVALID_FIELD` (RESULT1 = 2); the source in force is reported in TIME_SET RESULT1 and in NET_STATUS.
 
 - **EN-MGT-015** [MUST] TIME_SET MUST reject a time earlier than the SEC last-known-good floor with `INVALID_FIELD` (RESULT1 = 1) and otherwise MUST set IF-17 UTC time, set `DEV_STATUS.TIME_VALID` = 1 and clear `HEALTH_STATUS.TIME_NOT_SET` within 10 ms. *Ref:* TLS EN-TLS-096, SEC 31.
 - **EN-MGT-016** [MUST] When a TLS operation needs trusted time and none is set, MGT MUST post event TIME_REQUIRED (REG 0x0305) at most once per R3 cycle until TIME_SET succeeds.
@@ -252,20 +262,23 @@ or trust anchor expires, evaluated daily while TIME_VALID = 1.
 
 - **EN-MGT-017** [MUST] MGT MUST log an audit entry (Section 6.4) for every credential, trust store, key and PSK create, commit, delete and zeroize, carrying the object kind and id and never key bytes.
 
-### 4.10 Address and port partitioning between the two paths
+### 4.10 Address partitioning between the two paths
 
-When the L2 path is enabled (PKT 44) the host OS stack and the on-device stack share one link.
+When the L2 path is enabled (PKT 44) the host OS stack and the on-device stack share one link. SEC 31 EN-SEC-211 and
+EN-SEC-217 fix the partition, so v1 has one mode:
 
-| Mode | MAC | IP addresses | ARP / ND |
-|---|---|---|---|
-| Separate MAC (`l2.mac_mode` = 1, default) | Device stack uses `link.mac`, OS uses `l2.mac` | Independent | Each stack answers for its own MAC/IPs; ARP/ND frames are steered by destination MAC; broadcast ARP requests and multicast ND go to both, and each stack ignores targets that are not its own |
-| Shared MAC (`l2.mac_mode` = 0) | One MAC | The OS and the device stack use different IP addresses, or the same address with disjoint port ranges (below) | ARP/ND for the device-stack addresses are answered by the device; all other ARP/ND go to L2 |
+| Item | Device stack | Host path |
+|---|---|---|
+| MAC | `link.mac` (`MAC_dev`) | `MAC_host` (`L2_ADMIN` MAC_HOST), always different from `MAC_dev` |
+| IP addresses | Its own (static, DHCP, link-local) | Distinct addresses owned by the OS; frames to a device-stack address never reach the host path |
+| ARP / ND | Answered by the device for its own addresses; not replicated to the host path | The OS answers for its own addresses through the rings; broadcast/multicast ARP/ND that match no device-stack identity are delivered to the host path |
+| Unmatched unicast | - | DROP (no default to the device stack); promiscuous mode only widens host delivery, never to device-stack frames |
+| Transmit source | - | Egress filter: source MAC in the TX source-MAC list, no device-stack IP unless `ALLOW_DEV_IP` (SEC EN-SEC-214) |
 
-Shared address and port split: when the OS and the device stack share an IP address, TCP/UDP frames for that address are
-steered by destination port: ports owned by device sockets (bound or ephemeral in `tcp.ephemeral_low..high`) go to the
-device stack, all others to L2. The OS must exclude the device ephemeral range and any port bound by device sockets.
+Shared-MAC operation and the v0.1 port split are withdrawn (they conflict with SEC EN-SEC-211 and EN-SEC-217).
 
-- **EN-MGT-018** [MUST] With the L2 path enabled, MGT MUST reject a configuration in which the L2 path and the device stack would use the same MAC and the same IP address without the port split of this section, with `CFG_CONFLICT` (RESULT1 = conflicting key).
+- **EN-MGT-018** [DELETED] Superseded by EN-MGT-036 (shared-MAC mode and port split removed per SEC EN-SEC-217).
+- **EN-MGT-036** [MUST] With the L2 path enabled, CONFIG_SET of `link.mac` to a value equal to the current `MAC_host` MUST fail with `CFG_CONFLICT` (RESULT1 = key) and change nothing. *Ref:* SEC EN-SEC-217; REG EN-REG-138.
 
 ---
 
@@ -330,7 +343,7 @@ Table 5.4 - Snapshot ids (REG SNAPSHOT_GET P0)
 | 5 | NET_NEIGH | Neighbor cache entries | L3 20 (OI-MGT-03) |
 | 6 | NET_DHCP | DHCPv4/v6 lease state | L3 20 (OI-MGT-03) |
 | 7 | NET_DNS | Resolver cache and in-flight queries | L3 20 (OI-MGT-03) |
-| 8 | TLS_SESSIONS | Session state without secrets | TLS 30 (OI-MGT-03) |
+| 8 | TLS_SESSIONS | TLS 30 Section 15.6 TLS snapshot record (no secrets) | TLS 30 (OI-MGT-03 answered for this row) |
 | 9 | HOST_QUEUES | `{u16 qid; u8 type; u8 state; u16 head; u16 tail; u16 size; u16 cq; u32 cmds; u32 errors}` 20 B per SQ/CQ | MGT |
 | 10 | L2_RINGS | PKT 44 Section 9 ring state | PKT 44 |
 
@@ -385,7 +398,8 @@ Section 12.
 
 Audit entries (flag AUDIT, severity INFO, block MGT) are written for: credential and key operations (Section 4.9),
 FWUP_BEGIN/END/ACTIVATE/CONFIRM/ABORT and automatic rollback, ADMIN_LOCK changes, CONFIG_SAVE/CONFIG_DEFAULTS,
-TIME_SET, lifecycle changes reported by IF-22, test-mode entry/exit, error-injection arm and fire, SEC_ZEROIZE_ALL.
+TIME_SET, lifecycle changes reported by IF-22, test-mode entry/exit (SEC_TM_ENTER/EXIT, pass or fail), ownership
+UNLOCK/CLAIM (pass or fail), error-injection arm and fire, SEC_ZEROIZE_ALL, every state-changing `L2_ADMIN` command, PROMISC changes and L2 ring errors (REG EN-REG-143, SEC EN-SEC-228).
 
 - **EN-MGT-026** [MUST] Every event listed in Section 6.4 MUST produce exactly one audit entry with the opcode or cause in argument 0 and the object id or result in argument 1, and audit entries MUST be persisted regardless of `log.min_severity`.
 
@@ -561,6 +575,18 @@ TRIAL, COMMITTED, INVALID.
 SEC_ATTEST returns the SEC 31 attestation report over the host nonce, including the IF-22 `measurement` of the running
 image and the lifecycle state. Format: SEC 31 (REG OI-REG-07).
 
+### 10.6 Ownership transfer and test mode (host sequencing)
+
+SEC 31 Sections 8.5 and 9.3 own the semantics; REG 40 Section 10.7 the encoding. Host sequence for an ownership
+transfer: (1) current owner: SEC_OWNER_UNLOCK SUBOP 0, sign offline, SUBOP 1; (2) the device posts the CQE and performs
+R3 (cause 12) into BL2 ownership mode: `DEV_STATUS.RECOVERY_MODE` = 1, `SEC_STATUS.OWNER_STATE` = UNLOCKED, mailbox
+only; (3) new owner: SEC_OWNER_CLAIM SUBOP 0, sign, SUBOP 1 within `OWNER_WINDOW_S`; (4) R3 into the new owner's
+firmware, `OWNER_STATE` = OWNED, new `OWNER_EPOCH`; (5) the host re-provisions credentials unless `KEEP_DATA`. Test
+mode: SEC_TM_ENTER SUBOP 0 / 1 (lifecycle TEST only) sets `DEV_STATUS.TEST_MODE` = 1 after zeroization; SEC_TM_EXIT or
+any reset ends it. Firmware images are signed, not encrypted (SEC 31 Section 10.2); no step of Section 10.1 decrypts.
+
+- **EN-MGT-037** [MUST] MGT MUST post event STATE_CHANGE (REG Section 12) and an IF-19 event (OWNER_UNLOCKED, OWNER_CLAIMED, TM_ENTERED, TM_EXITED, severity WARN) for every ownership and test-mode change, and the host management library MUST treat `OWNER_STATE` = UNLOCKED with `RECOVERY_MODE` = 1 as "ownership window open", not as a failure. *Ref:* SEC EN-SEC-165, EN-SEC-145.
+
 ---
 
 ## 11. Power and module EEPROM
@@ -596,8 +622,8 @@ ARCH EN-ARCH-023 assigns MGT 8 IF-17 timers. MGT multiplexes all its deadlines o
 |---|---|---|---|
 | OI-MGT-01 | Recovery-time bounds (Section 8) depend on MEM 13 boot timing and PHY auto-negotiation. | Numbers as stated; within VER defaults (1 s link, 5 s device). | Hardware Engineer, Verification Engineer |
 | OI-MGT-02 | `FEAT_SNTP` (off in v1) behaviour when enabled: server selection, NTS. | Keys 0x0901/0x0902 reserved; no behaviour in v1. | Protocol Stack Engineer |
-| OI-MGT-03 | Record layouts for snapshots 4-8 (XPT, NET, TLS) are owned by those modules and not yet defined as host-visible records. | Serialized owner info structs per EN-IFC-006. | Protocol Stack Engineer, Security Engineer |
+| OI-MGT-03 | Record layouts for snapshots 4-7 (XPT, NET) are owned by those modules and not yet defined as host-visible records; snapshot 8 TLS_SESSIONS is answered by TLS 30 Section 15.6. | Serialized owner info structs per EN-IFC-006. | Protocol Stack Engineer |
 | OI-MGT-04 | Fault-id hooks and class N/S split (Table 7.6). | As listed; same as REG OI-REG-19. | Hardware Engineer, Security Engineer |
-| OI-MGT-05 | `fw.confirm_timeout` default 600 s and automatic rollback policy. | As stated; SEC to confirm. | Security Engineer |
-| OI-MGT-06 | L2 path shared-MAC mode with a shared IP address relies on the OS honouring the port split (Section 4.10). | Device steers by port; OS configuration is the host's responsibility (PKT 44). | Project Lead, Scott |
+| OI-MGT-05 | `fw.confirm_timeout` default 600 s. | Resolved: SEC 31 v0.2.1 Section 10.4 accepts 600 s as the TRIAL rollback deadline (no auto-commit). | none |
+| OI-MGT-06 | L2 path shared-MAC mode with a shared IP address relied on the OS honouring a port split. | Withdrawn: shared-MAC mode removed (SEC EN-SEC-217, Section 4.10). | none |
 | OI-MGT-07 | Log persistence size (32 entries) and NVM wear. | As stated. | Hardware Engineer |
