@@ -1,9 +1,9 @@
 # 40 - Register Map and Command/Completion Protocol (REG)
 
-| Module | REG | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
+| Module | REG | Version | 0.3 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
 
 File spec/40-register-map.md. Requirement IDs `EN-REG-NNN`, open issues `OI-REG-NN`. Reports to Project Lead.
-Aligned with ARCH (00) v0.8 and IFC (01) v0.8. Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
+Aligned with ARCH (00) v0.9 and IFC (01) v0.9. Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
 driver, the device emulator (DEMU) and the RTL register block. Last updated 2026-12-04.
 
 Change log: v0.2 (2026-12-04) adopts the binding document conventions (header, `[MUST]` requirement markup, no ID reuse),
@@ -11,6 +11,10 @@ the capacity defaults `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4 (Scott via Projec
 IFC v0.8 (latency classes, ungated IF-20 trace, test-mode gating), the strict machine-readable table grammar (Section 4.1),
 the build-configuration registers `CAP_FEAT` / `CAP_BUILD`, drop-reason counters and test-mode error-injection registers
 (Section 4.5), SNAPSHOT_GET and the TRACE_CONFIG lossless option. EN-REG-109 is deleted (superseded by EN-REG-126).
+v0.3 (2026-12-04): ARCH/IFC v0.9 tags (`FEAT_FEC`, `FEAT_PFC`, `FEAT_DHCP6`, `FEAT_SNTP`, `FEAT_CHACHA`, `FEAT_CUBIC` in
+`CAP_FEAT`; `CAP0.SNTP`/`CAP0.DHCPV6` mirror their tags); the L2 packet path added to v1 by Scott (Section 4.6: L2 control,
+steering, offloads, packet rings, ring doorbells, `INT_STATUS.L2`; driver contract in PKT 44). EN-REG-116 is deleted
+(superseded by EN-REG-131).
 
 This document is **specification only**; it contains no source code. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY
 are used as in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-REG-NNN`. Byte = 8 bits; **registers and all
@@ -131,12 +135,14 @@ The device exposes one 64 KiB host address window (`REGWIN`).
 | 0x0400-0x04FF | 256 | AQ | Admin queue configuration | Both |
 | 0x0500-0x05FF | 256 | DMEM | Device-memory window control and region descriptors | Both |
 | 0x0600-0x06FF | 256 | HLTH | Firmware status, fatal error capture, health | Both |
-| 0x0700-0x07FF | 256 | L2PT | Reserved for raw L2 pass-through registers (`FEAT_L2PT`, IF-25, ARCH OI-ARCH-09); reads 0 | `FEAT_L2PT` |
+| 0x0700-0x07FF | 256 | L2 | L2 packet path: control, status, offloads, steering rules, multicast hash, interrupt moderation (Section 4.6) | `FEAT_L2PT` |
 | 0x0800-0x08FF | 256 | DROP | Drop-reason counters (Section 4.5) | Both |
 | 0x0900-0x09FF | 256 | DIAG | Drop-counter control and test-mode error injection (Section 4.5) | Both |
-| 0x0A00-0x0FFF | 1536 | - | Reserved | - |
+| 0x0A00-0x0AFF | 256 | L2RING | L2 TX rings 0-3 (0x0A00) and RX rings 0-3 (0x0A80), 32 bytes per ring (Section 4.6) | `FEAT_L2PT` |
+| 0x0B00-0x0FFF | 1280 | - | Reserved | - |
 | 0x1000-0x11FF | 512 | DB | Doorbells, 64 queue ids x 8 bytes | Both |
-| 0x1200-0x1FFF | 3584 | - | Reserved | - |
+| 0x1200-0x123F | 64 | DB-L2 | L2 ring doorbells, 4 TX + 4 RX rings x 8 bytes (part of the doorbell page) | `FEAT_L2PT` |
+| 0x1240-0x1FFF | 3520 | - | Reserved | - |
 | 0x2000-0x2FFF | 4096 | MSIX | MSI-X table (PCI Local Bus / PCIe Base spec format) | `FEAT_PCIE` |
 | 0x3000-0x3FFF | 4096 | PBA | MSI-X pending bit array | `FEAT_PCIE` |
 | 0x4000-0x7FFF | 16384 | - | Reserved | - |
@@ -306,7 +312,7 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | 0x128 | UPTIME_HI | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None (returns value latched by last UPTIME_LO read) | Milliseconds since last R3/POR, bits 63:32. |
 | 0x12C | IRQ_PIN_CTRL | 1 | 0 | 32 | RW | 0x00000000 | HOST_SPI | FEAT_QSPI | Takes effect on the IRQ pin within 1 us | IRQ pin polarity and mode. |
 | 0x200 | INT_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | W1C bits clear the latched cause; IRQ deasserts when no unmasked cause remains | Interrupt cause (latched). |
-| 0x204 | INT_MASK | 1 | 0 | 32 | RW | 0x000001FF | ALL | - | Unmasking a pending cause asserts the interrupt | Interrupt mask (1 = masked). |
+| 0x204 | INT_MASK | 1 | 0 | 32 | RW | 0x000003FF | ALL | - | Unmasking a pending cause asserts the interrupt | Interrupt mask (1 = masked). |
 | 0x208 | INT_MASK_SET | 1 | 0 | 32 | W1S | 0x00000000 | ALL | - | Sets INT_MASK bits; read returns INT_MASK | Atomic mask set. |
 | 0x20C | INT_MASK_CLR | 1 | 0 | 32 | W1C | 0x00000000 | ALL | - | Clears INT_MASK bits; read returns INT_MASK | Atomic mask clear (enable). |
 | 0x210 | INT_RAW | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | INT_STATUS before masking (same bits). |
@@ -342,6 +348,37 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | 0x61C | TEMPERATURE | 1 | 0 | 32 | RO | 0x00000000 | ALL | - | None | Die temperature. |
 | 0x620 | SEC_STATUS | 1 | 0 | 32 | RO | FW | ALL | - | None | SEC lifecycle state and lock status (SEC 31 Section 9, EN-ARCH-014). |
 | 0x624 | ADMIN_LOCK | 1 | 0 | 32 | W1S | 0x00000000 | ALL | - | Setting a bit is irreversible until R3 or POR; locked privilege classes are rejected with PERMISSION | Host privilege locks (SEC 31 EN-SEC-039, EN-SEC-084). |
+| 0x700 | L2_CTRL | 1 | 0 | 32 | fields | 0x00000010 | ALL | FEAT_L2PT | RX_EN / TX_EN 0->1 start the enabled rings, 1->0 stop them; writes ignored while L2_STATUS.AVAILABLE = 0 | L2 path control. |
+| 0x704 | L2_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | CFG_CHANGED is W1C | L2 path status. |
+| 0x708 | L2_MAC_LO | 1 | 0 | 32 | RO | FW | ALL | FEAT_L2PT | None | Effective L2 path MAC octets 0-3 (octet 0 in bits 7:0); MGT key l2.mac or link.mac (MGT 42 Section 4.10). |
+| 0x70C | L2_MAC_HI | 1 | 0 | 32 | RO | FW | ALL | FEAT_L2PT | None | Effective L2 path MAC octets 4-5 in bits 15:0. |
+| 0x710 | L2_MTU | 1 | 0 | 32 | fields | FW | ALL | FEAT_L2PT | None | L2 path MTU and maximum frame size (MGT key l2.mtu). |
+| 0x714 | L2_OFFLOAD_CAP | 1 | 0 | 32 | fields | IMPL | ALL | FEAT_L2PT | None | Offloads the device implements for the L2 path. |
+| 0x718 | L2_OFFLOAD_EN | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | RX-side bits (RX_CSUM_*, RX_COALESCE, VLAN_STRIP, RSS) writable only while L2_CTRL.RX_EN = 0; TX-side bits apply to frames posted after the write | Offload enables (bit positions as L2_OFFLOAD_CAP). |
+| 0x71C | L2_RING_CAP | 1 | 0 | 32 | fields | IMPL | ALL | FEAT_L2PT | None | Ring, rule and filter limits. |
+| 0x720 | L2_INT_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | W1C bits clear the cause; a ring bit re-sets at once while completed entries remain unserviced and moderation allows | L2 interrupt causes. |
+| 0x724 | L2_INT_MASK | 1 | 0 | 32 | RW | 0x000007FF | ALL | FEAT_L2PT | Unmasking a pending cause asserts the L2 interrupt | L2 interrupt mask (1 = masked), bit positions as L2_INT_STATUS. |
+| 0x740 | STEER_IDX | 1 | 0 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | None | Steering rule index for STEER_CMD (0 .. L2_RING_CAP.NUM_RULES - 1). |
+| 0x744 | STEER_MATCH | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | None (staging; used by STEER_CMD) | Steering rule match staging. |
+| 0x748 | STEER_MAC_LO | 1 | 0 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | None (staging) | Rule MAC octets 0-3. |
+| 0x74C | STEER_MAC_HI | 1 | 0 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | None (staging) | Rule MAC octets 4-5 in bits 15:0. |
+| 0x750 | STEER_ACTION | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | None (staging) | Steering rule action staging. |
+| 0x754 | STEER_CMD | 1 | 0 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | OP write executes the rule operation at STEER_IDX; ERR is W1C | Steering rule command. |
+| 0x760 | L2_MC_HASH | 8 | 4 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | Takes effect for frames received after the write | 256-bit multicast hash filter for the L2 path; word n holds hash bits 32n+31..32n. |
+| 0x780 | L2_ITR | 8 | 4 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | Takes effect at the next interrupt decision | Interrupt moderation per ring: entry n = TX ring n (n = 0..3), entry 4 + n = RX ring n. |
+| 0xA00 | L2_TXR_BASE_LO | 4 | 32 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | Writes ignored while ENABLE = 1 | TX ring n at 0xA00 + 32n. Ring base address bits 31:0 (64-byte aligned; device address when LOCATION = DEV). |
+| 0xA04 | L2_TXR_BASE_HI | 4 | 32 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | As BASE_LO | TX ring n at 0xA04 + 32n. Ring base address bits 63:32 (0 for DEV). |
+| 0xA08 | L2_TXR_SIZE | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | As BASE_LO | TX ring n at 0xA08 + 32n. Ring size and location. |
+| 0xA0C | L2_TXR_CTRL | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | ENABLE 0->1 resets HEAD and the doorbell index to 0 and starts the ring; 1->0 stops it after in-flight entries complete | TX ring n at 0xA0C + 32n. Ring control. |
+| 0xA10 | L2_TXR_HEAD | 4 | 32 | 32 | RO | 0x00000000 | ALL | FEAT_L2PT | None | TX ring n at 0xA10 + 32n. Device index: next entry the device will process (TX) or fill (RX). |
+| 0xA14 | L2_TXR_STATUS | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | ERROR is W1C | TX ring n at 0xA14 + 32n. Ring error state. |
+| 0xA80 | L2_RXR_BASE_LO | 4 | 32 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | Writes ignored while ENABLE = 1 | RX ring n at 0xA80 + 32n. Ring base address bits 31:0 (64-byte aligned; device address when LOCATION = DEV). |
+| 0xA84 | L2_RXR_BASE_HI | 4 | 32 | 32 | RW | 0x00000000 | ALL | FEAT_L2PT | As BASE_LO | RX ring n at 0xA84 + 32n. Ring base address bits 63:32 (0 for DEV). |
+| 0xA88 | L2_RXR_SIZE | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | As BASE_LO | RX ring n at 0xA88 + 32n. Ring size and location. |
+| 0xA8C | L2_RXR_CTRL | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | ENABLE 0->1 resets HEAD and the doorbell index to 0 and starts the ring; 1->0 stops it after in-flight entries complete | RX ring n at 0xA8C + 32n. Ring control. |
+| 0xA90 | L2_RXR_HEAD | 4 | 32 | 32 | RO | 0x00000000 | ALL | FEAT_L2PT | None | RX ring n at 0xA90 + 32n. Device index: next entry the device will process (TX) or fill (RX). |
+| 0xA94 | L2_RXR_STATUS | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | ERROR is W1C | RX ring n at 0xA94 + 32n. Ring error state. |
+| 0xA98 | L2_RXR_BUF | 4 | 32 | 32 | fields | 0x00000000 | ALL | FEAT_L2PT | Writes ignored while ENABLE = 1 | RX ring n at 0xA98 + 32n. Receive buffer size. |
 | 0x800 | DROP_CNT | 64 | 4 | 32 | RO | 0x00000000 | ALL | - | None | Drop counter for drop reason r at 0x800 + 4r, r = 0..63 (Table 4.7); saturating; frozen copy while DROP_CTRL.FREEZE = 1. |
 | 0x900 | DROP_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | FREEZE 0->1 latches all DROP_CNT values; CLEAR zeroes all drop counters | Drop-counter freeze and clear. |
 | 0x910 | ERRINJ_CTRL | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | ARM arms the selected fault only while DEV_STATUS.TEST_MODE = 1, else rejected; DISARM cancels | Test-mode error-injection control (Section 4.5). |
@@ -350,6 +387,8 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | 0x91C | ERRINJ_STATUS | 1 | 0 | 32 | fields | 0x00000000 | ALL | - | REJECTED is W1C | Error-injection state and firing count. |
 | 0x1000 | SQ_TAIL_DB | 64 | 8 | 32 | DB | 0x00000000 | ALL | - | Write publishes new SQ tail for queue q and triggers fetch; read returns device SQ head | Queue q at 0x1000 + 8q, q = 0..63; queues >= CAP1.MAX_SQ / MAX_CQ read 0 and ignore writes. |
 | 0x1004 | CQ_HEAD_DB | 64 | 8 | 32 | DB | 0x00000000 | ALL | - | Write publishes new CQ head (frees entries) for queue q; read returns device CQ tail | Queue q at 0x1004 + 8q, q = 0..63; queues >= CAP1.MAX_SQ / MAX_CQ read 0 and ignore writes. |
+| 0x1200 | L2_TX_DB | 4 | 8 | 32 | DB | 0x00000000 | ALL | FEAT_L2PT | Write publishes the new TX ring tail (frames posted); read returns L2_TXR_HEAD | TX ring n at 0x1200 + 8n. |
+| 0x1204 | L2_RX_DB | 4 | 8 | 32 | DB | 0x00000000 | ALL | FEAT_L2PT | Write publishes the new RX ring tail (empty buffers posted); read returns L2_RXR_HEAD | RX ring n at 0x1204 + 8n. |
 | 0x2000 | MSIX_TABLE | 256 | 4 | 32 | EXT | EXT | HOST_PCIE | FEAT_PCIE | Per PCIe Base Specification | MSI-X table, 16 bytes (4 words) per vector, 64 vectors maximum; entries beyond CAP1.MAX_VECTORS read 0. |
 | 0x3000 | MSIX_PBA | 2 | 4 | 32 | EXT | EXT | HOST_PCIE | FEAT_PCIE | Per PCIe Base Specification | MSI-X pending bit array, 1 bit per vector. |
 | 0x8000 | WIN | 8192 | 4 | 32 | RW | X | ALL | - | Accesses device memory at DMW_BASE + (offset - 0x8000) | Device-memory window; implemented size per CAP6.DMEM_WINDOW_KIB, words beyond it read 0. |
@@ -392,8 +431,8 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | CAP0 | 13 | CRASHDUMP | RO | IMPL | Crash dump capture supported. |
 | CAP0 | 14 | PSK | RO | IMPL | External PSK credentials supported. |
 | CAP0 | 15 | EARLY_DATA | RO | IMPL | TLS 1.3 0-RTT supported. |
-| CAP0 | 16 | DHCPV6 | RO | IMPL | DHCPv6 client built (L3 SHOULD). No feature tag yet (OI-REG-17). |
-| CAP0 | 17 | SNTP | RO | IMPL | On-device SNTP client built (a MAY, disabled by default; ARCH OI-ARCH-15). No feature tag yet (OI-REG-17). |
+| CAP0 | 16 | DHCPV6 | RO | IMPL | Mirrors `CAP_FEAT.FEAT_DHCP6` (DHCPv6 client; on in v1, EN-ARCH-026). |
+| CAP0 | 17 | SNTP | RO | IMPL | Mirrors `CAP_FEAT.FEAT_SNTP` (on-device SNTP client; off in v1). |
 | CAP0 | 18 | PERSIST_CFG | RO | IMPL | Persistent configuration store present. |
 | CAP0 | 19 | TEST_MODE_CAP | RO | IMPL | SEC-gated test mode implemented (ARCH 9.2). |
 | CAP1 | 7:0 | MAX_SQ | RO | IMPL | Number of SQ ids supported including the admin SQ (>= 2, <= 64); I/O SQs = `N_HQ` (ARCH 7.5). |
@@ -428,8 +467,14 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | CAP_FEAT | 4 | FEAT_TFO | RO | IMPL | `FEAT_TFO` built. |
 | CAP_FEAT | 5 | FEAT_JUMBO | RO | IMPL | `FEAT_JUMBO` built. |
 | CAP_FEAT | 6 | FEAT_EEE | RO | IMPL | `FEAT_EEE` built. |
-| CAP_FEAT | 7 | FEAT_L2PT | RO | 0 | `FEAT_L2PT` (reserved, not in v1; reads 0). |
+| CAP_FEAT | 7 | FEAT_L2PT | RO | IMPL | `FEAT_L2PT` built: L2 packet path (Section 4.6, PKT 44). |
 | CAP_FEAT | 8 | FEAT_ZCOPY | RO | 0 | `FEAT_ZCOPY` (reserved, not in v1; reads 0). |
+| CAP_FEAT | 9 | FEAT_FEC | RO | IMPL | `FEAT_FEC` built. |
+| CAP_FEAT | 10 | FEAT_PFC | RO | IMPL | `FEAT_PFC` built. |
+| CAP_FEAT | 11 | FEAT_DHCP6 | RO | IMPL | `FEAT_DHCP6` built (on in v1, EN-ARCH-026). |
+| CAP_FEAT | 12 | FEAT_SNTP | RO | IMPL | `FEAT_SNTP` built (off in v1). |
+| CAP_FEAT | 13 | FEAT_CHACHA | RO | IMPL | `FEAT_CHACHA` built. |
+| CAP_FEAT | 14 | FEAT_CUBIC | RO | IMPL | `FEAT_CUBIC` built. |
 | CAP_BUILD | 7:0 | N_INT_CONN | RO | IMPL | `N_INT_CONN`: internal connections for DHCP/DNS (ARCH 7.5). |
 | CAP_BUILD | 15:8 | N_HQ | RO | IMPL | `N_HQ`: I/O queue pairs for the active host interface (ARCH 7.5). |
 | CAP_BUILD | 19:16 | CELL_SIZE_LOG2 | RO | IMPL | `CELL_SIZE` = 2^CELL_SIZE_LOG2 bytes. |
@@ -473,7 +518,8 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | INT_STATUS | 6 | HOST_WDT | W1C | 0 | Host watchdog expired. |
 | INT_STATUS | 7 | FW | W1C | 0 | Firmware update/activation state changed (FW_STATUS). |
 | INT_STATUS | 8 | TEST | W1C | 0 | Set only via INT_TEST. |
-| INT_MASK | 8:0 | MASK | RW | 0x1FF | Bit n masks INT_STATUS bit n. |
+| INT_STATUS | 9 | L2 | RO | 0 | Summary: 1 when (L2_INT_STATUS AND NOT L2_INT_MASK) is non-zero; clear via L2_INT_STATUS. Always 0 without `FEAT_L2PT`. |
+| INT_MASK | 9:0 | MASK | RW | 0x3FF | Bit n masks INT_STATUS bit n. |
 | INT_MODE | 1:0 | MODE | RW | 0 | 0 = pin (SPI/QSPI) or legacy INTx (PCIe), 1 = MSI, 2 = MSI-X, 3 = reserved. |
 | INT_MODE | 15:8 | MISC_VECTOR | RW | 0 | MSI/MSI-X vector used for INT_STATUS causes other than CQ. |
 | MBOX_CTRL | 0 | GO | W1S | 0 | Write 1 to execute MBOX_SQE. Self-clears; reads 0. Ignored (and ERR set) if BUSY = 1. |
@@ -535,6 +581,67 @@ have no Table 4.3 row form a single field spanning bits 31:0 with the register's
 | ERRINJ_STATUS | 1 | REJECTED | W1C | 0 | The last ARM was rejected. |
 | ERRINJ_STATUS | 3:2 | REJECT_REASON | RO | 0 | 0 none, 1 test mode not active, 2 unknown or not register-injectable fault id, 3 another injection armed. |
 | ERRINJ_STATUS | 31:16 | FIRED | RO | 0 | Firings since the last ARM (saturating). |
+| L2_CTRL | 0 | RX_EN | RW | 0 | Enable reception on the L2 path. |
+| L2_CTRL | 1 | TX_EN | RW | 0 | Enable transmission from the L2 path. |
+| L2_CTRL | 2 | PROMISC | RW | 0 | Deliver every frame not claimed by the device stack to L2 (MGT key l2.promisc gives the boot value). |
+| L2_CTRL | 3 | ALLMULTI | RW | 0 | Deliver all multicast to L2 (and to the device stack if it joined the group). |
+| L2_CTRL | 4 | BCAST | RW | 1 | Deliver broadcast frames to L2 (replicated; the device stack also receives them). |
+| L2_CTRL | 9:8 | DEFAULT_POLICY | RW | 0 | Unmatched unicast: 0 device stack, 1 L2 RX ring 0, 2 both (multicast/broadcast only; unicast treated as 0), 3 drop. Boot value from MGT key l2.default_policy. |
+| L2_CTRL | 13:12 | ARP_ND_MODE | RW | 0 | 0 auto per MAC mode (MGT 42 Section 4.10), 1 replicate all ARP and ND to both paths, 2 reserved, 3 reserved. |
+| L2_STATUS | 0 | AVAILABLE | RO | 0 | 1 = `FEAT_L2PT` built and MGT key l2.enable = 1. |
+| L2_STATUS | 1 | MAC_MODE | RO | 0 | 0 shared MAC, 1 separate MAC (MGT key l2.mac_mode). |
+| L2_STATUS | 2 | LINK_UP | RO | 0 | Link state (same as DEV_STATUS.LINK_UP). |
+| L2_STATUS | 3 | RX_ACTIVE | RO | 0 | Reception running. |
+| L2_STATUS | 4 | TX_ACTIVE | RO | 0 | Transmission running. |
+| L2_STATUS | 5 | CFG_CHANGED | W1C | 0 | MGT changed L2_MAC, L2_MTU or AVAILABLE since the last clear. |
+| L2_MTU | 15:0 | MTU | RO | FW | L2 MTU (maximum L3 payload) in bytes. |
+| L2_MTU | 31:16 | MAX_FRAME | RO | FW | Maximum frame on the rings: MTU + 14 + 4 (one VLAN tag), FCS excluded. |
+| L2_OFFLOAD_CAP | 0 | RX_CSUM_IPV4 | RO | IMPL | IPv4 header checksum verification on receive. |
+| L2_OFFLOAD_CAP | 1 | RX_CSUM_L4 | RO | IMPL | TCP/UDP checksum verification on receive (IPv4 and IPv6). |
+| L2_OFFLOAD_CAP | 2 | TX_CSUM_IPV4 | RO | IMPL | IPv4 header checksum insertion. |
+| L2_OFFLOAD_CAP | 3 | TX_CSUM_L4 | RO | IMPL | TCP/UDP checksum insertion (IPv4 and IPv6). |
+| L2_OFFLOAD_CAP | 4 | TSO_IPV4 | RO | IMPL | TCP segmentation offload, IPv4. |
+| L2_OFFLOAD_CAP | 5 | TSO_IPV6 | RO | IMPL | TCP segmentation offload, IPv6. |
+| L2_OFFLOAD_CAP | 6 | RX_COALESCE | RO | IMPL | Receive coalescing of in-order TCP segments (LRO-equivalent). |
+| L2_OFFLOAD_CAP | 7 | VLAN_STRIP | RO | IMPL | Strip one VLAN tag into the RX descriptor. |
+| L2_OFFLOAD_CAP | 8 | VLAN_INSERT | RO | IMPL | Insert one VLAN tag from the TX descriptor. |
+| L2_OFFLOAD_CAP | 9 | RSS | RO | IMPL | Receive-side hash distribution over RX rings. |
+| L2_OFFLOAD_CAP | 10 | SG | RO | IMPL | A frame may span several descriptors. |
+| L2_OFFLOAD_CAP | 31:16 | TSO_MAX_KB | RO | IMPL | Largest TSO payload in KiB (0 if no TSO). |
+| L2_OFFLOAD_EN | 10:0 | EN | RW | 0 | Bit n enables offload bit n of L2_OFFLOAD_CAP; bits whose capability is 0 read 0 and ignore writes. |
+| L2_RING_CAP | 3:0 | NUM_TX | RO | IMPL | TX rings (1..4). |
+| L2_RING_CAP | 7:4 | NUM_RX | RO | IMPL | RX rings (1..4). |
+| L2_RING_CAP | 11:8 | MAX_ENTRIES_LOG2 | RO | IMPL | Maximum ring entries = 2^MAX_ENTRIES_LOG2 (6..12). |
+| L2_RING_CAP | 23:16 | NUM_RULES | RO | IMPL | Steering rules (>= 8). |
+| L2_INT_STATUS | 3:0 | TXR | W1C | 0 | Bit n: TX ring n completed entries (moderated). |
+| L2_INT_STATUS | 7:4 | RXR | W1C | 0 | Bit 4 + n: RX ring n has filled entries (moderated). |
+| L2_INT_STATUS | 8 | RING_ERROR | W1C | 0 | A ring entered error (L2_xXR_STATUS). |
+| L2_INT_STATUS | 9 | LINK_CHANGE | W1C | 0 | Link state changed. |
+| L2_INT_STATUS | 10 | CFG_CHANGED | W1C | 0 | L2_STATUS.CFG_CHANGED rose. |
+| STEER_MATCH | 3:0 | TYPE | RW | 0 | 0 disabled, 1 destination MAC, 2 VLAN id, 3 EtherType, 4 IP protocol + destination L4 port, 5 destination MAC + VLAN id. |
+| STEER_MATCH | 15:8 | PROTO | RW | 0 | IP protocol for TYPE 4 (6 TCP, 17 UDP). |
+| STEER_MATCH | 31:16 | VALUE | RW | 0 | VLAN id (TYPE 2, 5), EtherType (TYPE 3) or port (TYPE 4). |
+| STEER_ACTION | 1:0 | ACTION | RW | 0 | 0 device stack, 1 L2, 2 both (replicate), 3 drop. |
+| STEER_ACTION | 7:4 | RX_RING | RW | 0 | L2 RX ring for ACTION 1 or 2 (ignored when RSS is enabled). |
+| STEER_CMD | 1:0 | OP | WO | 0 | 1 write the staged rule at STEER_IDX, 2 read rule STEER_IDX into the staging registers, 3 clear rule STEER_IDX. |
+| STEER_CMD | 8 | BUSY | RO | 0 | Operation in progress (completes within 10 us). |
+| STEER_CMD | 9 | ERR | W1C | 0 | Last operation rejected (index out of range, or rule conflicts with the device-stack partition, Section 4.6). |
+| L2_ITR[n] | 15:0 | USECS | RW | 0 | Minimum interval between interrupts of this ring, microseconds (0 = none). |
+| L2_ITR[n] | 23:16 | FRAMES | RW | 0 | Interrupt after this many completed entries even if USECS has not elapsed (0 = no count threshold). |
+| L2_ITR[n] | 31:24 | VECTOR | RW | 0 | MSI-X vector of this ring (`HOST_PCIE` with INT_MODE = MSI-X; ignored otherwise: the ring signals through INT_STATUS.L2). |
+| L2_TXR_SIZE[n] | 3:0 | ENTRIES_LOG2 | RW | 0 | Ring entries = 2^ENTRIES_LOG2 (6..L2_RING_CAP.MAX_ENTRIES_LOG2). |
+| L2_TXR_SIZE[n] | 8 | LOCATION | RW | 0 | 0 HOST, 1 DEV (DEV mandatory on SPI/QSPI, EN-REG-012). |
+| L2_TXR_CTRL[n] | 0 | ENABLE | RW | 0 | Ring enabled. |
+| L2_TXR_STATUS[n] | 0 | ERROR | W1C | 0 | Ring stopped on an error; clearing it does not restart the ring (toggle ENABLE). |
+| L2_TXR_STATUS[n] | 7:4 | ERR_CODE | RO | 0 | 1 descriptor malformed, 2 DMA error, 3 doorbell beyond ring, 4 frame too long, 5 offload not enabled. |
+| L2_RXR_SIZE[n] | 3:0 | ENTRIES_LOG2 | RW | 0 | As L2_TXR_SIZE. |
+| L2_RXR_SIZE[n] | 8 | LOCATION | RW | 0 | As L2_TXR_SIZE. |
+| L2_RXR_CTRL[n] | 0 | ENABLE | RW | 0 | Ring enabled. |
+| L2_RXR_STATUS[n] | 0 | ERROR | W1C | 0 | As L2_TXR_STATUS. |
+| L2_RXR_STATUS[n] | 7:4 | ERR_CODE | RO | 0 | 1 descriptor malformed, 2 DMA error, 3 doorbell beyond ring, 6 buffer too small and SG disabled. |
+| L2_RXR_BUF[n] | 15:0 | BUF_SIZE | RW | 0 | Size of every RX buffer posted to this ring, bytes, multiple of 64, >= 256. |
+| L2_TX_DB[n] | 15:0 | TAIL | DB | 0 | Write: new TX tail index. Read: L2_TXR_HEAD. |
+| L2_RX_DB[n] | 15:0 | TAIL | DB | 0 | Write: new RX tail index. Read: L2_RXR_HEAD. |
 | SQ_TAIL_DB[q] | 15:0 | TAIL | DB | 0 | Write: new SQ tail index. Read: device SQ head index. |
 | CQ_HEAD_DB[q] | 15:0 | HEAD | DB | 0 | Write: new CQ head index. Read: device CQ tail index (next slot the device will write). |
 
@@ -573,7 +680,8 @@ responds: tags in `CAP_FEAT` (bit n = tag n in the order of the ARCH Section 2 t
 `CAP_BUILD`, `PKT_MEM_SIZE` in `CAP6`, and versions in `SPEC_VER`, `FW_VER` and `HWIF_VER[n]`. IDENTIFY page 1 repeats
 `N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, the handshake limit and `CELL_SIZE` as u32s (EN-REG-091). Protocol and implementation capabilities that are not product feature tags stay in `CAP0`.
 
-- **EN-REG-116** [MUST] `CAP_FEAT` bit n MUST read 1 if and only if the feature tag assigned to bit n is built into the device; bits of tags reserved for later versions (`FEAT_L2PT`, `FEAT_ZCOPY` in v1) and unassigned bits MUST read 0. *Verify:* compare with the build manifest (VER EN-VER-060).
+- **EN-REG-116** [DELETED] Superseded by EN-REG-131 (Scott added the L2 packet path, `FEAT_L2PT`, to v1).
+- **EN-REG-131** [MUST] `CAP_FEAT` bit n MUST read 1 if and only if the feature tag assigned to bit n is built into the device; the bit of a tag reserved for a later version (`FEAT_ZCOPY` in v1) and unassigned bits MUST read 0, and `CAP0.SNTP` / `CAP0.DHCPV6` MUST equal `CAP_FEAT.FEAT_SNTP` / `CAP_FEAT.FEAT_DHCP6`. *Verify:* compare with the build manifest (VER EN-VER-060).
 - **EN-REG-117** [MUST] `CAP2.MAX_SOCKETS`, `CAP2.MAX_TLS_SESSIONS`, every `CAP_BUILD` field and `CAP6.PKT_MEM_KIB` MUST equal the build-time values of `N_SOCKETS`, `N_TLS_SESSIONS`, `N_INT_CONN`, `N_HQ`, `CELL_SIZE`, `N_AEAD_LANES`, `TLS_MAX_HANDSHAKES` and `PKT_MEM_SIZE` of the running build, and the device MUST enforce exactly those limits (for example the (`N_SOCKETS` + 1)th concurrent SOCK_OPEN fails with `SOCKET_LIMIT`). *Verify:* DEMU and P-SIL limit tests parameterized from the registers.
 - **EN-REG-118** [MUST] `CAP_FEAT` and `CAP_BUILD` MUST be readable with their defined values from the moment the host bus responds after any reset, including during BOOT and FAULT.
 
@@ -631,6 +739,32 @@ VER DFT-03n). REG drives the hook in the owning block through IF-18; the hooks a
 - **EN-REG-123** [MUST] A write of `ERRINJ_CTRL.ARM` = 1 MUST arm the fault only if `DEV_STATUS.TEST_MODE` = 1, the fault id is defined as register-injectable in MGT 42 Table 7.6, and no injection is armed; otherwise it MUST have no effect other than setting `ERRINJ_STATUS.REJECTED` = 1 and the matching `REJECT_REASON`. *Ref:* ARCH EN-ARCH-014, VER EN-VER-040. *Verify:* attempt ARM in every lifecycle state with test mode off and observe REJECTED with reason 1 and no fault.
 - **EN-REG-124** [MUST] When test mode becomes inactive, and on every reset (R1, R2, R3, POR), the device MUST disarm any armed injection and clear `ERRINJ_CTRL`, `ERRINJ_PARAM0/1` and `ERRINJ_STATUS.ARMED` before the next host access completes.
 - **EN-REG-125** [MUST] Every firing of an armed injection MUST increment `ERRINJ_STATUS.FIRED` and MUST be reported on IF-19 (block REG, code 0x4001, severity INFO, `ctx` = fault id) and in the MGT log, so that an FI test can correlate the injected fault with the detection it expects (VER oracle O1).
+
+### 4.6 L2 packet path
+
+Scott added an L2 packet interface to v1 (2026-12-04, via Project Lead) so that a host OS with its own stack can use
+the device as a NIC, concurrently with the socket API. Registers in Section 4.2/4.3 rows `L2_*`, `STEER_*`, `L2_TXR_*`,
+`L2_RXR_*`, `L2_TX_DB`, `L2_RX_DB` exist only when `CAP_FEAT.FEAT_L2PT` = 1 (the existing ARCH tag; flipping it from
+"reserved" to v1 is OI-REG-22). Descriptor layouts are owned by HIF 12 (OI-REG-23); the driver contract is PKT 44.
+Path-level configuration (enable, MAC mode, MTU, partitioning) is MGT 42 Sections 4.2 and 4.10.
+
+Receive steering: every received frame that passed MAC checks is classified once, in this order:
+
+1. Frames for the device stack's protected set always go to the device stack (and, for broadcast/multicast, also to L2
+   per BCAST/ALLMULTI/MC hash): destination = `link.mac` in separate-MAC mode; in shared-MAC mode, IP packets whose
+   destination address and L4 port belong to the device stack (MGT 42 Section 4.10), and ARP/ND per `ARP_ND_MODE`.
+2. Steering rules in ascending index; the first enabled rule that matches decides (ACTION).
+3. Otherwise unicast follows `DEFAULT_POLICY`; multicast follows ALLMULTI / `L2_MC_HASH`, broadcast follows BCAST, and
+   both are delivered to the device stack too when it subscribes.
+
+Transmit: frames from L2 TX rings and from the device stack share the MAC with round-robin arbitration per frame
+(ARCH EN-ARCH-010 still applies per path). Frames from the L2 path use whatever source MAC the host wrote.
+
+- **EN-REG-132** [MUST] When `CAP_FEAT.FEAT_L2PT` = 0 every L2 register MUST read 0 and ignore writes; when `L2_STATUS.AVAILABLE` = 0 writes to `L2_CTRL`, ring registers and L2 doorbells MUST be ignored. *Verify:* DEMU and register tests per build.
+- **EN-REG-133** [MUST] The device MUST classify each received frame exactly once in the order of this section, and a steering rule MUST NOT divert a frame of the device stack's protected set away from the device stack: STEER_CMD OP = 1 for such a rule MUST set `STEER_CMD.ERR` and leave the rule table unchanged.
+- **EN-REG-134** [MUST] A write to `L2_TX_DB[n]` or `L2_RX_DB[n]` whose index is not within the ring (>= 2^ENTRIES_LOG2) MUST stop that ring with `ERR_CODE` = 3, set `L2_INT_STATUS.RING_ERROR` and be counted (`hif.db_invalid`); other rings and the socket queues MUST be unaffected.
+- **EN-REG-135** [MUST] R2 MUST disable every L2 ring and reset `L2_CTRL`, `L2_OFFLOAD_EN`, the steering rule table, `L2_MC_HASH`, `L2_ITR` and all ring registers to their reset values, without posting further ring completions to host memory; R1 MUST NOT change them.
+- **EN-REG-136** [MUST] L2 path traffic MUST NOT consume socket handles, socket buffers or TLS sessions, and frames queued for one path MUST NOT block the other path (separate RX buffering and TX queues per path). *Ref:* ARCH EN-ARCH-010.
 
 ---
 
@@ -1441,12 +1575,15 @@ Assumptions are labelled `A-REG-NN` in the text and tracked here.
 | OI-REG-10 | Machine-readable register map (VER EN-VER-012, OI-VER-20). | Proposed resolution: the strict table grammar and markers of Section 4.1 (EN-REG-130) make Tables 4.2/4.3 parseable as-is; no separate IP-XACT/YAML file. VER to confirm the column set is sufficient. | Verification Engineer, Project Lead |
 | OI-REG-11 | IFC IF-05 maps both NXDOMAIN and NODATA to `ST_NOT_FOUND` and SERVFAIL to `ST_PROTO`; the host API needs the distinct L3 results (Table 11.1 class 0x03). | IF-05 returns L3's `dns_answer.s` detail alongside `Status`. | Protocol Stack Engineer, Systems Architect |
 | OI-REG-12 | Copy vs zero-copy (ARCH OI-ARCH-08). | Agree with ARCH: v1 is copy-only on both host interfaces (SEND completes when bytes are in device memory; RECV copies into the posted host buffer). REG reserves the `FEAT_ZCOPY` encoding (CAP_FEAT bit 8, BUF_POOL_*, ZC_RELEASE, SOCK_ZC_RX) for a later PCIe-only option. | Project Lead confirm reservation |
-| OI-REG-13 | Raw L2 pass-through (ARCH OI-ARCH-09, IFC IF-25, `FEAT_L2PT`). | Register range 0x0700-0x07FF, opcode range 0x90-0x9F and CAP_FEAT bit 7 reserved; no behavior defined. | Project Lead / Scott |
+| OI-REG-13 | Raw L2 pass-through: Scott added the L2 packet path to v1 (2026-12-04), superseding ARCH OI-ARCH-09 "out of v1". | Registers are in Section 4.6 (0x0700-0x07FF, 0x0A00-0x0AFF, 0x1200-0x123F); opcode range 0x90-0x9F stays reserved (no commands needed). See OI-REG-22. | Systems Architect, Project Lead |
 | OI-REG-14 | Fixed doorbell stride (8 bytes, all doorbells in one 4 KiB page) prevents per-queue page isolation for user-space queue mapping. | Acceptable for embedded hosts; a `DB_STRIDE` capability can be added in a minor version. | Hardware Engineer |
 | OI-REG-15 | TLS 30 code 0x10 `EN_TLS_ERR_CRED_MISMATCH` is surfaced on the host interface as `CRED_KEY_MISMATCH` (0x0505) with RESULT1 = 0x10, not as 0x0410. | As stated. | Security Engineer |
 | OI-REG-16 | Who assigns the IFC `HostCmd` qid field for mailbox commands, and whether IF-15 `MBX_MAX` equals one SQE plus `MBOX_BUF_SIZE`. | `MBX_MAX` = 64 + `MBOX_BUF_SIZE`; mailbox uses qid 0xFFFE. | Systems Architect |
-| OI-REG-17 | ARCH EN-ARCH-001 requires a `FEAT_*` tag for every optional feature. CAP0 still reports optional capabilities that have no tag: on-device SNTP (bit 17), DHCPv6 (16), external PSK (14), TLS 0-RTT (15), persistent configuration (18), A/B firmware slots (12), crash dump (13), and REG protocol options INLINE (9), SGL (10), MSIX (11). | Proposed new tags `FEAT_SNTP` and `FEAT_DHCPV6`; the others are treated as implementation capabilities, not product features, unless the architect decides otherwise. No new tag is used in this file until it exists in ARCH 2. | Systems Architect |
+| OI-REG-17 | ARCH EN-ARCH-001: optional capabilities in CAP0 without a tag. ARCH v0.9 added `FEAT_SNTP` and `FEAT_DHCP6` (now mirrored). Remaining untagged bits: external PSK (14), TLS 0-RTT (15), persistent configuration (18), A/B firmware slots (12), crash dump (13), INLINE (9), SGL (10), MSIX (11). | Treated as implementation capabilities, not product features. | Systems Architect (confirm) |
 | OI-REG-18 | Drop-reason codes (Table 4.7) need per-block counters and a confirmed mapping from each owner (EN-ARCH-018); TLS 30 Section 15.4 counters have no IDs. | Each owner exposes its drop counters on IF-18 with the Table 4.7 code; REG aggregates. | Hardware Engineer (MAC, HIF, PBM), Protocol Stack Engineer (NET, XPT), Security Engineer (TLS) |
 | OI-REG-19 | Error-injection hooks behind `ERRINJ_*` and TEST_INJECT (MGT 42 Table 7.6): PBM ECC, HIF DMA error, MAC TX FCS corruption, CRY tag-fail / engine error / RNG health, KEY RAM ECC, REG mailbox timeout. | Each block provides an IF-18 hook; Security Engineer confirms the class N / class S split. | Hardware Engineer, Security Engineer |
-| OI-REG-20 | `CAP_FEAT` bit assignment for future tags. | Bits follow the ARCH Section 2 table order (bits 0-8 today); new tags take the next free bit and existing bits never move. ARCH to record the bit number in its tag table. | Systems Architect |
-| OI-REG-21 | ARCH 2 and 7.5 still give `N_SOCKETS` = 64 (range 16-1024) and `N_TLS_SESSIONS` = 32, but the charter and Scott's decision set 8 and 4. | This file uses 8 / 4; the CAP2 field widths cover any value up to 65535. ARCH to update defaults and the `N_SOCKETS` range lower bound. | Systems Architect |
+| OI-REG-20 | `CAP_FEAT` bit assignment for future tags. | Bits follow the ARCH Section 2 table order (bits 0-14 as of ARCH v0.9); new tags take the next free bit and existing bits never move. ARCH to record the bit number in its tag table. | Systems Architect |
+| OI-REG-21 | Capacity defaults. | Resolved by ARCH v0.9 (8 sockets, 4 TLS sessions, 2 MiB packet memory). | none |
+| OI-REG-22 | ARCH v0.9 still lists `FEAT_L2PT` as "reserved, not in v1" and IF-25 as reserved; Scott's later decision adds the L2 path to v1. | `FEAT_L2PT` (existing tag, meaning matches) becomes a v1 tag, default on; no new tag proposed. ARCH to flip it and define IF-25 (MAC <-> HIF L2 stream plus steering/filter configuration). | Systems Architect |
+| OI-REG-23 | L2 TX/RX descriptor layouts, completion indication (descriptor write-back with done/phase bit vs head write-back), RSS hash function and key, coalescing limits are HIF 12 content and HIF 12 is not yet written. | REG defines only the ring registers; PKT 44 states the descriptor requirements. | Hardware Engineer |
+| OI-REG-24 | Steering rule capacity, CAM vs sequential match, and wire-rate classification cost. | `NUM_RULES` >= 8, first-match semantics; implementation per MAC 11 / HIF 12. | Hardware Engineer |

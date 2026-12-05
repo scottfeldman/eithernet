@@ -10,6 +10,10 @@ as a **socket API** suitable for embedded applications. It also exposes an **L2 
 (raw Ethernet frames over descriptor rings) so an OS with its own stack, such as a Linux netdev driver,
 can use it as a conventional NIC. Both interfaces operate concurrently on the same port.
 
+The link layer is **pluggable**: everything above it talks to a Link Abstraction Interface (LAI). v1 specifies
+the Ethernet link module; an 802.11 Wi-Fi link module is the next planned module and must plug in with no
+changes to the layers or host APIs above the LAI.
+
 The spec must be good enough that, from it alone, a team (or a generator) can produce:
 1. Host software drivers (and the socket library),
 2. A test/verification harness (unit, conformance, integration),
