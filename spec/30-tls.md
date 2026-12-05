@@ -1,6 +1,6 @@
 # 30 — TLS Engine (TLS)
 
-| Module | TLS | Version | 0.3 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
+| Module | TLS | Version | 0.3.1 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | TLS (record layer in RTL, handshake in firmware on the control CPU) |
 | Requirement / open-issue IDs | `EN-TLS-NNN` / `OI-TLS-NN` |
 | Interfaces | Provides IF-08 `tls_svc` (to SCE). Consumes IF-07, IF-09, IF-10, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21. IF-11 (secret plane) and IF-24 (NVM) are used only by KEY and CRY on TLS's behalf (ARCH Section 9 rule 1 and 4); TLS never touches them. |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9 (v0.10 in progress, not landed); IFC 01 v0.9; L3 20 v0.5; TCP 21 v0.5; REG 40 v0.4; API 41 v0.1; MGT 42 v0.1; SCE 43 v0.2; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3 |
-| Last updated | 2026-12-04 (v0.3) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9 (v0.10 in progress, not landed); IFC 01 v0.9; L3 20 v0.5; TCP 21 v0.5; REG 40 v0.4; API 41 v0.2; MGT 42 v0.2; SCE 43 v0.3; PKT 44 v0.1; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3.1 |
+| Last updated | 2026-12-04 (v0.3.1) |
 | Capacity parameters | `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are build-time parameters (Scott's decision relayed by Project Lead, 2026-12-04; ARCH 00 v0.9 uses the same defaults). Every limit, buffer and table size in this file is stated as a function of them (Section 16); no count is hard-coded. |
 | Decided by Scott (final) | Post-quantum hybrid X25519MLKEM768 is MUST in TLS 1.3, both roles (EN-TLS-210). |
 | Decided by Scott (final, 2026-12-04) | TLS 1.2 is dropped: v1 is TLS 1.3 only (Section 2). Certification: EU CRA compliance plus a FIPS-ready design now, certification later (Section 3.6, SEC Section 17). The FIPS 140-3 boundary is the whole chip, so the TLS 1.3 KDF is a module service (SEC EN-SEC-199). |
@@ -835,12 +835,14 @@ Status values follow ARCH 00 Section 12: **RESOLVED**, **PROVISIONAL, pending Sc
 | OI-TLS-22 | OPEN | The hybrid codepoint 0x11EC and key-share layout follow the IETF hybrid ML-KEM drafts; the specification is pinned to them until the RFC is published. | Track the draft. | Security Engineer |
 | OI-TLS-24 | OPEN | The L2 host packet path is in PROJECT.md, REG 40 v0.3 Section 4.6 and MGT 42 Section 4.10, but not yet in ARCH 00 v0.9 or DS 60 (both still say raw L2 is out of v1 / the host never sees frames). TLS needs the isolation of EN-TLS-224 and the classifier to include TLS-owned flows before their first packet. | Requirements in SEC Section 13.2 and EN-TLS-224. See also OI-SEC-29, 31. | Systems Architect, Hardware Engineer, Protocol Stack Engineer |
 | OI-TLS-25 | OPEN | Datasheet 60 v0.2 (source TLS 0.1 / SEC 0.1) is stale: TLS 1.2 still listed as a `FEAT_TLS12` option (cites DELETED EN-TLS-002, 013); 0-RTT "supported but disabled by default" (cites DELETED EN-TLS-071..074); X25519MLKEM768 listed as MAY; ML-KEM missing from the crypto table; P-384 sign already MUST (EN-TLS-200); handshake and key-RAM figures already restated as functions of `N_TLS_SESSIONS` in v0.2 (OI-DS-02 is resolved from this side; TMR_TLS = 2N+4 confirmed, EN-TLS-223 / ARCH OI-ARCH-26). | Please regenerate DS Section 6 from TLS 30 v0.2.1 and SEC 31 v0.2.1. | Systems Architect |
-| OI-TLS-26 | OPEN | API 41 / MGT 42 / SCE 43 leftovers against TLS 1.3-only and no 0-RTT: MGT key `tls.min_version` still says "0x0303 needs `FEAT_TLS12`"; API 6.6 says the same and treats TLS_EARLY_DATA as a live set option; SCE TLS_INFO still lists negotiated version 0x0303 and an early-data status byte. Also, `TLS_REQUIRE_PQ` (EN-TLS-212) is missing from API 6.6. | Floor is 0x0304 only (EN-TLS-216); early-data options return `ST_UNSUPP`; please add `TLS_REQUIRE_PQ`. | Host SW Interface Engineer |
+| OI-TLS-26 | RESOLVED | API 41 v0.2, MGT 42 v0.2 and SCE 43 v0.3 landed the TLS 1.3-only and no-0-RTT contract: `tls.min_version` / version options fixed at 0x0304; `TLS_EARLY_DATA`, `TLS_EARLY_STATUS`, `EN_MSG_TLS_EARLY`, `EN_RI_TLS_EARLY` and SCE `TLS_EARLY_DATA` reserved; option 35 `TLS_REQUIRE_PQ` / MGT `tls.require_pq`; `tls.groups` / `TLS_GROUPS` order 0x11EC first, 0x11EB optional, then 0x001D/0x0017/0x0018. Matches EN-TLS-210, 212, 216. | none | none |
 
 ## 19. Change log
 
 | Version | Change |
 |---------|--------|
+| 0.3.1 | Cross-check against API 41 v0.2, MGT 42 v0.2 and SCE 43 v0.3: OI-TLS-26 resolved (`TLS_REQUIRE_PQ` option 35, 0-RTT reserved, `tls.min_version` 0x0304, group order 0x11EC first). No new IDs. |
+| 0.3 | Scott's final FIPS decision: EN-TLS-215 aligned to the whole-chip FIPS 140-3 boundary (SEC EN-SEC-199) and the approved-algorithm table. Section 15.6 fully specifies the 64-byte little-endian TLS_SESSIONS snapshot (MGT id 8, EN-TLS-225; answers VER TF-MGT-03). IDs through EN-TLS-225. No v0.1 IDs reused. |
 | 0.2.1 | Cross-check against MGT 42 v0.1, SCE 43 v0.2, API 41 v0.1, REG 40 v0.3, DS 60 v0.2, VER 50 v0.5 and TCP 21 v0.5. Section 13 adopts API option ids; OI-TLS-02 and OI-TLS-11 resolved. IF-08 gains `resume_ref`, `tcp_opts`, `export_keying_material`, `peer_cert` and `sess_event.tls_code` (answers SCE OI-SCE-03, 04, 06, 07). New: EN-TLS-225 (TLS snapshot record, answers MGT OI-MGT-03). New OIs: OI-TLS-25 (DS stale TLS claims), OI-TLS-26 (API/MGT/SCE TLS 1.2 and 0-RTT leftovers, missing `TLS_REQUIRE_PQ`). OI-TLS-18 expanded. No v0.1 IDs reused. |
 | 0.2 | TLS 1.2 dropped (Scott): EN-TLS-002, 003, 005, 006, 013, 133 are [DELETED]; EN-TLS-216/217 added; EN-TLS-004 and 041 amended; EN-TLS-200 (P-384 signing) raised to MUST to match ARCH v0.9; `FEAT_TLS12` removed. FIPS-ready approved mode and secure defaults are non-provisional (EN-TLS-215, 218..221). Document conventions applied (header, single requirement markup, `[DELETED]`). v0.1 IDs unchanged; amended in place: 016, 017, 018 (hybrid), 021 (split, P-384 sign moved to EN-TLS-200), 045, 053 (moved to Section 16), 062, 096, 133, 140 (pull model), 150, 161, 162, 164. Deleted: EN-TLS-071..074 (0-RTT not in v1). New: EN-TLS-170..224 (EN-TLS-222 N=0, 223 timers, 224 L2-path isolation). Interfaces re-keyed to IF-07/08/09/10/12/16/17/18/19/20/21; capacity as `N_TLS_SESSIONS` (default 4) and `N_SOCKETS` (default 8); X25519MLKEM768 MUST (Scott); trusted-time rules moved to SEC; counters and events assigned IDs; credential commands mapped to REG 40. |
 | 0.1 | First draft. |

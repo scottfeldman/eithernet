@@ -85,3 +85,10 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | 2026-12-04 | Compliance: EU CRA + FIPS-ready crypto now; formal certification later. |
 | 2026-12-04 | The whole project is fully open source. |
 | 2026-12-04 | Data sheet is a deliverable (spec/60-datasheet.md). |
+| 2026-12-04 | Ethernet PHY: external PHY chip (RGMII/SGMII and the like) in v1; no integrated PHY (closes OI-PHY-01). |
+| 2026-12-04 | No IEEE 1588 PTP in v1; keep the timestamp hooks (closes OI-PHY-06, OI-MAC-05). |
+| 2026-12-04 | Support a 1.2 V MDIO IO option for 10G PHYs (closes OI-PHY-08). |
+| 2026-12-04 | Spec license: CC BY-SA 4.0 (LICENSE file). Future code/HDL licensing decided when such content exists. |
+
+## License
+The Eithernet specification is licensed under [CC BY-SA 4.0](LICENSE).
