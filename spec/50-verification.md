@@ -1,6 +1,6 @@
 # 50 - Verification Plan, Test Harness Architecture, and Conformance Matrix (VER)
 
-| Module | VER | Version | 0.10 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, DS, PKT |
+| Module | VER | Version | 0.10.1 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, DS, PKT |
 
 This document is **specification only**. It contains no source code in any language. Harness behavior is
 described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, as allowed by the charter
@@ -8,6 +8,13 @@ described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, a
 RFC 8174. Every MUST, SHOULD, and MAY in this document that carries a requirement ID is written in the
 charter list format: `- **EN-VER-NNN** [MUST|SHOULD|MAY] <text>`. Requirement IDs are never reused; a
 deleted requirement stays as `- **EN-VER-NNN** [DELETED] <reason>`.
+
+Revision 0.10.1 applies the Project Lead ruling on TF-PKT-06 / OI-PKT-06: no reference Linux netdev
+driver is a v1 deliverable (the project is spec-only). EN-VER-085 is kept and restated as a driver
+conformance suite that any driver written from PKT (44) MUST pass against DEMU (and on silicon when
+run); the suite is specified here and executed by whoever implements a driver later. TF-PKT-06 is
+closed. The Security decisions (wipe on ownership transfer, hybrid firmware-signing MUST, whole-chip
+FIPS boundary) are recorded in the PDL; OI-VER-33 remains closed against SEC §17.1.
 
 Revision 0.10 retraces L3/TCP v0.7.1. TF-API-08 is closed (EN-TCP-591 / EN-VER-127: `IPV6_V6ONLY`
 defaults to 1, may change to 0 only before bind, refused after bind). TF-L3-08 and OI-L3-27 are
@@ -723,7 +730,7 @@ DEMU is a behavioral model of the device as seen from the host. It implements th
 protocol, queues, descriptors, and interrupts exactly as REG (40) and HIF (12) define them, and it
 implements socket semantics with an embedded reference network stack.
 It also implements the packet-path ring, register and interrupt contract of Section 5.11 so that the
-reference netdev driver can be run against the same emulator (EN-VER-084).
+any netdev driver written from PKT (44) can be run against the same emulator (EN-VER-084, EN-VER-085).
 
 - **EN-VER-022** [MUST] DEMU MUST implement every register, field, access type, reset value, mailbox opcode, status code, descriptor format, queue/doorbell rule, and interrupt cause defined in REG (40) and in the host-visible parts of HIF (12), and MUST be generated from or checked against the machine-readable register map (EN-VER-012).
 
@@ -899,7 +906,7 @@ This section consumes the Hardware Engineer's packet-path IDs (OI-MAC-11, OI-HIF
 | Reference classifier (steer, mcast/bcast, VLAN, replication) | EN-MAC-284..292 | EN-VER-086; BLK scoreboard vs a reference classifier |
 | Anti-spoof set (stack MAC/IP, 4-tuple, ARP/ND) | EN-MAC-296, EN-MAC-297 | EN-VER-090, SV-25, SV-32, SV-33 |
 | Mixed socket/packet fairness and performance | EN-MAC-293..295, EN-MAC-303, EN-MAC-304, EN-HIF-304, EN-PKT-016, EN-PKT-030 | EN-VER-088 (adopted 40%/10 ms/50% floors, consistent with EN-MAC-304 1:1 DWRR) |
-| Reference netdev driver vs DEMU, both transports | EN-HIF-300, EN-HIF-301, EN-PKT-003, EN-PKT-007, EN-PKT-021, EN-PKT-023 | EN-VER-085; `FEAT_PKT_SPI` gates SPI/QSPI (EN-VER-099) |
+| Netdev driver conformance (any PKT-44 driver) vs DEMU, both transports | EN-HIF-300, EN-HIF-301, EN-PKT-003, EN-PKT-007, EN-PKT-021, EN-PKT-023 | EN-VER-085; `FEAT_PKT_SPI` gates SPI/QSPI (EN-VER-099) |
 | Checksum / VLAN offloads; TSO/RSS/LRO | EN-MAC-298..301, EN-HIF-302, EN-HIF-305, EN-PKT-021, EN-PKT-022 | EN-VER-082, EN-VER-083 (`FEAT_TSO`/`FEAT_RSS`/`FEAT_LRO`; TSO behavior: EN-PKT-022) |
 | Packet driver contract (ownership, doorbells, completions, filters, reset) | EN-PKT-001..031 | EN-VER-081..091, SV-24..27; Section 16.2 TF-PKT-01..07 |
 
@@ -907,7 +914,7 @@ This section consumes the Hardware Engineer's packet-path IDs (OI-MAC-11, OI-HIF
 ```mermaid
 flowchart LR
   subgraph Host
-    ND[Reference netdev driver under test] --> RING[RX/TX descriptor rings]
+    ND[Netdev driver under test - any PKT-44 implementation] --> RING[RX/TX descriptor rings]
     SL[Socket library] --> SOCK[Socket command path]
   end
   RING <--> HIF[HIF / IF-25]
@@ -942,11 +949,11 @@ and DEMU MUST implement, and tests MUST check, this contract:
 
 - **EN-VER-083** [MUST] Packet-path TSO, LRO and RSS tests MUST be feature-gated by `FEAT_TSO`, `FEAT_LRO` and `FEAT_RSS` respectively (tags expected in ARCH/IFC v0.10). For each enabled feature the suite MUST cover the owner-defined behavior: segment or aggregation bounds, checksum of the segments, RSS key and indirection, and queue mapping. When `FEAT_TSO` is on, TSO tests MUST follow EN-PKT-022: segments whose headers are derived from the template header with correct IP length, IPv4 IP-id increments, TCP sequence numbers, and FIN/PSH only on the last segment, with the egress filter applied to each segment. Tests for a tag that is off are `n/a-tag`. Behavior of an enabled tag that the owners have not yet specified (RSS: OI-PKT-04; LRO still unspecified) is `blocked-spec` (OI-VER-31, narrowed).
 
-#### 5.11.3 Reference netdev driver suite (DEMU)
+#### 5.11.3 Netdev driver conformance suite (DEMU)
 
 - **EN-VER-084** [MUST] DEMU MUST expose the packet-path register, ring and interrupt contract, in addition to the socket/REG/HIF contract of Section 5.4.2, so that a reference Linux-style netdev driver can be run against DEMU without RTL. The same HDRV suite MUST also run on P-EMU, P-FPGA and P-SIL.
 
-- **EN-VER-085** [MUST] A reference netdev driver test suite MUST run against DEMU, and on silicon, on both PCIe and SPI/QSPI, and MUST cover at least: open/close/up/down, unicast/multicast/broadcast RX and TX, MTU change, VLAN, checksum offload on and off, ring wrap at high packet rate, interrupt moderation extremes, link-state reporting, and promiscuous mode if the contract provides it. Pass means frames match the scoreboard, no ring corruption, and no leakage of socket-path or TLS data into the netdev RX path (EN-VER-089). *Ref:* EN-PKT-003, EN-PKT-007, EN-PKT-021, EN-PKT-023; PKT Section 13.
+- **EN-VER-085** [MUST] VER MUST specify a netdev driver conformance suite that any driver implemented from PKT (44) MUST pass against DEMU, and on silicon when silicon runs are performed, on both PCIe and SPI/QSPI. No reference driver is a v1 deliverable (Project Lead ruling on OI-PKT-06); the driver under test is supplied by whoever implements one. The suite MUST cover at least: open/close/up/down, unicast/multicast/broadcast RX and TX, MTU change, VLAN, checksum offload on and off, ring wrap at high packet rate, interrupt moderation extremes, link-state reporting, and promiscuous mode if the contract provides it. Pass means frames match the scoreboard, no ring corruption, and no leakage of socket-path or TLS data into the netdev RX path (EN-VER-089). *Ref:* EN-PKT-003, EN-PKT-007, EN-PKT-021, EN-PKT-023; PKT Section 13.
 
 #### 5.11.4 Coexistence with the socket path
 
@@ -974,7 +981,7 @@ and DEMU MUST implement, and tests MUST check, this contract:
 | VT-HDRV-PKT-0081 | EN-VER-081 | Interrupt moderation timer/count/mask-unmask with pending | No lost completion; latency within the contract | HDRV, FI; P-DEMU + both transports | CG-PKT-01 irq |
 | VT-HDRV-PKT-0082 | EN-VER-082 | TX/RX with checksum and VLAN insert/strip on and off | Scoreboard match; no-offload fallback correct | HDRV, DEV; P-DEMU | CG-PKT-01 offload |
 | VT-HDRV-PKT-0083 | EN-VER-083 | TSO, LRO, RSS when the corresponding `FEAT_*` is on | Per owner contract | HDRV, DEV | CG-PKT-01 offload; `n/a-tag` if off; `blocked-spec` on behavior (OI-VER-31) |
-| VT-HDRV-PKT-0084 | EN-VER-084, EN-VER-085 | Reference netdev suite vs DEMU, then P-EMU / P-FPGA / P-SIL, both transports | Open/close, u/m/bcast, MTU, VLAN, csum, wrap, link | HDRV; P-DEMU, P-SIL; TOPO-9-PCIE and TOPO-9-SPI | CG-PKT-01 driver |
+| VT-HDRV-PKT-0084 | EN-VER-084, EN-VER-085 | Netdev conformance suite (driver under test from PKT 44) vs DEMU, then P-EMU / P-FPGA / P-SIL, both transports | Open/close, u/m/bcast, MTU, VLAN, csum, wrap, link | HDRV; P-DEMU, P-SIL; TOPO-9-PCIE and TOPO-9-SPI | CG-PKT-01 driver |
 | VT-DEV-PKT-0086 | EN-VER-086, EN-L3-660 | Unicast, multicast, broadcast, VLAN; stack-owned and host-filter frames; unmatched unicast | Each frame to stack, L2 path, or drop; unmatched unicast DROP and counted in every mode; never both | DEV, HDRV, CONF; TOPO-9 | CG-PKT-01 steer |
 | VT-CONF-PKT-0087 | EN-VER-087, EN-L3-646 | ARP/ND for stack-owned and host-configured addresses; injected spoofed ARP/ND; device-target frames | Single responder; no double reply; no cross-path cache poison; device-target ARP/ND absent from the host path | CONF, HDRV; TOPO-9, TOPO-10 | CG-PKT-01 arpnd |
 | VT-PERF-PKT-0088 | EN-VER-088 | Concurrent full-load socket mix and L2 flood, 30 s, both transports, N=8 T=4 | 40% share, 10 ms starvation bound, 50% of solo (adopted) | PERF; TOPO-9, TOPO-6 | CG-PKT-01 fair |
@@ -1295,7 +1302,7 @@ host transports: **TOPO-9-PCIE**, **TOPO-9-SPI**, **TOPO-10-PCIE**, **TOPO-10-SP
 ```mermaid
 flowchart LR
   subgraph TOPO9[TOPO-9]
-    LH[Linux DUT host: reference netdev driver + optional socket apps] --- D[Eithernet DUT]
+    LH[Linux DUT host: netdev driver under test + optional socket apps] --- D[Eithernet DUT]
     D --- T{{Passive tap}} --- P[Peer host: Linux reference]
     T --> CAP[Capture]
   end
@@ -1315,7 +1322,7 @@ flowchart LR
 
 | Item | Specification |
 |------|---------------|
-| DUT host | The same PC (PCIe) and MCU or Linux SPI/QSPI host as TOPO-1, running the reference netdev driver (and, for coexistence, the socket library at the same time). |
+| DUT host | The same PC (PCIe) and MCU or Linux SPI/QSPI host as TOPO-1, running the netdev driver under test, written from PKT (44) (and, for coexistence, the socket library at the same time). |
 | Peer | Linux reference stack, as TOPO-1. TOPO-10 adds a second peer so that the Linux host can bridge or forward through the DUT. |
 | Capture | Passive tap on the DUT link, same rules as EN-VER-033. |
 | Used by | HDRV netdev suite (EN-VER-085), steering and ARP/ND split (EN-VER-086, EN-VER-087), fairness (EN-VER-088), isolation and anti-spoofing (EN-VER-089..091, SV-24..27), and PSI bring-up of the packet path. |
@@ -2801,14 +2808,14 @@ module specs when they differ (EN-DS-007) and uses ARCH Section 2 `FEAT_*` tags 
 | TF-PKT-03 | Scope table, Section 5.2, OI-PKT-02 | TR-06 | PKT states that HIF 12 "does not exist yet" and leaves descriptor, completion, SPI-window and DMA layouts as OI-PKT-02. HIF (12) v0.3 has landed with 16 B TX/RX descriptors, write-back completions with a phase bit, STATUS codes including `PERMISSION`, and EN-HIF-300..305. | Rebase Section 5.2 and the scope table on HIF v0.3; close or narrow OI-PKT-02 to any residual (for example SPI window timing still not cited). |
 | TF-PKT-04 | OI-PKT-03, OI-PKT-04, OI-PKT-07 | TR-03 / TR-06 | Completion indication (write-back with phase versus `HEAD`; SPI may prefer `HEAD` to save bus time), RSS hash function, key size, indirection and ring count, and the informative ~40 Mb/s QSPI L2 throughput estimate are still open. HIF already uses write-back with a phase bit on the completion ring. | Hardware confirms the PCIe/SPI completion rule against EN-HIF-300.., publishes RSS parameters (`FEAT_RSS`, OI-VER-31), and confirms the SPI throughput bound (EN-PKT-031). |
 | TF-PKT-05 | OI-PKT-05, TX completion STATUS | TR-14 | Open whether a TX completion should report "dropped by egress filter" (an oracle of the filter state) or plain success. HIF already has `PERMISSION` for an anti-spoof drop. | Security closes OI-PKT-05; if reporting is allowed, encode it as a documented STATUS (possibly `PERMISSION`) and test it in EN-VER-090. |
-| TF-PKT-06 | OI-PKT-06, EN-VER-085 | TR-12 | Linux DO/PD mapping and a reference packet driver are informative; the project has no host-OS owner. EN-VER-085 already requires a reference netdev suite against DEMU and silicon on both transports. | Project Lead decides whether a reference driver is a v1 deliverable (OI-PKT-06). VER treats EN-VER-085 as in-scope regardless. |
+| TF-PKT-06 | OI-PKT-06, EN-VER-085 | TR-12 | [RESOLVED] Project Lead: no reference Linux netdev driver is a v1 deliverable (spec-only project). EN-VER-085 is kept as a conformance suite that any driver written from PKT (44) must pass against DEMU; whoever implements a driver later runs it. | Closed in VER v0.10.1. |
 | TF-PKT-07 | EN-PKT-010 vs EN-VER-081 | TR-03 | EN-PKT-010 / EN-REG-140 make a backwards or oversize doorbell a ring-stop (a PD bug), not a legal posting. EN-VER-081 previously allowed "out-of-order doorbell posting if the contract allows it." | Tests treat illegal doorbells as a fault case that MUST stop the ring. EN-VER-081 is updated in this revision. |
 
 
 ### 16.3 Modules not yet reviewed
 
 API (41) and MGT (42) were reviewed in v0.6 (TF-API-01..08, TF-MGT-01..08; TF-API-05 closed in
-v0.8; TF-API-07 and TF-MGT-05 closed in v0.9; TF-API-08 closed in v0.10; TF-MGT-03 narrowed to
+v0.8; TF-API-07 and TF-MGT-05 closed in v0.9; TF-API-08 closed in v0.10; TF-PKT-06 closed in v0.10.1; TF-MGT-03 narrowed to
 encoding confirmation, OI-L3-28 / OI-TCP-24). MAC (11), HIF (12) and MEM (13) were reviewed in
 v0.7 (TF-MAC-01..04, TF-HIF-01..04, TF-MEM-01..03; TF-MAC-02 closed in v0.8). PHY v0.4 is still
 written against ARCH/IFC v0.9 (TF-PHY-07; OI-PHY-01 still OPEN on the PHY side).
@@ -4553,7 +4560,7 @@ obligations (EN-VER-100..115, 120..128).
 | EN-VER-082 | system | MUST | Packet-path checksum and VLAN insert/strip offload checked against a scoreboard (EN-PKT-021) | T | HDRV, DEV | VT-HDRV-PKT-0082 | planned |
 | EN-VER-083 | system | MUST | TSO/LRO/RSS feature-gated; TSO behavior EN-PKT-022; RSS/LRO behavior still OI-VER-31 | T | HDRV, DEV | VT-HDRV-PKT-0083 | planned (n/a-tag when off; RSS/LRO behavior blocked-spec, OI-VER-31) |
 | EN-VER-084 | system | MUST | DEMU exposes the packet-path ring/register/IRQ contract; same suite on P-EMU, P-FPGA, P-SIL | T | HDRV | VT-HDRV-PKT-0084 | planned |
-| EN-VER-085 | system | MUST | Reference netdev driver suite vs DEMU and silicon on both PCIe and SPI/QSPI | T | HDRV | VT-HDRV-PKT-0085 | planned |
+| EN-VER-085 | system | MUST | Netdev driver conformance suite (any PKT-44 driver) vs DEMU and silicon on both PCIe and SPI/QSPI | T | HDRV | VT-HDRV-PKT-0085 | planned |
 | EN-VER-086 | system | MUST | Steering per L3 §17.8 (EN-L3-632): unmatched unicast DROP in every mode (EN-L3-660, EN-SEC-240) | T | DEV, HDRV, CONF | VT-DEV-PKT-0086, VT-DEV-L3-0660 | planned (OI-L3-27 / TF-L3-08 resolved) |
 | EN-VER-087 | system | MUST | ARP/ND split: one responder per address; no double replies; no cross-path cache poisoning; device-target to device only (EN-L3-638/639/646) | T | CONF, HDRV | VT-CONF-PKT-0087, VT-CONF-L3-0638, VT-CONF-L3-0639 | planned |
 | EN-VER-088 | system | MUST | Fairness under concurrent load: >=40% share, <=10 ms starvation, 50% of solo (adopted; EN-MAC-304, EN-L3-640) | T | PERF | VT-PERF-PKT-0088, VT-PERF-L3-0640 | planned (v1 target, revisable) |
