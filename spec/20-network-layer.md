@@ -1,6 +1,6 @@
 # 20 - Network Layer (L3): IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver
 
-| Module | L3 | Version | 0.4 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
+| Module | L3 | Version | 0.5 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | NET |
 | Requirement / open-issue IDs | `EN-L3-NNN` / `OI-L3-NN` |
 | Interfaces | Provides IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg`; consumes IF-03, IF-07, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.6; IFC 01 v0.5 |
-| Last updated | 2026-12-04 (v0.4: Project Lead rulings OI-L3-06, 12; timer formula; N_SOCKETS=8 / N_TLS_SESSIONS=4) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9; IFC 01 v0.9 (IF-04/IF-05 v0.2) |
+| Last updated | 2026-12-04 (v0.5: reconciled to ARCH/IFC v0.9; FEAT_DHCP6; TMR_CAP; IF-04/IF-05 v0.2 adopted) |
 
 ## 0. Conventions used in this document
 
@@ -27,11 +27,11 @@
 - Units, endianness, bit numbering per charter: network fields big-endian, sizes in bytes unless stated.
 - "L3" (charter module ID) and "NET" (ARCH block name) denote the same thing in this document.
 - Configuration parameters are written `L3.NAME`; build-time capacity parameters use the ARCH names `N_SOCKETS`
-  (default **8**), `N_TLS_SESSIONS` (default **4**) and `N_INT_CONN` (default 8). ARCH 00 v0.6 still publishes 64 / 32
-  and range 16-1024 (OI-L3-21). Pool sizes follow the ARCH 00 §7.6 formula with those defaults; REASM stays 32 KiB
-  and CTRL stays 96 KiB (`N_INT_CONN` unchanged).
-- Feature tags: only ARCH-defined tags are used, written `FEAT_<NAME>` per the charter: `FEAT_JUMBO` (ARCH `JUMBO`),
-  `FEAT_10G` (ARCH `10G`). Requirements that apply only under a tag carry it after the keyword.
+  (default 8, range 4-1024), `N_TLS_SESSIONS` (default 4) and the derived `N_INT_CONN` = 2 x `L3.LIF_MAX` +
+  `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1; EN-ARCH-022). The retired name `TCP.INTERNAL_MAX` is not used. Pool sizes follow
+  ARCH 00 v0.9 §7.6: REASM 32 KiB, CTRL 64 KiB at the default build, `PKT_MEM_SIZE` 2 MiB.
+- Feature tags: only ARCH-defined tags are used, written `FEAT_<NAME>` per the charter: `FEAT_JUMBO`, `FEAT_10G`,
+  `FEAT_DHCP6` (SHOULD at product level, on in v1; EN-ARCH-026). Requirements that apply only under a tag carry it after the keyword.
 - Diagrams are Mermaid. Pseudocode is language-neutral and non-executable (charter: no code).
 
 ## 1. Scope
@@ -123,7 +123,7 @@ NET's obligations as consumer:
 - **EN-L3-013** [MUST] NET MUST set `TxFrameDesc.flags` checksum-offload only for checksums NET or XPT delegates and
   MUST set `want_done` only for frames whose completion it tracks (none in baseline). *Ref:* IFC 01 IF-03; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 
-### 3.2 IF-04 net_xpt (provided; owner NET) - detailed definition
+### 3.2 IF-04 net_xpt (provided; owner NET) - detailed definition (IF-04 v0.2, adopted in IFC 01 v0.9)
 
 Contract skeleton and type names per IFC 01 IF-04 v0.1. NET-owned detail:
 
@@ -175,9 +175,10 @@ type IcmpInd struct {
 - **EN-L3-024** [MUST] TX descriptors with `ctrl_class` (ACK, RST, SYN-ACK from XPT) MUST NOT be blocked by `data`
   class backlog. *Ref:* IFC 01 IF-04 flow control; ARCH EN-ARCH-009. *Verify:* T (wire-level conformance scenario for the cited clause).
 
-### 3.3 IF-05 net_dns (provided; owner NET)
+### 3.3 IF-05 net_dns (provided; owner NET) - IF-05 v0.2, adopted in IFC 01 v0.9
 
-Contract per IFC 01 IF-05 (`resolve`, `cancel`). NET-owned detail:
+Contract per IFC 01 IF-05 v0.2 (`resolve(tag, name, qtype, flags, timeout_ms)`, `cancel(tag)`). The requester
+supplies the `JobTag`; the response and the `cancel` completion carry the same tag. NET-owned detail:
 
 - `resolve` accepts a domain name or an IPv4/IPv6 literal (returned as-is, no query). `qtype` A=1, AAAA=28,
   ANY_ADDR=0xFF00 (A and AAAA). `flags` bit0 NO_SEARCH (do not apply search list), bit1 NO_CACHE. `addrs` are
@@ -185,8 +186,10 @@ Contract per IFC 01 IF-05 (`resolve`, `cancel`). NET-owned detail:
 - Errors: `ST_NOT_FOUND` (NXDOMAIN or NODATA), `ST_TIMEOUT`, `ST_UNREACH` (no server configured/reachable),
   `ST_INVAL` (bad name), `ST_PROTO` (SERVFAIL/REFUSED from all servers), `ST_BUSY` (more than `N_DNS_OUTSTANDING`).
 - `N_DNS_OUTSTANDING` = `L3.DNS_QUEUE_MAX` = 8 accepted requests, of which `L3.DNS_INFLIGHT_MAX` = 4 are on the network.
-- **EN-L3-025** [MUST] IF-05 `resolve` MUST complete with exactly one response per request (including `cancel`,
-  which completes the original with `ST_ABORTED`). *Ref:* IFC 01 EN-IFC-012; design. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-L3-025** [MUST] IF-05 `resolve` MUST accept a requester-supplied `JobTag`, MUST complete with exactly one
+  response per request that carries that same tag (including `cancel(tag)`, which completes the original with
+  `ST_ABORTED`), MUST accept an IPv4 or IPv6 literal in `name` and return it as the sole address with no network
+  query, and MUST return `addrs` already ordered by RFC 6724 §6 (EN-L3-361). *Ref:* IFC 01 IF-05 v0.2; RFC 6724 §6; IFC 01 EN-IFC-012. *Verify:* T: `resolve` of the literal "192.0.2.1" returns that address and produces no DNS query on the wire; two overlapping resolves with distinct tags complete independently, each echoing its tag; `cancel(tag)` completes only that job with `ST_ABORTED` and the same tag.
 
 ### 3.4 IF-06 net_cfg (provided; owner NET)
 
@@ -219,8 +222,7 @@ parameters (§14) and counters (§16) are CSRs in the NET window of IF-18 (addre
   driven by one IF-17 timer per class. `N_TLS_SESSIONS`, `N_INT_CONN` and `N_TW_ENTRIES` do not add NET timers
   (internal DHCP/DNS use the per-LIF and DNS class timers; TIME-WAIT is XPT). Timers longer than the IF-17
   `expiry_us` range (u32 us, ~71 min, e.g. DHCP leases, PMTU aging, RA lifetimes) MUST be implemented by re-arming.
-  The shared IF-17 capacity is a Systems Architect issue (OI-L3-16, OI-TCP-04); NET's term in the proposed formula is
-  `L3.TMR_MAX`. *Ref:* IFC 01 IF-17; design (OI-L3-16). *Verify:* T + BLK (IF-17 monitor): under ST-03, concurrent NET-armed timers <= `L3.TMR_MAX`.
+  Device-wide capacity is `TMR_CAP` (EN-ARCH-023, EN-IFC-030); NET's term is `L3.TMR_MAX`. *Ref:* IFC 01 IF-17, EN-IFC-030; ARCH 00 EN-ARCH-023. *Verify:* T + BLK (IF-17 monitor): under ST-03, concurrent NET-armed timers <= `L3.TMR_MAX`; device total <= `TMR_CAP`.
 - **EN-L3-028** [MUST] NET MUST emit IF-20 trace records for transactions on the interfaces it owns and MUST NOT
   include payload bytes. *Ref:* IFC 01 EN-IFC-023, EN-IFC-026. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-029** [MUST] On IF-21 `quiesce_req`, NET MUST stop accepting IF-04 `tx` and IF-05/06 ops (completing
@@ -857,7 +859,11 @@ State table:
 - **EN-L3-390** [MUST] An ACK MUST be rejected (treated as NAK-less failure, DECLINE not sent) if yiaddr is 0.0.0.0,
   broadcast, multicast, loopback, or the subnet mask is non-contiguous, or the lease time option is absent. *Ref:* RFC 2131 §4.3.1 (server MUST include lease time); RFC 1122 §3.3.1.1 / §3.2.1.3; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 
-## 12. DHCPv6 client
+## 12. DHCPv6 client (`FEAT_DHCP6`)
+
+The DHCPv6 client is SHOULD at product level and is on in the default v1 build (`FEAT_DHCP6`, EN-ARCH-026). The
+requirements of this section (EN-L3-420..425) apply in full when the tag is on; when it is off, EN-L3-426 applies
+and SLAAC remains the IPv6 address method.
 
 DHCPv6 runs when RA M flag = 1 (stateful: IA_NA + other config) or O flag = 1 (stateless: Information-request),
 or by configuration `L3.DHCP6_MODE` = AUTO (follow RA flags, default) | STATEFUL | STATELESS | OFF. IA_PD (prefix
@@ -883,19 +889,22 @@ delegation) is not applicable to a host and is not supported.
 | INFO | Reply | apply DNS etc.; refresh after Information Refresh Time (default 86400 s, min 600 s) | INFO (wait) |
 | BOUND | admin release | Release (IRT 1 s, MRC 4) | IDLE |
 
-- **EN-L3-420** [MUST] The DHCPv6 client MUST implement Solicit/Advertise/Request/Reply, Renew, Rebind, Confirm,
+- **EN-L3-420** [MUST] [FEAT_DHCP6] The DHCPv6 client MUST implement Solicit/Advertise/Request/Reply, Renew, Rebind, Confirm,
   Release, Decline and Information-request exchanges as tabled, with the RFC 8415 retransmission algorithm
   (RT = 2*RTprev + RAND*RTprev, RAND in [-0.1, +0.1], bounded by MRT/MRC/MRD). *Ref:* RFC 8415 §15, §18.2, §7.6. *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-L3-421** [MUST] Messages MUST be sent from the link-local address to ff02::1:2 UDP port 547, listening on 546;
+- **EN-L3-421** [MUST] [FEAT_DHCP6] Messages MUST be sent from the link-local address to ff02::1:2 UDP port 547, listening on 546;
   transaction IDs MUST be random per transaction (SEC RNG). *Ref:* RFC 8415 §7.1, §7.2, §8, §16.1. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
-- **EN-L3-422** [MUST] The client MUST use a DUID stable across reboots: DUID-LL from the factory MAC by default
+- **EN-L3-422** [MUST] [FEAT_DHCP6] The client MUST use a DUID stable across reboots: DUID-LL from the factory MAC by default
   (`L3.DUID_TYPE` = LL | UUID | EN), shared with DHCPv4 (EN-L3-384). *Ref:* RFC 8415 §11.4, §11.5; RFC 4361 §6.1. *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-L3-423** [MUST] The client MUST request (Option Request Option) DNS Recursive Name Server (23), Domain Search
+- **EN-L3-423** [MUST] [FEAT_DHCP6] The client MUST request (Option Request Option) DNS Recursive Name Server (23), Domain Search
   List (24), SOL_MAX_RT (82), INF_MAX_RT (83) and Information Refresh Time (32, stateless only). *Ref:* RFC 8415 §21.7, §21.23, §21.24, §21.25; RFC 3646 §3, §4. *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-L3-424** [MUST] Addresses from IA_NA MUST be subject to DAD and installed as /128 (on-link determination from
+- **EN-L3-424** [MUST] [FEAT_DHCP6] Addresses from IA_NA MUST be subject to DAD and installed as /128 (on-link determination from
   RA PIO only). *Ref:* RFC 8415 §18.2.10.1; RFC 5942 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-L3-425** [MUST] Reconfigure messages MUST be ignored unless Reconfigure Key authentication is supported;
+- **EN-L3-425** [MUST] [FEAT_DHCP6] Reconfigure messages MUST be ignored unless Reconfigure Key authentication is supported;
   baseline does not support it (OI-L3-15). *Ref:* RFC 8415 §18.2.11, §20.4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
+- **EN-L3-426** [MUST] When `FEAT_DHCP6` is off, NET MUST NOT send or process DHCPv6 messages, IF-06 `dhcp_ctl` with a
+  v6 mode other than OFF MUST fail with `ST_UNSUPP`, and IPv6 address configuration MUST be by SLAAC (or static
+  configuration) only. *Ref:* ARCH 00 EN-ARCH-026; RFC 4862. *Verify:* T: a `FEAT_DHCP6`-off build, faced with an RA M or O flag, sends no DHCP message on UDP/546-547 and still configures a SLAAC address.
 
 ## 13. DNS stub resolver
 
@@ -961,8 +970,8 @@ dns_accept(q, pkt, from):
 
 ## 14. Resource limits and exhaustion behavior
 
-Defaults derive from the ARCH build parameters (`N_SOCKETS` default 8, `N_INT_CONN` default 8; OI-L3-21) and the ARCH 00 §7.6
-pool quotas (REASM 32 KiB, CTRL 96 KiB; those floors do not shrink with `N_SOCKETS`). Every parameter is readable via IF-18; "build" parameters size tables,
+Defaults derive from the ARCH build parameters (`N_SOCKETS` default 8, range 4-1024; `N_INT_CONN` derived, 8 in v1) and the ARCH 00 v0.9 §7.6
+pool quotas (REASM 32 KiB, CTRL 64 KiB at the default build). Every parameter is readable via IF-18; "build" parameters size tables,
 "runtime" ones may be lowered at runtime through IF-06/IF-18.
 
 | Parameter | Default | Kind | Exhaustion behavior | Req |
@@ -980,7 +989,7 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB; those floors do not shrink with `N_SOCKE
 | `L3.REASM_MAX` | 4096 (`FEAT_JUMBO`: 9216) | runtime | drop datagram | EN-L3-100 |
 | `L3.DNS_CACHE_MAX` | 32 | build | LRU | EN-L3-456 |
 | `L3.DNS_INFLIGHT_MAX` / `DNS_QUEUE_MAX` | 4 / 8 | build | queue / ST_BUSY | EN-L3-461 |
-| Internal connections | `N_INT_CONN` = 8 (2 per LIF DHCP + 4 DNS UDP + 1 DNS TCP, + 1 spare) | build | reserved from CTRL; never exhausted by host; if DNS TCP busy, TC answer returned as `ST_PROTO` | EN-L3-503 |
+| Internal connections | `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (= 8 in v1; EN-ARCH-022) | build | reserved from CTRL; never exhausted by host; if DNS TCP busy, TC answer returned as `ST_PROTO` | EN-L3-503 |
 | `L3.TMR_MAX` | 16 + 4 x `L3.LIF_MAX` (= 20 at default) | build | cannot exhaust by construction | EN-L3-027 |
 | `L3.IPV4_MDL_S` | 120 s | runtime | - | EN-L3-062 |
 
@@ -991,10 +1000,11 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB; those floors do not shrink with `N_SOCKE
   coalesced to at most one record per code per second. *Ref:* ARCH 00 EN-ARCH-008, EN-ARCH-018; IFC 01 IF-19. *Verify:* T: trigger each exhaustion, check counter increment and IF-19 record (code, latency <= 100 ms, coalescing).
 - **EN-L3-502** [MUST] Receive-path buffer shortage in NET MUST result in drop-and-count of the incoming datagram
   (drop reason `NOBUF`), never in de-asserting IF-03 `rx` ready for longer than one frame time. *Ref:* ARCH 00 §7.4; RFC 1122 §1.2.2. *Verify:* T: exhaust REASM/CTRL pools under line-rate load; MAC RX drop counter stays 0 for NET-attributable stalls, NET `NOBUF` counter increments.
-- **EN-L3-503** [MUST] NET-internal clients (DHCPv4, DHCPv6, DNS) MUST use IF-07 connections from the internal set of
-  `N_INT_CONN` (default 8: DHCPv4 and DHCPv6 per LIF, `L3.DNS_INFLIGHT_MAX` DNS UDP, one DNS-over-TCP) whose buffers come
-  from the PBM CTRL pool; they are not counted in `N_SOCKETS`, and host socket exhaustion MUST NOT prevent DHCP renewal
-  or DNS resolution. *Ref:* ARCH 00 §7.5 (`N_INT_CONN`), §7.2 (CTRL pool), OI-ARCH-23. *Verify:* T: open `N_SOCKETS` host sockets, then force a DHCP renew and a DNS query; both succeed.
+- **EN-L3-503** [MUST] NET-internal clients (DHCPv4, DHCPv6 when `FEAT_DHCP6` is on, DNS, and SNTP when `FEAT_SNTP` is
+  on) MUST use IF-07 connections from the internal set of `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2
+  (8 in v1: DHCPv4 and DHCPv6 per LIF, `L3.DNS_INFLIGHT_MAX` DNS-over-UDP, one DNS-over-TCP, one spare) whose buffers
+  come from the PBM CTRL pool; they are not counted in `N_SOCKETS`, and host socket exhaustion MUST NOT prevent DHCP
+  renewal or DNS resolution. The retired name `TCP.INTERNAL_MAX` MUST NOT be used. *Ref:* ARCH 00 EN-ARCH-022, §7.5, §7.2 (CTRL pool). *Verify:* T: open `N_SOCKETS` host sockets, then force a DHCP renew and a DNS query; both succeed.
 
 ## 15. Security considerations
 
@@ -1081,7 +1091,7 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB; those floors do not shrink with `N_SOCKE
 
 ## 17. RFC traceability matrix
 
-Generated from the *Ref:* fields of every requirement in this file (186 requirements: 170 MUST, 12 SHOULD, 4 MAY,
+Generated from the *Ref:* fields of every requirement in this file (187 requirements: 171 MUST, 12 SHOULD, 4 MAY,
 0 DELETED). Requirement numbers are shown without the `EN-L3-` prefix. RFCs cited only informatively in
 prose (not in a *Ref:*) are not listed.
 
@@ -1134,7 +1144,7 @@ prose (not in a *Ref:*) are not listed.
 | RFC 4436 | 005 |
 | RFC 4443 | 009, 134, 305, 310, 311, 312, 313, 314, 315, 330 |
 | RFC 4861 | 004, 005, 007, 023, 140, 180, 181, 183, 184, 185, 187, 220, 221, 223, 224, 225, 226, 227, 228, 340, 341, 344, 350, 351, 500, 531, 532 |
-| RFC 4862 | 005, 022, 026, 151, 226, 270, 271, 273, 274, 275, 276, 277 |
+| RFC 4862 | 005, 022, 026, 151, 226, 270, 271, 273, 274, 275, 276, 277, 426 |
 | RFC 4884 | 307, 308 |
 | RFC 4943 | 344 |
 | RFC 4963 | 067, 105, 106, 111 |
@@ -1152,7 +1162,7 @@ prose (not in a *Ref:*) are not listed.
 | RFC 6438 | 141 |
 | RFC 6583 | 181, 229, 500, 531, 535 |
 | RFC 6633 | 302, 306 |
-| RFC 6724 | 021, 276, 360, 361 |
+| RFC 6724 | 021, 025, 276, 360, 361 |
 | RFC 6761 | 457 |
 | RFC 6840 | 460 |
 | RFC 6842 | 384 |
@@ -1192,6 +1202,7 @@ prose (not in a *Ref:*) are not listed.
 |---|---|
 | IF-03 | 010, 012, 013 |
 | IF-04 | 007, 024 |
+| IF-05 | 025 |
 | IF-12 | 530 |
 | IF-17 | 027 |
 | IF-19 | 501 |
@@ -1200,8 +1211,8 @@ prose (not in a *Ref:*) are not listed.
 
 | ID | Issue | Current assumption in this draft | Needs |
 |---|---|---|---|
-| OI-L3-01 | Memory budget for NET pools and tables, now at `N_SOCKETS` = 8. | REASM pool stays 32 KiB and CTRL stays 96 KiB (floors; `N_INT_CONN` unchanged). Neighbor table `L3.NBR_MAX` = `N_SOCKETS` = 8 and destination cache 2 x `N_SOCKETS` = 16 are tight (default gateway plus a handful of peers). Table SRAM still unbudgeted. Overall packet memory pending ARCH §7.6 (OI-L3-21). | Hardware Engineer (MEM 13) to confirm table SRAM; Systems Architect on `NBR_MAX` floor |
-| OI-L3-02 | Residual mismatches with IFC 01 v0.5: (a) IF-04 owner-range codes 128-131, `TxStatus`, `IcmpInd` and the `ctrl_class` flag bit are defined here (§3.2) and should be reflected in the IFC entry; (b) IF-05 `resolve` here also accepts literals and returns RFC 6724-sorted addresses (replaces the former `l3_sort_destinations`); (c) IF-06 has no generic parameter get/set op, so `L3.*` parameters are IF-18 CSRs; (d) ARCH 00 §5.4 still names UDP `dgram_tx`/`dgram_rx` (push) while IF-07 has `udp_sendto`/`udp_recvfrom` (pull); (e) IF-05 `cancel` takes a `JobTag` but `resolve` returns none. | As written in §3. | Systems Architect |
+| OI-L3-01 | Memory budget for NET tables (neighbor, route, destination cache, DNS cache) at `N_SOCKETS` = 8. | Packet memory aligned with ARCH 00 v0.9 §7.6: REASM 32 KiB, CTRL 64 KiB at the default build, `PKT_MEM_SIZE` 2 MiB. Neighbor table `L3.NBR_MAX` = `N_SOCKETS` = 8 and destination cache 2 x `N_SOCKETS` = 16 are tight (default gateway plus a handful of peers). Table SRAM still unbudgeted. | Hardware Engineer (MEM 13) to confirm table SRAM; Systems Architect on whether `NBR_MAX` should have a floor above `N_SOCKETS` |
+| OI-L3-02 | CLOSED (Systems Architect, ARCH/IFC v0.9). IF-04 v0.2 adopted (`NetStatus` 128-131, `TxStatus`, `IcmpInd`, `ctrl_class`, `lif_mcast`). IF-05 v0.2 adopted: literals, RFC 6724 ordering, requester-supplied `JobTag` (EN-L3-025). IF-06 stays functional; `L3.*` parameters are IF-18 CSRs. ARCH §5.4 uses `udp_sendto`/`udp_recvfrom`. | Closed. | — |
 | OI-L3-03 | CSR/mailbox encoding of `L3.*` parameters, counters, snapshots (EN-L3-560, 563, 565) and IF-06 payloads. | REG/MGT encode; NET defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
 | OI-L3-04 | Checksum offload split MAC vs NET. | Adopt IFC OI-IFC-09 default: RX buffer starts at L2 header (`l3_offset`); MAC reports IPv4/L4 checksum status; NET/XPT compute when status is "none"; MAC inserts checksums on TX when `csum_offload` set. | Hardware Engineer (MAC 11) confirm |
 | OI-L3-05 | Device-wide drop-reason enumeration and IF-19 event-code space (§16.1, §16.2 are NET-local proposals 0x01-0x16 and 0x2001-0x2008). | NET codes as tabled, to be mapped into MGT's space. | Host Software Interface Engineer (MGT); Verification Engineer (DFT-08) |
@@ -1215,9 +1226,9 @@ prose (not in a *Ref:*) are not listed.
 | OI-L3-13 | Setting IPv4 options / IPv6 extension headers from sockets. | Not exposed (EN-L3-075, 136). | Host Software Interface Engineer (API/SCE) |
 | OI-L3-14 | Optimistic DAD (RFC 4429) to cut boot-to-usable latency by ~1 s. | Not used (EN-L3-273). | Project Lead |
 | OI-L3-15 | DHCPv6 Reconfigure with Reconfigure Key authentication. | Ignored (EN-L3-425). | Project Lead |
-| OI-L3-16 | IF-17 `tmr` limits, kept open for the Systems Architect. `expiry_us` is u32 (~71.6 min), so long timers re-arm (EN-L3-027). NET's budget is now `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` (20 at the default). Combined with XPT (52 at N=8) this already exceeds 4 x `N_SOCKETS` = 32. Proposed shared capacity: `IF17.CAPACITY >= XPT.TMR_MAX + L3.TMR_MAX + (2 x N_TLS_SESSIONS + 4) + 8` = 92 at the v0.4 defaults (OI-TCP-04). | Formulas in EN-L3-027 / EN-TCP-420. | Systems Architect; Hardware Engineer (PLT) |
-| OI-L3-17 | Feature-tag spelling: the charter requires `FEAT_<NAME>`; ARCH 00 §2 lists `JUMBO`, `10G`, `TFO`. This file writes `FEAT_JUMBO`/`FEAT_10G` meaning the ARCH tags. | Same tags, charter spelling. | Systems Architect |
+| OI-L3-16 | CLOSED (Systems Architect, ARCH/IFC v0.9). `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` adopted. `TMR_CAP` is the sum of the per-block budgets (EN-ARCH-023, EN-IFC-030), 100 at 8/4. `expiry_us` remains u32; long timers re-arm (EN-L3-027). | Closed. | — |
+| OI-L3-17 | CLOSED (Systems Architect, ARCH/IFC v0.9). Feature-tag spelling `FEAT_<NAME>` confirmed. | Closed. | — |
 | OI-L3-18 | Multiple LIFs (VLANs): `L3.LIF_MAX` > 1 needs MAC VLAN filtering per LIF and a LIF index on IF-03. `L3.TMR_MAX` and `N_INT_CONN` grow with LIF count. | Baseline 1 LIF. | Hardware Engineer (MAC 11); Systems Architect |
-| OI-L3-19 | Trusted wall-clock time: on-device SNTP/NTS client in NET (IFC OI-IFC-10, TLS OI-TLS-05). | Not specified; NET can host an SNTP client over IF-07 (internal connection) if chosen. | Project Lead / Scott |
+| OI-L3-19 | Trusted wall-clock time: on-device SNTP/NTS client in NET (IFC OI-IFC-10 resolved as MAY, default disabled; `FEAT_SNTP`). | Not specified here; NET can host an SNTP client over IF-07 (internal connection) if `FEAT_SNTP` is on. | Project Lead / Scott |
 | OI-L3-20 | IF-04 `route_query` latency target (<= 1 us) and RTL neighbor/destination lookup structure (EN-L3-021). | Target as stated. | Hardware Engineer |
-| OI-L3-21 | Reconciliation of this draft's `N_SOCKETS` = 8 / `N_TLS_SESSIONS` = 4 defaults with ARCH 00 §7.5/§7.6, which still publish 64 / 32 (range 16-1024) and `PKT_MEM_SIZE` = 4 MiB. This draft keeps REASM 32 KiB and CTRL 96 KiB as floors. See also OI-TCP-20. | Defaults as written; range 16-1024 currently excludes 8. | Systems Architect (update ARCH §7.5/§7.6 and the published range) |
+| OI-L3-21 | CLOSED (Systems Architect, ARCH/IFC v0.9). Defaults and ranges aligned with ARCH §7.5/§7.6: `N_SOCKETS` 8 (range 4-1024), `PKT_MEM_SIZE` 2 MiB, CTRL 64 KiB, REASM 32 KiB. | Closed. | — |

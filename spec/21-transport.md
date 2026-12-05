@@ -1,6 +1,6 @@
 # 21 - Transport (TCP/UDP engine, connection table, timers, congestion control)
 
-| Module | TCP | Version | 0.4 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
+| Module | TCP | Version | 0.5 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | XPT |
 | Requirement / open-issue IDs | `EN-TCP-NNN` (TCP **and** UDP) / `OI-TCP-NN` |
 | Interfaces | Provides IF-07 `xpt_svc`; consumes IF-04, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.6 (§7 sizing, OI-ARCH-22/23); IFC 01 v0.5 (OI-IFC-05 ruling) |
-| Last updated | 2026-12-04 (v0.4: Project Lead rulings OI-TCP-08..12, 17; N_SOCKETS=8 / N_TLS_SESSIONS=4 sizing; lightweight TIME-WAIT table; NewReno default) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9; IFC 01 v0.9 (IF-07 v0.2) |
+| Last updated | 2026-12-04 (v0.5: reconciled to ARCH/IFC v0.9; FEAT_CUBIC; TMR_CAP; SOCK 878.7 KiB / 2 MiB; IF-07 v0.2 adopted) |
 
 ## 0. Conventions used in this document
 
@@ -25,12 +25,13 @@
   Nagle, delayed ACK, persist, urgent); 260-279 MSS/PMTU/PLPMTUD; 280-329 loss detection and retransmission;
   330-379 congestion control; 380-419 connection management (close, TIME-WAIT, keepalive, ICMP); 420-449 timers;
   450-499 UDP; 500-529 resource limits; 530-559 security; 560-579 counters.
-- Parameters are `TCP.NAME` / `UDP.NAME`. Capacity uses the ARCH build parameters `N_SOCKETS` (default **8**),
-  `N_TLS_SESSIONS` (default **4**) and `N_INT_CONN` (default 8), plus the XPT parameter `N_TW_ENTRIES` (default
-  4 x `N_SOCKETS` = 32). ARCH 00 v0.6 still publishes 64 / 32 and range 16-1024 (OI-TCP-20). Memory follows the
-  ARCH 00 §7.6 formula with those new defaults (§8.1); `CELL_SIZE` 256 B. 8 KiB guaranteed / 64 KiB default caps unchanged.
-- Feature tags: only ARCH-defined tags, written `FEAT_<NAME>` per the charter: `FEAT_TFO` (ARCH `TFO`), `FEAT_10G`
-  (ARCH `10G`). Tagged requirements carry the tag after the keyword.
+- Parameters are `TCP.NAME` / `UDP.NAME`. Capacity uses the ARCH build parameters `N_SOCKETS` (default 8, range 4-1024),
+  `N_TLS_SESSIONS` (default 4) and the derived `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1;
+  EN-ARCH-022), plus the XPT parameter `N_TW_ENTRIES` (default 4 x `N_SOCKETS` = 32). The retired name `TCP.INTERNAL_MAX`
+  is not used. Memory follows ARCH 00 v0.9 §7.6 exactly (§8.1): 8 KiB guaranteed / 64 KiB default caps, required SOCK
+  878.7 KiB with margin, default `PKT_MEM_SIZE` 2 MiB, default-build SOCK quota 1620 KiB, `CELL_SIZE` 256 B.
+- Feature tags: only ARCH-defined tags, written `FEAT_<NAME>` per the charter: `FEAT_TFO`, `FEAT_10G`, `FEAT_CUBIC`
+  (default off; NewReno is the default CC). Tagged requirements carry the tag after the keyword.
 - Sequence arithmetic is modulo 2^32: `a < b` means `(int32)(a - b) < 0` (RFC 9293 §3.4).
 - Pseudocode is non-executable and language-neutral (charter: no code).
 
@@ -40,12 +41,12 @@ The transport block ("TCP engine") provides:
 
 1. A TCP implementation conforming to RFC 9293 with MSS, Window Scale, SACK/D-SACK and Timestamps options;
    RTO (RFC 6298) plus RACK-TLP (RFC 8985) loss detection; NewReno (RFC 5681/6582) congestion control (mandatory
-   default) and CUBIC (RFC 9438) optional pending an ARCH feature tag (OI-TCP-19); PRR (RFC 6937); RFC 5961 and RFC 6528
+   default) and CUBIC (RFC 9438) under `FEAT_CUBIC` (default off); PRR (RFC 6937); RFC 5961 and RFC 6528
    protections; keepalive, delayed ACK, Nagle, TIME-WAIT handling.
 2. UDP (RFC 768) with RFC 8085-informed services.
 3. The connection table (TCBs, listeners, SYN cache, TIME-WAIT table), ephemeral port allocation (RFC 6056), and
    demultiplexing.
-4. The timer subsystem used by TCP (and offered to L3/TLS if ARCH decides so, OI-TCP-04).
+4. The timer subsystem used by TCP, multiplexed onto IF-17 within `XPT.TMR_MAX` (EN-TCP-420); device capacity is `TMR_CAP` (EN-ARCH-023, EN-IFC-030).
 5. IF-07 `xpt_svc`, the byte-stream and datagram service consumed by SCE (socket API), TLS and NET.
 
 TCP Fast Open (RFC 7413) is available only under `FEAT_TFO` (§12.8). Not supported (each is an open
@@ -63,7 +64,7 @@ AccECN/L4S, UDP-Lite (RFC 3828), UDP zero checksum over IPv6 (RFC 6935/6936), TC
 | D4 | RFC 5681 §3.1 | IW <= 4 SMSS (RFC 3390) | IW10 (experimental RFC 6928), approved; configurable down to RFC 5681 IW | EN-TCP-335 | Closed (OI-TCP-10) |
 | D5 | RFC 9293 §3.6 (2MSL) | TIME-WAIT always held 2MSL | Under pressure, evict a TW-table entry following RFC 6191 timestamp rules (EN-TCP-393); no-TS entries kept to 2MSL if any TS entry can be evicted instead (EN-TCP-154) | EN-TCP-393, 154 | Closed (OI-TCP-11) |
 | D6 | RFC 9293 §3.6 | FIN_WAIT_2 may persist indefinitely | Orphaned FIN_WAIT_2 freed after `TCP.FIN_WAIT2_MS` | EN-TCP-382 | - |
-| D7 | RFC 9293 §3.8.5 / RFC 6093 | Urgent data may be read out of band | Urgent data always inline (allowed by RFC 6093 §5) | EN-TCP-245 | OI-TCP-02 |
+| D7 | RFC 9293 §3.8.5 / RFC 6093 | Urgent data may be read out of band | Urgent data always inline (RFC 6093 §5); XPT does not send URG in v1 | EN-TCP-245 | Closed (OI-TCP-02) |
 | D8 | RFC 6056 §3.2 | Ephemeral range 1024-65535 recommended | 49152-65535 default with RFC 6056 Algorithm 4, configurable | EN-TCP-080, EN-TCP-081 | Closed (OI-TCP-12) |
 - **EN-TCP-002** [MUST] TCP and UDP MUST operate identically over IPv4 and IPv6 except where a requirement names a
   family (MSS defaults, checksum rules). *Ref:* RFC 9293 §3.1 (pseudo-header per IP version); RFC 8200 §8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
@@ -116,9 +117,10 @@ Detailed in spec/20-network-layer.md §3.2. XPT obligations:
   checked, and MUST discard and count segments with a bad checksum; on TX, XPT computes the checksum or sets
   `csum_offload` (OI-IFC-09 decides who computes). *Ref:* RFC 9293 §3.1; RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 
-### 3.2 IF-07 xpt_svc (provided; owner XPT) - detailed definition
+### 3.2 IF-07 xpt_svc (provided; owner XPT) - detailed definition (IF-07 v0.2, adopted in IFC 01 v0.9)
 
-The op/post/event names are exactly those of IFC 01 IF-07 v0.1. Previously used provisional names map as:
+The op/post/event names, types, flag bits, owner-range codes and rulings below are those of IFC 01 IF-07 v0.2,
+adopted from this module. Previously used provisional names map as:
 `tsi_open`=`open`, `tsi_accept`=`accept`, `tsi_send`=`send`, `tsi_recv`=`recv`, `tsi_recv_done`=`recv_done`,
 `tsi_shutdown`=`shutdown`, `tsi_close`=`close`, `tsi_abort`=`abort`, `tsi_status`=`status`, `tsi_setopt`=`setopt`;
 "TSI" denotes the TCP part and "UDI" the UDP part of IF-07.
@@ -135,10 +137,11 @@ type TsiOpenReq struct {
   u16 rsvd1;
   u32 sndbuf; u32 rcvbuf;   // per-socket caps; 0 => TCP.SNDBUF_DEFAULT / TCP.RCVBUF_DEFAULT (§8.1)
   bits<32> flags;           // bit0 NODELAY, bit1 KEEPALIVE, bit2 REUSEADDR, bit3 ECN, bit4 LINGER0,
-                            // bit5 NO_SACK, bit6 NO_TS, bit7 NO_WS (test), bit8 TFO (FEAT_TFO), others rsvd
+                            // bit5 NO_SACK, bit6 NO_TS, bit7 NO_WS (conformance options, not test-mode),
+                            // bit8 TFO (FEAT_TFO), others rsvd (MUST be zero)
   u32 user_timeout_ms;      // R2 for data; 0 => TCP.R2_MS
-  u32 owner_ctx;            // opaque, echoed in every tsi_event (e.g. TLS session index) - proposed IF-07 v0.2 (OI-TCP-02)
-  BufChain early_data;      // FEAT_TFO only: data to send with SYN; len 0 otherwise - proposed v0.2
+  u32 owner_ctx;            // opaque, echoed in every tsi_event (adopted, IF-07 v0.2)
+  BufChain early_data;      // FEAT_TFO and ACTIVE only: sent with the SYN; empty otherwise (EN-TCP-026)
 }
 // send/recv flags: bit0 PUSH, bit1 MORE (cork); recv out flags: bit0 FIN_REACHED, bit1 URG_MARK
 type TsiEv enum u8 { CONNECTED=0, INCOMING=1, DATA_AVAILABLE=2, SEND_SPACE=3, PEER_FIN=4, CLOSED=5, RESET=6,
@@ -169,9 +172,8 @@ Error mapping (used in op responses and `tsi_event.reason`):
 | Op on wrong state (e.g. recv on listener) | `ST_INVAL` / `ST_NOT_CONN` |
 | Device/XPT reset with op outstanding | `ST_ABORTED` (EN-IFC-012) |
 
-Latency (EN-IFC-017): data ops `send`/`recv`/`recv_done` bounded by fast-path latency (TBD with HW, target < 2 us);
-control ops `open`/`close`/`accept`/`setopt`/`status` bounded by firmware latency (target < 100 us); `open` ACTIVE
-responds when the SYN is sent (connection result arrives as `CONNECTED`/`ERROR` event), not when established.
+Latency is a tightening of the IFC 01 §3.8 classes (EN-IFC-017) and is stated as EN-TCP-023..025.
+
 
 - **EN-TCP-005** [MUST] IF-07 MUST provide the functional equivalents of RFC 9293 OPEN (active/passive), SEND,
   RECEIVE, CLOSE, ABORT and STATUS, and asynchronous error reporting, as the ops above. *Ref:* RFC 9293 §3.9.1; RFC 1122 §4.2.4.1. *Verify:* T (wire-level conformance scenario for the cited clause).
@@ -197,6 +199,21 @@ responds when the SYN is sent (connection result arrives as `CONNECTED`/`ERROR` 
   data of the same connection. *Ref:* IFC 01 EN-IFC-019, IF-07; design. *Verify:* T (counter/IF-19 record check).
 - **EN-TCP-019** [MUST] Per-connection credits MUST be independent: a consumer that does not `recv` or `recv_done` on
   one connection MUST NOT block IF-07 traffic of other connections. *Ref:* IFC 01 EN-IFC-020; ARCH 00 EN-ARCH-010. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-023** [MUST] The IF-07 data operations `send`, `recv`, `recv_done`, `udp_sendto` and `udp_recvfrom` MUST
+  complete (return to the caller) within `TCP.IF07_DATA_US` (default 2 us) of being issued, measured at the IF-07
+  boundary, in the established/open state with buffers available (not including time blocked on `ST_AGAIN` or cell
+  allocation). This tightens the IFC `FW_FAST` class (10 us). *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.2 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of 10,000 established-state data ops under line-rate load; the 99.9th percentile and the maximum are <= `TCP.IF07_DATA_US`.
+- **EN-TCP-024** [MUST] The IF-07 control operations `open` (the call itself), `accept`, `close`, `setopt`, `status`,
+  `shutdown`, `abort`, `udp_open`, `udp_connect`, `udp_join`, `udp_leave` and `udp_close` MUST complete within
+  `TCP.IF07_CTRL_US` (default 100 us) of being issued, measured at the IF-07 boundary, when the operation is a local
+  control action (not including the protocol exchange that an active `open` only starts). This tightens the IFC
+  `FW_TASK` class (1 ms). *Ref:* IFC 01 EN-IFC-017, §3.8, IF-07 v0.2 ruling (6). *Verify:* BLK: an IF-07 monitor timestamps issue and completion of each named control op in a scripted open/setopt/status/close cycle; maximum <= `TCP.IF07_CTRL_US`.
+- **EN-TCP-025** [MUST] `open` ACTIVE MUST return once the SYN has been queued for transmission, or immediately on a
+  local error; the connection result MUST be delivered later as a `CONNECTED` or `ERROR` event. Time from `open` to
+  that event is class `BOUNDED_TO` (the user timeout or `TCP.SYN_R2_MS`). *Ref:* RFC 9293 §3.9.1 (OPEN returns before establishment); IFC 01 §3.8 `BOUNDED_TO`; IF-07 v0.2 ruling (6). *Verify:* T + BLK: `open` ACTIVE returns before the SYN-ACK; `CONNECTED` follows the handshake, or `ERROR` follows R2, within `TCP.SYN_R2_MS`.
+- **EN-TCP-026** [MUST] `early_data` is accepted only on an ACTIVE `open` with `FEAT_TFO` on and flag bit8 (TFO) set;
+  otherwise a non-empty chain MUST be rejected with `ST_UNSUPP`. On any failed `open` the chain MUST be returned to
+  the requester (EN-IFC-011). *Ref:* IFC 01 IF-07 v0.2 ruling (1); RFC 7413 §4; EN-TCP-410..412. *Verify:* T: `early_data` without `FEAT_TFO` or without the TFO flag, and on a PASSIVE `open`, returns `ST_UNSUPP` and the caller still holds the chain.
 
 ### 3.3 TCP-to-TLS boundary (IF-07 with owner = TLS; Security Engineer to confirm)
 
@@ -236,7 +253,9 @@ TLS 1.3 runs on-device above TCP (ARCH D-06). Per IFC 01 OI-IFC-05 (arbitrated):
 ### 3.4 IF-07 UDP part (UDI)
 
 Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_leave`, `udp_close`, event
-`udp_event`, all with `ConnId` endpoints, exactly as IFC 01 IF-07. Detail in §14.
+`udp_event`, all with `ConnId` endpoints, exactly as IFC 01 IF-07 v0.2. `udp_open` and `udp_event` carry `owner`
+and `owner_ctx` like TCP (NET internal DNS/DHCP/SNTP endpoints are IF-07 consumers). Flag bit2 is `REUSEADDR` with
+the same BSD rules as EN-TCP-062. Detail in §14.
 
 ### 3.5 Platform interfaces consumed
 
@@ -263,15 +282,15 @@ Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_le
 
 | Object | Count parameter | Proposed default | Contents |
 |---|---|---|---|
-| Connection-table entry (host-visible) | `N_SOCKETS` (ARCH 00 §7.5) | 8 (ARCH v0.6 still prints 64, range 16-1024; OI-TCP-20) | any TCP listener, TCP connection (full TCB) or UDP endpoint, any mix |
-| Internal entries (owner = NET) | `N_INT_CONN` (ARCH 00 §7.5) | 8 | reserved, buffers from CTRL, never usable by SCE/TLS (EN-L3-503) |
+| Connection-table entry (host-visible) | `N_SOCKETS` (ARCH 00 §7.5) | 8 (range 4-1024) | any TCP listener, TCP connection (full TCB) or UDP endpoint, any mix |
+| Internal entries (owner = NET) | `N_INT_CONN` (derived, EN-ARCH-022) | 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (= 8 in v1) | reserved, buffers from CTRL, never usable by SCE/TLS (EN-L3-503) |
 | Listener | (counts against `N_SOCKETS`) | - | local addr/port, backlog, accept queue of ConnIds |
 | SYN cache entry | `TCP.SYNCACHE_MAX` | 2 x `N_SOCKETS` | compact embryonic state, §4.4 (not a socket) |
 | TIME-WAIT entry | `N_TW_ENTRIES` (`TCP.TW_MAX` is the same parameter) | 4 x `N_SOCKETS` (= 32 at the default) | lightweight, §12.3 (never a socket slot) |
 
 - **EN-TCP-050** [MUST] The connection table MUST be bounded by the parameters above; values are build-time maxima
-  derived from `N_SOCKETS` that MGT may lower at runtime. Scaling `N_SOCKETS` (including the v0.4 default of 8, pending
-  the ARCH range update in OI-TCP-20) MUST NOT change any interface. Connections accepted but not yet `accept`ed count against `N_SOCKETS`. *Ref:* ARCH 00 §2, §7.5 (`N_SOCKETS`); design. *Verify:* T (wire-level conformance scenario for the cited clause).
+  derived from `N_SOCKETS` that MGT may lower at runtime. Scaling `N_SOCKETS` within the ARCH range 4-1024 MUST NOT
+  change any interface. Connections accepted but not yet `accept`ed count against `N_SOCKETS`. *Ref:* ARCH 00 §2, §7.5 (`N_SOCKETS`); design. *Verify:* T: `open` of `N_SOCKETS` + 1 host sockets returns `ST_LIMIT`; accepted-but-not-accepted connections count against the bound.
 
 ### 4.2 TCB contents (logical)
 
@@ -283,7 +302,7 @@ Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_le
 | Options | snd_mss, rcv_mss, snd_wscale, rcv_wscale, sack_ok, ts_ok, TS.Recent, TS.Recent.Age, ts_offset, ecn_ok |
 | RTT | SRTT, RTTVAR, RTO, rtt_min (windowed, for RACK), backoff count, Karn state |
 | Loss detection | RACK.xmit_ts, RACK.end_seq, RACK.rtt, RACK.reo_wnd_mult, RACK.dsack_round, TLP.end_seq, TLP.is_retrans, sack scoreboard |
-| CC | algo id, cwnd, ssthresh, recovery_point, prr_delivered, prr_out, recover_fs, HyStart++ state; CUBIC state (W_max, K, epoch_start, W_est, cwnd_prior) only if CUBIC is compiled in (OI-TCP-19) |
+| CC | algo id, cwnd, ssthresh, recovery_point, prr_delivered, prr_out, recover_fs, HyStart++ state; CUBIC state (W_max, K, epoch_start, W_est, cwnd_prior) only in `FEAT_CUBIC` builds |
 | Buffers | send buffer chain + per-segment metadata (seq, len, xmit_ts, flags LOST/SACKED/RETRANS), receive buffer, out-of-order queue |
 | Timers | 3 timer slots (§13): RTX-class, DELACK, LONG-class |
 | Misc | keepalive cfg, user timeout, linger, error, flags (NODELAY, CORK, FIN_PENDING), counters |
@@ -308,8 +327,11 @@ tcp_demux(seg, lif):
   bucket collisions; worst-case chain length MUST be bounded (`TCP.BUCKET_DEPTH_MAX`, default 8; insertion beyond it
   fails as table-full). Algorithm choice (Toeplitz, SipHash or other) is delegated to HW/SEC (OI-TCP-05). *Ref:* RFC 4987 §2 (state-exhaustion attacks); design. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-TCP-062** [MUST] Two connection-table entries MUST NOT share the same (zone, local address, local port, remote
-  address, remote port); a listener `open` on an address/port already held by another listener MUST fail with
-  `ST_ADDR_IN_USE` unless REUSEADDR semantics defined by SCE/API apply (OI-TCP-02). *Ref:* RFC 9293 §3.4 (connection = socket pair), §3.9.1 (OPEN). *Verify:* T: attempt duplicate 4-tuple active open (rejected) and duplicate listener bind (`ST_ADDR_IN_USE`); accepted connections on one listener share the local pair.
+  address, remote port). A bind of an in-use (address, port) — listener or active — MUST fail with `ST_ADDR_IN_USE`
+  unless BSD `REUSEADDR` rules, enforced by XPT, allow it: either every conflicting entry is in TIME-WAIT, or all
+  conflicting entries and the new one are non-listening and were opened with flag bit2 (`REUSEADDR`) set. A second
+  listener on an address/port already held by a listener MUST fail with `ST_ADDR_IN_USE` even if both set the flag.
+  XPT is the authority; SCE MAY pre-check at bind but MUST NOT be more permissive. *Ref:* RFC 9293 §3.4, §3.9.1; IFC 01 IF-07 v0.2 ruling (3); SCE EN-SCE-015. *Verify:* T: duplicate listener bind fails; two non-listening `REUSEADDR` binds of the same local pair succeed; a bind against a TIME-WAIT 4-tuple succeeds; without the flag, a bind against TIME-WAIT or an in-use pair returns `ST_ADDR_IN_USE`.
 
 ### 4.4 SYN cache and SYN cookies
 
@@ -571,33 +593,35 @@ ISN = M + F(localip, localport, remoteip, remoteport, isn_secret)      // RFC 65
 
 ### 8.1 Buffers and windows
 
-Packet memory is shared (ARCH 00 §7.2, §7.6; OI-ARCH-22 adopted: 8 KiB guaranteed + 64 KiB default cap). ARCH 00 v0.6
-§7.6 has **not** yet been updated for `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4 (OI-TCP-20); the numbers below are
-derived from that section's formula with the new defaults, 1 GbE and `RTT_d` = 2 ms. Symbols as in ARCH 00 §7.6:
-`N`, `T`, `R` = 125,000,000 B/s, `K` = 1.25, `eta_t` = 0.95, `eta_r` = 0.90, `S_snd` = `S_rcv` = 8192,
-`CEIL_CELL(L_rec)` = 16,896 B, `m` = 10%.
+Packet memory is shared (ARCH 00 v0.9 §7.2, §7.6; OI-ARCH-22 adopted: 8 KiB guaranteed + 64 KiB default cap). The
+numbers below follow ARCH 00 §7.6 exactly, for the default build (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4,
+`N_INT_CONN` = 8, 1 GbE, `RTT_d` = 2 ms). Symbols as in that section: `R` = 125,000,000 B/s, `K` = 1.25,
+`eta_t` = 0.95, `eta_r` = 0.90, `S_snd` = `S_rcv` = 8192, `CEIL_CELL(L_rec)` = 16,896 B, `m` = 10%. Components
+are rounded to the nearest byte as in ARCH.
 
 ```
 BDP        = R x RTT_d                                                    // 250,000 B
-M_sock_min = N x (S_snd/eta_t + S_rcv/eta_r)                              // 8 x 17,725 = 141,800 B
-M_sock_el  = BDP x K / eta_t  +  BDP x K / eta_r                          // 676,169 B (independent of N)
-M_sock     = M_sock_min + M_sock_el                                       // 817,969 B
-M_tls      = T x 2 x CEIL_CELL(L_rec)                                     // 4 x 2 x 16,896 = 135,168 B
-M_fixed    = M_rxi + M_tx + M_reasm + M_ctrl                              // 393,216 B (unchanged; N_INT_CONN = 8)
-PKT_MEM    >= (1+m) x (M_sock + M_tls + M_fixed)                          // 1,480,988 B = 1.41 MiB
+M_sock_min = N x (S_snd/eta_t + S_rcv/eta_r)                              // 8 x 17,725.38 -> 141,803 B
+M_sock_el  = BDP x K / eta_t  +  BDP x K / eta_r                          // 676,170 B
+M_sock     = M_sock_min + M_sock_el                                       // 817,973 B (798.8 KiB)
+           x (1+m)                                                        // 878.7 KiB required SOCK with margin
+M_tls      = T x 2 x CEIL_CELL(L_rec)                                     // 135,168 B
+M_tx       = 64 KiB + 1 KiB x N                                           // 73,728 B
+M_ctrl     = max(32 KiB, 16 KiB + 0.75 KiB x N) + 4 KiB x I               // 65,536 B
+M_fixed    = M_rxi + M_tx + M_reasm + M_ctrl                              // 303,104 B
+PKT_MEM    >= (1+m) x (M_sock + M_tls + M_fixed)                          // 1,381,869 B = 1.32 MiB
 ```
 
-The smallest power-of-two tier that holds 1.41 MiB is **2 MiB** (proposed `PKT_MEM_SIZE`, pending ARCH). If that tier
-is chosen and the other pool quotas stay at their §7.6 floors except `TLS_REC` = 132 KiB, the residual SOCK quota is
-2048 - (128+32+128+96+132) = **1532 KiB**. This draft sets `TCP.MEM_POOL_BYTES` to 900 KiB (M_sock with the 10% margin,
-rounded up) as the *required* SOCK quota; the residual in a 2 MiB (or leftover 4 MiB) device may be larger.
+Default `PKT_MEM_SIZE` = **2 MiB**. With the Section 7.2 quotas, SOCK = 2048 - (128 + 32 + 72 + 132 + 64) = **1620 KiB**
+(the slack of the 2 MiB macro is given to SOCK). The required SOCK quota is 878.7 KiB with margin; `TCP.MEM_POOL_BYTES`
+is the SOCK pool size of the build (1620 KiB at the default).
 
-| Parameter | Default build (1 GbE, N=8, T=4) | `FEAT_10G` build | Meaning |
+| Parameter | Default build (1 GbE, N=8, T=4, `PKT_MEM_SIZE` 2 MiB) | `FEAT_10G` build | Meaning |
 |---|---|---|---|
 | `TCP.SNDBUF_MIN` / `TCP.RCVBUF_MIN` | 8 KiB / 8 KiB (ARCH `S_snd`, `S_rcv`) | 8 KiB / 8 KiB | guaranteed, reserved at socket creation (EN-TCP-206) |
 | `TCP.SNDBUF_DEFAULT` / `TCP.RCVBUF_DEFAULT` | 64 KiB / 64 KiB | 256 KiB / 256 KiB | per-socket cap when `open` passes 0 |
 | `TCP.SNDBUF_MAX` / `TCP.RCVBUF_MAX` | 256 KiB / 256 KiB | 2 MiB / 2 MiB | largest cap `open`/`setopt` may request |
-| `TCP.MEM_POOL_BYTES` | 900 KiB required (formula); 1532 KiB residual if `PKT_MEM_SIZE` = 2 MiB | per MEM build table | SOCK = `M_sock_min` + `M_sock_el` (see formula); pending ARCH §7.6 (OI-TCP-20) |
+| `TCP.MEM_POOL_BYTES` | 1620 KiB (SOCK quota); required minimum 878.7 KiB with margin | per MEM build table (ARCH §7.6: 9.56 MiB at 8/4) | SOCK = residual of `PKT_MEM_SIZE` after the other pools |
 | `TCP.MEM_PRESSURE_LO` / `_HI` | 75% / 95% of the elastic part | same | §15.2 |
 | Resulting `rcv_wscale` (EN-TCP-182) | 3 | 6 | from `TCP.RCVBUF_MAX` |
 
@@ -667,9 +691,9 @@ rounded up) as the *required* SOCK quota; the residual in a 2 MiB (or leftover 4
 ### 8.6 Urgent data
 
 - **EN-TCP-245** [MUST] TCP MUST accept urgent pointers of any length and MUST interpret SEG.UP as pointing to the
-  octet following the urgent data. Urgent data is delivered inline (never out of band); TSI reports the urgent mark
-  as `TsiInfo.urg_offset` and the `URG_MARK` recv flag. TCP MUST NOT send urgent data on TLS sockets; on plain sockets sending URG is
-  supported only if SCE/API exposes it (OI-TCP-02). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4. *Verify:* T (wire-level conformance scenario for the cited clause).
+  octet following the urgent data. Urgent data MUST be delivered inline (never out of band); `recv` reports the mark
+  with the `URG_MARK` flag and `TsiInfo.urg_offset`. XPT MUST NOT send urgent data in v1 (there is no `send` flag for
+  it). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4; IFC 01 IF-07 v0.2 ruling (4). *Verify:* T: a peer segment with URG is delivered in order with `URG_MARK` set and `urg_offset` equal to the urgent pointer; no IF-07 `send` flag produces a URG segment.
 
 ## 9. MSS, PMTU and PLPMTUD
 
@@ -786,10 +810,8 @@ on PTO expiry:                                             // RFC 8985 §7.3
 ### 11.1 Framework and hardware/firmware split
 
 Congestion control is per connection, selected at `open` (`cc_algo`). NewReno is mandatory and is the default
-(`TCP.CC_DEFAULT` = NewReno; `CcAlgo` value `CC_NEWRENO`). CUBIC is optional and is not present in the default build;
-it may be compiled in only after the architect defines a feature tag (proposed name `FEAT_CUBIC`, not yet in ARCH 00;
-OI-TCP-19). Until that tag exists this section specifies CUBIC behavior so a tagged requirement can be added without a
-rewrite. Module interface (internal to XPT, not an IFC interface):
+(`TCP.CC_DEFAULT` = NewReno; `CcAlgo` value `CC_NEWRENO`). CUBIC is present only in builds with `FEAT_CUBIC` (ARCH 00
+§2, default off). Module interface (internal to XPT, not an IFC interface):
 
 ```
 cc_init(tcb)                         // cwnd = IW, ssthresh = TCP.SSTHRESH_INIT (infinite)
@@ -855,13 +877,12 @@ in CA, per firmware update (EN-TCP-331):
 
 - **EN-TCP-345** [MUST] NewReno MUST follow RFC 5681 §3 and RFC 6582 §3.2 (including the "recover" variable and
   partial-ACK retransmission when SACK is not in use). *Ref:* RFC 5681 §3; RFC 6582 §3.2. *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-TCP-346** [MUST] If CUBIC is implemented (only after an ARCH feature tag is defined, proposed `FEAT_CUBIC`,
-  OI-TCP-19), it MUST implement the window increase function, Reno-friendly region, concave/convex regions,
-  multiplicative decrease with beta_cubic = 0.7, fast convergence, timeout behavior and spurious-event undo of
-  RFC 9438. *Ref:* RFC 9438 §4.1-§4.9. *Verify:* T (CUBIC-enabled builds): RFC 9438 traces; default-build: this requirement is vacuously satisfied and EN-TCP-348 applies.
-- **EN-TCP-347** [MUST] If CUBIC is implemented, fast convergence MUST be enabled by default (`TCP.CUBIC_FAST_CONV` = on). *Ref:* RFC 9438 §4.7. *Verify:* T (CUBIC-enabled builds): W_max reduced on a second, smaller loss epoch.
-- **EN-TCP-348** [MUST] An `open` or `setopt` that requests CUBIC (`CcAlgo` = `CC_CUBIC`) MUST fail with `ST_UNSUPP` unless
-  CUBIC is compiled into that build. *Ref:* IFC 01 ST_UNSUPP; design (OI-TCP-19). *Verify:* T (default build): `open` with `cc_algo=CC_CUBIC` returns `ST_UNSUPP` and no TCB is allocated.
+- **EN-TCP-346** [MUST] [FEAT_CUBIC] CUBIC MUST implement the window increase function, Reno-friendly region,
+  concave/convex regions, multiplicative decrease with beta_cubic = 0.7, fast convergence, timeout behavior and
+  spurious-event undo of RFC 9438. *Ref:* RFC 9438 §4.1-§4.9; ARCH 00 `FEAT_CUBIC`. *Verify:* T (`FEAT_CUBIC` builds): RFC 9438 window traces.
+- **EN-TCP-347** [MUST] [FEAT_CUBIC] Fast convergence MUST be enabled by default (`TCP.CUBIC_FAST_CONV` = on). *Ref:* RFC 9438 §4.7; ARCH 00 `FEAT_CUBIC`. *Verify:* T (`FEAT_CUBIC` builds): W_max is reduced on a second, smaller loss epoch.
+- **EN-TCP-348** [MUST] An `open` or `setopt` that requests CUBIC (`CcAlgo` = `CC_CUBIC`) MUST fail with `ST_UNSUPP`
+  when the build excludes `FEAT_CUBIC`, and MUST NOT allocate a TCB in that case. *Ref:* IFC 01 IF-07 v0.2 ruling (2); ARCH 00 `FEAT_CUBIC`. *Verify:* T (default build, `FEAT_CUBIC` off): `open` with `cc_algo=CC_CUBIC` returns `ST_UNSUPP` and no TCB is allocated. T (`FEAT_CUBIC` on): the same `open` succeeds and `TsiInfo.cc_algo` is CUBIC.
 
 ### 11.4 Loss recovery sending: PRR
 
@@ -874,8 +895,8 @@ in CA, per firmware update (EN-TCP-331):
 - **EN-TCP-355** [MUST] When ECN has been negotiated (EN-TCP-188), XPT MUST set ECT(0) on data segments (not on SYN, pure
   ACKs, retransmissions or window probes), echo CE with ECE until CWR is received, and treat ECE as a congestion event
   once per RTT (`cc_on_ecn_ce`) with CWR set on the next data segment. *Ref:* RFC 3168 §6.1.1-§6.1.5; RFC 8311 §4.1. *Verify:* T (counter/IF-19 record check).
-- **EN-TCP-357** [MAY] If CUBIC is implemented, it MAY use beta = 0.85 for ECE-triggered reductions (ABE,
-  `TCP.CUBIC_ABE`, default off). *Ref:* RFC 8511 §3. *Verify:* T (CUBIC-enabled builds, ABE on): ECE reduces cwnd by 0.15 rather than 0.3.
+- **EN-TCP-357** [MAY] [FEAT_CUBIC] CUBIC MAY use beta = 0.85 for ECE-triggered reductions (ABE, `TCP.CUBIC_ABE`,
+  default off). *Ref:* RFC 8511 §3; ARCH 00 `FEAT_CUBIC`. *Verify:* T (`FEAT_CUBIC` builds, ABE on): ECE reduces cwnd by 0.15 rather than 0.3.
 
 ## 12. Connection management
 
@@ -976,7 +997,7 @@ Applies only when `FEAT_TFO` (ARCH tag `TFO`) is enabled. Answers OI-ARCH-17: TL
 
 - **EN-TCP-410** [MAY] [FEAT_TFO] XPT MAY implement the RFC 7413 client and server; server-side TFO is off by default
   (`TCP.TFO_SERVER` = off). *Ref:* RFC 7413 §4; ARCH 00 §2 (`TFO`). *Verify:* T (wire-level conformance scenario for the cited clause).
-- **EN-TCP-411** [MUST] [TFO] SYN data MUST NOT be passed to a TLS owner unless TLS requested TFO (`flags.TFO`), so
+- **EN-TCP-411** [MUST] [FEAT_TFO] SYN data MUST NOT be passed to a TLS owner unless TLS requested TFO (`flags.TFO`), so
   that 0-RTT replay considerations stay with TLS. Server-side TFO MUST be off by default. *Ref:* RFC 7413 §6.3 (idempotency); RFC 8446 §8 (0-RTT replay); design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-412** [MUST] [FEAT_TFO] When TFO is implemented: server cookies MUST be AES-128(key, client IP) truncated to
   8 bytes (or a SEC-approved PRF, OI-TCP-05) with a rotatable key from IF-12; SYN data MUST be delivered to the owner
@@ -985,9 +1006,9 @@ Applies only when `FEAT_TFO` (ARCH tag `TFO`) is enabled. Answers OI-ARCH-17: TL
 
 ## 13. Timer subsystem
 
-XPT builds its timers on PLT IF-17 (`arm`, `cancel`, `expire`, `now`; 10 us granularity baseline). The current IFC
-capacity of 4 x `N_SOCKETS` is **not sufficient** at `N_SOCKETS` = 8 (32 timers; XPT alone needs 52). Counts are
-formulas of the capacity parameters (OI-TCP-04, proposed IF-17 capacity below). XPT multiplexes all per-connection
+XPT builds its timers on PLT IF-17 (`arm`, `cancel`, `expire`, `now`; 10 us granularity baseline). Capacity is the
+derived `TMR_CAP` (ARCH EN-ARCH-023, IFC EN-IFC-030), the sum of per-block budgets; XPT's term is `XPT.TMR_MAX` below.
+`expiry_us` remains u32 (~71.6 min); longer deadlines re-arm (EN-TCP-423). XPT multiplexes all per-connection
 deadlines onto **three slots per TCB** (and per internal connection) plus a few **class timers**:
 
 | Slot / class | Multiplexed deadlines (earliest wins) | Typical range |
@@ -1002,13 +1023,10 @@ deadlines onto **three slots per TCB** (and per internal connection) plus a few 
 - **EN-TCP-420** [MUST] XPT MUST NOT have more than `XPT.TMR_MAX` = 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 IF-17 timers
   armed at any time: three per-entry slots plus four class timers (SYN-cache list, TIME-WAIT list, UDP/misc, spare).
   `N_TW_ENTRIES` does not add per-entry timers: the TIME-WAIT class uses one IF-17 timer and an expiry-ordered list
-  (a restarted 2MSL is a re-insert at the tail, EN-TCP-391). At the v0.4 defaults this is 3 x (8 + 8) + 4 = 52.
-  Together with `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` (20 at `LIF_MAX` = 1, EN-L3-027) this already exceeds 4 x
-  `N_SOCKETS` = 32. Proposed IF-17 capacity (for the Systems Architect, OI-TCP-04):
-  `IF17.CAPACITY >= XPT.TMR_MAX + L3.TMR_MAX + (2 x N_TLS_SESSIONS + 4) + 8`
-  (= 52 + 20 + 12 + 8 = 92 at the v0.4 defaults). A closed form with modest headroom is
-  `4 x (N_SOCKETS + N_INT_CONN) + 2 x N_TLS_SESSIONS + 32` = 104. The term `(2 x N_TLS_SESSIONS + 4)` is a proposal
-  for TLS (TLS 30 confirms); `+ 8` covers SCE/MGT and slack. *Ref:* IFC 01 IF-17; design (OI-TCP-04). *Verify:* BLK: IF-17 monitor records the maximum concurrently armed XPT timers during the VER ST-03 stress run; must be <= `XPT.TMR_MAX`.
+  (a restarted 2MSL is a re-insert at the tail, EN-TCP-391). At the default build this is 3 x (8 + 8) + 4 = 52.
+  Device-wide capacity is `TMR_CAP` = `TMR_XPT` + `TMR_NET` + `TMR_TLS` + `TMR_SCE` + `TMR_MGT` + `TMR_SPARE` with
+  `TMR_TLS` = 2 x `N_TLS_SESSIONS` + 4, `TMR_SCE` = 4, `TMR_MGT` = 8, `TMR_SPARE` = 4 and `TMR_NET` = `L3.TMR_MAX`
+  (EN-L3-027), giving 100 at the 8/4 default and 324 at 64/32 (ARCH 00 §7.5). *Ref:* ARCH 00 EN-ARCH-023; IFC 01 EN-IFC-030, IF-17; design. *Verify:* BLK: IF-17 monitor records the maximum concurrently armed XPT timers during the VER ST-03 stress run; must be <= `XPT.TMR_MAX`; device total <= `TMR_CAP`.
 - **EN-TCP-421** [MUST] Timer expiry MUST never fire earlier than the deadline; it MAY fire late by at most one IF-17
   granularity plus processing latency (`TCP.TMR_SLACK_US`, TBD, target 100 us). *Ref:* RFC 6298 §4 (granularity); RFC 8985 §8 (timer accuracy for RACK/TLP); design. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-422** [MUST] Re-arming a slot MUST cancel the previous IF-17 timer; an `expire` racing a `cancel` MUST be
@@ -1060,18 +1078,18 @@ deadlines onto **three slots per TCB** (and per internal connection) plus a few 
 
 | Parameter | Baseline default | Kind | Exhaustion behavior | Req |
 |---|---|---|---|---|
-| `N_SOCKETS` (ARCH) | 8 (ARCH v0.6 still prints 64, range 16-1024; OI-TCP-20) | build | `open`/`udp_open` -> `ST_LIMIT`; passive: SYN dropped (or RST, `TCP.SYN_OVERFLOW`) | EN-TCP-050, EN-TCP-075 |
-| `N_INT_CONN` (ARCH) | 8 | build | NET-internal only; NET reports `ST_LIMIT` to its client | EN-TCP-050 |
+| `N_SOCKETS` (ARCH) | 8 (range 4-1024) | build | `open`/`udp_open` -> `ST_LIMIT`; passive: SYN dropped (or RST, `TCP.SYN_OVERFLOW`) | EN-TCP-050, EN-TCP-075 |
+| `N_INT_CONN` (derived, EN-ARCH-022) | 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (= 8 in v1) | build | NET-internal only; NET reports `ST_LIMIT` to its client | EN-TCP-050 |
 | `TCP.SYNCACHE_MAX` | 2 x `N_SOCKETS` | build | switch to SYN cookies (AUTO) or drop SYN | EN-TCP-071 |
 | `TCP.SYNCACHE_PER_LISTENER` | `N_SOCKETS` | runtime | cookies for that listener | EN-TCP-071 |
 | `TCP.BACKLOG_MAX` | 8 | runtime | ACK discarded, SYN-cache entry kept (or RST) | EN-TCP-075 |
 | `N_TW_ENTRIES` (`TCP.TW_MAX`) | 4 x `N_SOCKETS` (= 32) | build | evict per EN-TCP-393 (RFC 6191 rules), IF-19 WARN | EN-TCP-393, EN-TCP-394 |
 | Ephemeral ports | 49152-65535 (16384) | runtime | `ST_XPT_ADDR_NOT_AVAIL` | EN-TCP-082 |
 | `TCP.OOO_SEGS_MAX` | 32 per connection | build | drop the out-of-order segment with highest sequence (keeps the gap-filling ones) | EN-TCP-113 |
-| SOCK pool (IF-16) | `TCP.MEM_POOL_BYTES` = 900 KiB required (1532 KiB residual at proposed 2 MiB `PKT_MEM_SIZE`; OI-TCP-20) | build | §15.2 pressure states; guaranteed minimum per socket (EN-TCP-206) | EN-TCP-502, EN-TCP-206 |
+| SOCK pool (IF-16) | `TCP.MEM_POOL_BYTES` = 1620 KiB (required minimum 878.7 KiB with margin, ARCH §7.6) | build | §15.2 pressure states; guaranteed minimum per socket (EN-TCP-206) | EN-TCP-502, EN-TCP-206 |
 | CTRL pool (IF-16) | reserved by PBM | build | never exhausted by XPT data traffic (EN-ARCH-009) | EN-TCP-014 |
 | UDP RX queue | 16 KiB / 32 datagrams per endpoint | runtime | drop arriving datagram, count | EN-TCP-454 |
-| IF-17 timers (`XPT.TMR_MAX`) | 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 (= 52) | build | cannot exhaust by construction (fixed slots) | EN-TCP-420 |
+| IF-17 timers (`XPT.TMR_MAX` / `TMR_CAP`) | 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 (= 52); `TMR_CAP` = 100 at 8/4 | build | cannot exhaust by construction (fixed slots) | EN-TCP-420 |
 | `TCP.BUCKET_DEPTH_MAX` | 8 | build | insertion fails as `ST_LIMIT`; SYN dropped | EN-TCP-061 |
 
 - **EN-TCP-500** [MUST] Every XPT table, queue and buffer use MUST be bounded by a parameter in §15.1, and XPT MUST NOT
@@ -1180,7 +1198,7 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
 
 ## 18. RFC traceability matrix
 
-Generated from the *Ref:* fields of every requirement in this file (179 requirements: 161 MUST, 11 SHOULD, 6 MAY,
+Generated from the *Ref:* fields of every requirement in this file (183 requirements: 165 MUST, 11 SHOULD, 6 MAY,
 1 DELETED). Numbers are shown without the `EN-TCP-` prefix. RFC 9293 is additionally the umbrella reference of
 EN-TCP-001 (with the deviation table).
 
@@ -1231,7 +1249,7 @@ EN-TCP-001 (with the deviation table).
 | RFC 6928 | 335 |
 | RFC 6937 | 292, 350 |
 | RFC 7323 | 110, 152, 153, 155, 182, 185, 186, 187, 210, 214, 283, 390, 424, 534 |
-| RFC 7413 | 410, 411, 412 |
+| RFC 7413 | 026, 410, 411, 412 |
 | RFC 7661 | 338, 339 |
 | RFC 8085 | 264, 454, 455, 456, 457, 458, 459 |
 | RFC 8200 | 002, 015, 260, 451, 455 |
@@ -1242,14 +1260,14 @@ EN-TCP-001 (with the deviation table).
 | RFC 8899 | 263, 456 |
 | RFC 8961 | 281 |
 | RFC 8985 | 184, 290, 291, 292, 293, 294, 351, 421, 424 |
-| RFC 9293 | 001, 002, 014, 015, 005, 006, 007, 008, 009, 010, 011, 013, 021, 060, 062, 070, 073, 075, 100, 101, 102, 103, 110, 111, 112, 113, 114, 150, 152, 153, 154, 161, 180, 181, 207, 210, 211, 212, 213, 220, 225, 230, 231, 233, 240, 243, 245, 260, 261, 262, 263, 280, 380, 381, 382, 383, 385, 390, 391, 392, 394, 395, 396, 397, 400, 401, 403, 406, 423, 425, 502, 503, 533 |
+| RFC 9293 | 001, 002, 014, 015, 005, 006, 007, 008, 009, 010, 025, 011, 013, 021, 060, 062, 070, 073, 075, 100, 101, 102, 103, 110, 111, 112, 113, 114, 150, 152, 153, 154, 161, 180, 181, 207, 210, 211, 212, 213, 220, 225, 230, 231, 233, 240, 243, 245, 260, 261, 262, 263, 280, 380, 381, 382, 383, 385, 390, 391, 392, 394, 395, 396, 397, 400, 401, 403, 406, 423, 425, 502, 503, 533 |
 | RFC 9406 | 340 |
 | RFC 9438 | 297, 337, 339, 346, 347 |
 
 | Interface | Requirements (EN-TCP-) |
 |---|---|
 | IF-04 | 014 |
-| IF-07 | 018, 012 |
+| IF-07 | 018, 023, 024, 025, 026, 012, 062, 245, 348 |
 | IF-17 | 420, 422, 423, 426 |
 | IF-18 | 281 |
 | IF-19 | 501 |
@@ -1258,10 +1276,10 @@ EN-TCP-001 (with the deviation table).
 
 | ID | Issue | Current assumption in this draft | Needs |
 |---|---|---|---|
-| OI-TCP-01 | Memory budget for socket buffers, now at `N_SOCKETS` = 8. | 8 KiB + 8 KiB guaranteed and 64 KiB default caps unchanged. `TCP.MEM_POOL_BYTES` re-derived from ARCH 00 §7.6: `M_sock` = 817,969 B, required SOCK quota 900 KiB (with 10% margin, rounded up); 1532 KiB residual if `PKT_MEM_SIZE` is 2 MiB. ARCH v0.6 still publishes N=64 / 4 MiB / 2656 KiB (OI-TCP-20). Elastic part (~660 KiB) is independent of N and still needed to fill 1 GbE at `RTT_d` = 2 ms. | Hardware Engineer (MEM 13) publish per-build sizes once ARCH §7.6 is updated; `FEAT_10G` still needs a much larger pool |
-| OI-TCP-02 | IF-07 additions and semantics not yet in IFC 01 v0.5: `owner_ctx` and `early_data` (FEAT_TFO) in `TsiOpenReq`; owner-range codes 128-130; `flags` and `recv` flag bit assignments; REUSEADDR semantics (EN-TCP-062); exposure of urgent data and URG sending (EN-TCP-245); ARCH 00 §5.4 still says `dgram_tx`/`dgram_rx` (push) while IF-07 has `udp_sendto`/`udp_recvfrom` (pull). | As written in §3.2. | Systems Architect (IF-07 v0.2); Host Software Interface Engineer (SCE/API semantics) |
-| OI-TCP-03 | CSR/mailbox encoding of `TCP.*`/`UDP.*` parameters, counters (§17.1), snapshots (EN-TCP-562/563), the `TCP_BOOT_QUIET` capability bit and `N_TW_ENTRIES`. | REG/MGT encode; XPT defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
-| OI-TCP-04 | IF-17 capacity must scale with the build parameters. 4 x `N_SOCKETS` = 32 at the new default is not enough: `XPT.TMR_MAX` = 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 = 52, `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` = 20, plus a proposed TLS budget of 2 x `N_TLS_SESSIONS` + 4 and 8 for SCE/MGT, total >= 92. Proposed: `IF17.CAPACITY >= XPT.TMR_MAX + L3.TMR_MAX + (2 x N_TLS_SESSIONS + 4) + 8` = 92 (or the closed form `4 x (N_SOCKETS + N_INT_CONN) + 2 x N_TLS_SESSIONS + 32` = 104). `expiry_us` is still u32 (~71.6 min), so keepalive and other long deadlines re-arm (EN-TCP-423). `N_TW_ENTRIES` uses one class timer, not a per-entry timer. | Formulas in EN-TCP-420 and EN-L3-027. | Systems Architect; Hardware Engineer (PLT); TLS (30) to confirm the 2 x `N_TLS_SESSIONS` term |
+| OI-TCP-01 | Memory budget for socket buffers at `N_SOCKETS` = 8, and `FEAT_10G` builds. | Aligned with ARCH 00 v0.9 §7.6: 8 KiB guaranteed / 64 KiB default caps; required SOCK 878.7 KiB with margin; default-build SOCK quota `TCP.MEM_POOL_BYTES` = 1620 KiB in `PKT_MEM_SIZE` 2 MiB. Elastic part (676,170 B) does not shrink with N. `FEAT_10G` needs ~9.56 MiB at 8/4 (16 MiB tier). | Hardware Engineer (MEM 13) publish per-build sizes; `FEAT_10G` memory |
+| OI-TCP-02 | CLOSED (Systems Architect, ARCH/IFC v0.9). IF-07 v0.2 adopted: `owner_ctx`, `early_data` (`FEAT_TFO`), flag bits, status codes 128-130, REUSEADDR with BSD rules enforced in XPT (EN-TCP-062), URG inline and not sent (EN-TCP-245), `udp_open`/`udp_event` carry `owner`/`owner_ctx`. ARCH §5.4 uses `udp_sendto`/`udp_recvfrom`. §3.2 restated as adopted; latency targets are EN-TCP-023..025. | Closed. | — |
+| OI-TCP-03 | CSR/mailbox encoding of `TCP.*`/`UDP.*` parameters (including `TCP.IF07_DATA_US` / `TCP.IF07_CTRL_US`), counters (§17.1), snapshots (EN-TCP-562/563), the `TCP_BOOT_QUIET` capability bit and `N_TW_ENTRIES`. | REG/MGT encode; XPT defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
+| OI-TCP-04 | CLOSED (Systems Architect, ARCH/IFC v0.9). `XPT.TMR_MAX` = 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 adopted. `TMR_CAP` is the sum of the per-block budgets (EN-ARCH-023, EN-IFC-030): TLS 2 x `N_TLS_SESSIONS` + 4, SCE 4, MGT 8, spare 4, giving 100 at 8/4 and 324 at 64/32. Our closed-form proposal is dropped. `expiry_us` remains u32; long deadlines re-arm (EN-TCP-423). | Closed. | — |
 | OI-TCP-05 | Keyed hash / PRF algorithms for demux (EN-TCP-061), ISN F() (EN-TCP-150), port selection (EN-TCP-080), SYN cookies (EN-TCP-072) and TFO cookies (EN-TCP-412): SipHash-2-4 vs Toeplitz vs AES-based; RTL cost vs security. | Keyed PRF with >= 128-bit key from IF-12; algorithm TBD. | Security Engineer; Hardware Engineer |
 | OI-TCP-06 | Hardware/firmware split vs EN-ARCH-004: per-ACK congestion-control work is split (RTL per-ACK accounting and RACK marking; firmware cwnd targets per RTT, §11.1). Also needed from hardware: per-segment transmit timestamps in the retransmit queue (RACK), TX pacing (EN-TCP-241), internal large-send segmentation (EN-TCP-242). | Split as §11.1. | Systems Architect; Hardware Engineer (confirm OI-ARCH-06 for XPT) |
 | OI-TCP-07 | Not provided: TCP-AO (RFC 5925) and protection against on-path RST/data injection below TLS; TFO cookie key handling. Need threat-model entries. | Out of v1. | Security Engineer |
@@ -1270,11 +1288,11 @@ EN-TCP-001 (with the deviation table).
 | OI-TCP-10 | CLOSED (Project Lead, 2026-12-04). IW10 (RFC 6928) approved as default, configurable down (EN-TCP-335, D4). | Closed. | — |
 | OI-TCP-11 | CLOSED (Project Lead, 2026-12-04). MSL 30 s (D1). TIME-WAIT lives in a lightweight table of `N_TW_ENTRIES` = 4 x `N_SOCKETS` (EN-TCP-394); under pressure evict following RFC 6191 timestamp rules (EN-TCP-393). | Closed. | — |
 | OI-TCP-12 | CLOSED (Project Lead, 2026-12-04). Ephemeral range 49152-65535 with RFC 6056 Algorithm 4 (EN-TCP-080/081, D8). | Closed. | — |
-| OI-TCP-13 | TCP-to-TLS boundary (IFC OI-IFC-05 ruling, TLS OI-TLS-01): pull mapping of §3.3; TLS posts `recv_done` when ciphertext moves into TLS_REC (EN-TCP-022); TLS owns record coalescing and its flush timer; TLS-owned connections default NODELAY; TFO only for 0-RTT under FEAT_TFO. | As §3.3. | Security Engineer accept; Project Lead confirm |
+| OI-TCP-13 | TCP-to-TLS boundary (IFC OI-IFC-05 resolved, TLS OI-TLS-01): pull mapping of §3.3; TLS posts `recv_done` when ciphertext moves into TLS_REC (EN-TCP-022); TLS owns record coalescing and its flush timer; TLS-owned connections default NODELAY; TFO only for 0-RTT under FEAT_TFO. | As §3.3. | Security Engineer accept |
 | OI-TCP-14 | Not in v1: MPTCP (RFC 8684), AccECN/L4S, UDP-Lite (RFC 3828), IPv6 UDP zero checksum (RFC 6935/6936), TCP User Timeout Option (RFC 5482), BBR. | Out of v1. | Project Lead |
-| OI-TCP-15 | Feature-tag spelling `FEAT_TFO`/`FEAT_10G` (charter) vs ARCH 00 §2 `TFO`/`10G` (same as OI-L3-17). | Charter spelling, ARCH meaning. | Systems Architect |
-| OI-TCP-16 | `N_INT_CONN` = 8 (OI-ARCH-23) now equals `N_SOCKETS`. Still 2 DHCP per LIF + 4 DNS UDP + 1 DNS TCP + 1 spare at 1 LIF; more LIFs need a larger value. At N=8, internal connections are as numerous as host sockets (CTRL pool unchanged). | Confirmed for 1 LIF; note the N=8 tightness. | Systems Architect (note dependency on `L3.LIF_MAX`) |
-| OI-TCP-17 | CLOSED (Project Lead, 2026-12-04) by reversal: NewReno is the mandatory default (EN-TCP-330); CUBIC is optional, gated on a not-yet-defined ARCH tag (OI-TCP-19, EN-TCP-346/348). | Closed. | — |
+| OI-TCP-15 | CLOSED (Systems Architect, ARCH/IFC v0.9). Feature-tag spelling `FEAT_<NAME>` confirmed. | Closed. | — |
+| OI-TCP-16 | CLOSED (Systems Architect, ARCH/IFC v0.9). `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1), derived per device (EN-ARCH-022). The retired name `TCP.INTERNAL_MAX` is not used. | Closed. | — |
+| OI-TCP-17 | CLOSED (Project Lead, 2026-12-04) by reversal: NewReno is the mandatory default (EN-TCP-330); CUBIC is optional under `FEAT_CUBIC` (OI-TCP-19 closed by ARCH v0.9). | Closed. | — |
 | OI-TCP-18 | Device-wide drop-reason enumeration and IF-19 event-code space (§17.1, §17.2 are XPT-local proposals). | XPT codes as tabled. | Host Software Interface Engineer (MGT); Verification Engineer |
-| OI-TCP-19 | CUBIC feature tag. Project Lead made CUBIC optional; the charter forbids inventing a `FEAT_*` tag that is not in ARCH 00. Proposed name `FEAT_CUBIC`. Until it is defined, CUBIC is described but not compiled in; `open`/`setopt` requesting it returns `ST_UNSUPP` (EN-TCP-348). | Proposed tag only; not used as a requirement tag in this file. | Systems Architect (add the tag to ARCH 00 §2 if CUBIC is to be a build option) |
-| OI-TCP-20 | Reconciliation of this draft's N=8 / T=4 sizing with ARCH 00 §7.6, which still publishes `N_SOCKETS` = 64 (range 16-1024), `N_TLS_SESSIONS` = 32 and `PKT_MEM_SIZE` = 4 MiB (SOCK 2656 KiB). This draft derives from the current §7.6 formula and keeps the 8 KiB guaranteed / 64 KiB cap model. Proposed `PKT_MEM_SIZE` = 2 MiB (formula result 1.41 MiB). Range 16-1024 currently excludes the new default of 8. | Defaults and formulas in §8.1 and §15.1. | Systems Architect (update ARCH §7.5/§7.6 and the published range) |
+| OI-TCP-19 | CLOSED (Systems Architect, ARCH/IFC v0.9). `FEAT_CUBIC` is in ARCH 00 §2, default off. CUBIC requirements are tagged (EN-TCP-346, 347, 357); `open`/`setopt` requesting CUBIC returns `ST_UNSUPP` when the build excludes the tag (EN-TCP-348). | Closed. | — |
+| OI-TCP-20 | CLOSED (Systems Architect, ARCH/IFC v0.9). `N_SOCKETS` default 8, range 4-1024; `N_TLS_SESSIONS` default 4; required SOCK 878.7 KiB with margin; `PKT_MEM_SIZE` 2 MiB; default SOCK quota 1620 KiB; 8 KiB guaranteed / 64 KiB cap kept. §8.1 follows ARCH §7.6 exactly. | Closed. | — |

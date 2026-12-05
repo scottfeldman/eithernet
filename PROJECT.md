@@ -6,7 +6,9 @@ Project lead: Project Lead (bot), for Scott Feldman. Repo: github.com/scottfeldm
 A complete, implementation-ready **specification** (no code) for Eithernet: an edge Ethernet device
 (NIC-class, attaches to a host like a PC NIC or to an embedded MCU/SoC) that terminates the network in
 hardware/firmware and exposes an **L4 interface**: a full TCP/IP stack plus TLS, presented to host software
-as a **socket API** suitable for embedded applications.
+as a **socket API** suitable for embedded applications. It also exposes an **L2 packet interface**
+(raw Ethernet frames over descriptor rings) so an OS with its own stack, such as a Linux netdev driver,
+can use it as a conventional NIC. Both interfaces operate concurrently on the same port.
 
 The spec must be good enough that, from it alone, a team (or a generator) can produce:
 1. Host software drivers (and the socket library),
