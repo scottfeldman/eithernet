@@ -1,6 +1,6 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.7 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.8 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_TLS12`, `FEAT_EEE`, and the rest). The living data sheet DS (spec/60-datasheet.md), also owned by the
@@ -320,11 +320,14 @@ interface phy_mgmt version 0.1 {
   op mdio_read (in u8 port, in u8 dev, in u16 reg, in u8 clause) -> (Status st, out u16 val) ctx task;
   op mdio_write(in u8 port, in u8 dev, in u16 reg, in u16 val, in u8 clause) -> (Status st) ctx task;
   op an_config (in AnAdvert adv) -> (Status st);
-  op link_ctl  (in LinkCmd cmd) -> (Status st);          // up, down, loopback modes (VER)
+  op link_ctl  (in LinkCmd cmd) -> (Status st);          // up, down, loopback; not test mode (EN-ARCH-021)
   event link_change(LinkState s) coalesce;               // up/down, speed, duplex, pause result
 }
 ```
 - Flow control: one outstanding MDIO op per port. Errors: `ST_TIMEOUT` (no MDIO response), `ST_HW_ERR`.
+- Diagnostics: `link_ctl` loopback and the PHY (10) PRBS/loopback commands reached through this interface are
+  non-security diagnostics. They MUST be available in every lifecycle state through MGT and MUST NOT be gated by
+  test mode (EN-ARCH-021).
 
 #### IF-03 mac_net - L2 frame service
 - Owner: MAC. Consumer: NET (Protocol Stack Engineer, spec/20-network-layer.md).
@@ -537,8 +540,9 @@ interface key_cry version 0.1 {
   post key_store(in SecretBeat material, in KeyPolicy p) -> KeyHandle;               // CRY-derived secrets into KEY
 }
 ```
-- **EN-IFC-025** [MUST] IF-11 MUST NOT be connected to IF-20 `trace` or any debug path in production lifecycle state; VER
-  monitors it only in test mode (ARCH EN-ARCH-014).
+- **EN-IFC-025** [MUST] IF-11 MUST NOT be connected to IF-20 `trace` or any debug path except while test mode is
+  active (which implies that the lifecycle state is `TEST`; ARCH EN-ARCH-014, EN-ARCH-020). In every later lifecycle
+  state that connection MUST remain unavailable. This is not a non-security diagnostic (EN-ARCH-021).
 - Errors: `ST_PERM` (usage not allowed), `ST_NOT_FOUND`.
 
 #### IF-12 rng - random numbers
@@ -549,8 +553,8 @@ interface key_cry version 0.1 {
 interface rng version 0.1 {
   op get(in u16 nbytes /*<=64*/) -> (Status st, out opaque<64> r) ctx any;   // class FW_FAST; ST_AGAIN if reseeding
                                                                             //   or, in test mode, if tm_seed has not been called
-  // Test-mode operations. Gated by ARCH EN-ARCH-014 / EN-ARCH-020: MUST return ST_PERM unless test mode is active.
-  // Test mode is a runtime DFT state, not the SEC lifecycle value TEST.
+  // Test-mode operations. Require test mode active, which implies lifecycle TEST (EN-ARCH-014/020, EN-IFC-029).
+  // Otherwise ST_PERM. Not ordinary diagnostics (EN-ARCH-021).
   op tm_seed  (in opaque<48> seed, in opaque<32> personalization) -> (Status st);  // instantiate DRBG; subsequent get() is deterministic
   op tm_reseed(in opaque<48> addin) -> (Status st);
   op tm_status() -> (Status st, out bool active, out bool tainted, out u32 generate_ctr);
@@ -559,10 +563,13 @@ interface rng version 0.1 {
 - Flow control: one outstanding request per consumer; `ST_AGAIN` if entropy pool reseeding, or in test mode before `tm_seed`.
 - Errors: `ST_HW_ERR` on health-test failure (also IF-19 FATAL); `ST_PERM` on any `tm_*` op, or on a use of a
   deterministic path, when test mode is not active.
-- **EN-IFC-029** [MUST] Test-mode operations on IF-12, IF-17 and IF-10 (EPHEMERAL `key_import`) MUST be gated as follows: they
-  succeed only while test mode is active (ARCH EN-ARCH-014, EN-ARCH-020); they MUST return `ST_PERM` otherwise; they
-  MUST be present in every build (gating is not compile-time removal); and in the production lifecycle they become
-  active only after the authenticated SEC entry procedure. *Ref:* VER OI-VER-08, TF-IFC-05, DFT-05.
+- **EN-IFC-029** [MUST] IF-12 and IF-17 test-mode operations (`tm_seed`, `tm_reseed`, `tm_status`, `tm_scale`,
+  `tm_warp`, `tm_freeze`), and IF-10 EPHEMERAL `key_import` for RFC 8448 replay, MUST succeed only while test mode
+  is active, which implies that the lifecycle state is `TEST` (ARCH EN-ARCH-014, EN-ARCH-020). They MUST return
+  `ST_PERM` otherwise, including in every lifecycle state after `TEST`. They MUST be present in every build
+  (gating is not compile-time removal). They are not non-security diagnostics (EN-ARCH-021). Entry and exit of
+  test mode follow the procedure defined in SEC (31); this file does not define that procedure. *Ref:* OI-ARCH-21
+  resolved 2026-12-04 19:10 PT.
 
 #### IF-13 hif_sce - host queue service
 - Owner: HIF (spec/12-host-interface.md). Consumer: SCE.
@@ -624,8 +631,10 @@ interface buf version 0.1 {
 }
 ```
 - Flow control: per-port arbitration with guaranteed bandwidth for MAC RX and TX; pools with reserves (ARCH 7.2).
-- Observability: per-owner and per-pool occupancy counters via IF-18 (ARCH EN-ARCH-012); SOCK reservations per socket
-  (ARCH EN-ARCH-019) are requested by XPT with an `alloc`-time quota handle.
+- Observability: per-owner and per-pool occupancy counters and buffer snapshots via IF-18 (ARCH EN-ARCH-012); SOCK
+  reservations per socket (ARCH EN-ARCH-019) are requested by XPT with an `alloc`-time quota handle. Those counters
+  and snapshots are non-security diagnostics: they MUST be available in every lifecycle state through MGT and MUST
+  NOT be gated by test mode, provided they do not expose key material or TLS plaintext (EN-ARCH-021).
 - Errors: `ST_NO_BUF`, `ST_NOT_FOUND` (stale handle), `ST_POISON` (uncorrectable ECC; buffer marked err).
 
 #### IF-17 tmr - timer service
@@ -638,7 +647,7 @@ interface tmr version 0.1 {
   op now() -> (u64 us) ctx any;                                  // monotonic
   op utc_now() -> (Status st, out u64 utc_s, out bool trusted, out u8 source) ctx any;   // wall clock (TLS cert validity)
   op utc_set(in u64 utc_s, in u8 source) -> (Status st);         // MGT (host-set, default). NET SNTP MAY call it only if built and enabled by MGT policy
-  // Test-mode operations. Gated by EN-IFC-029 / EN-ARCH-020: ST_PERM unless test mode is active.
+  // Test-mode operations. Require test mode active (implies lifecycle TEST). Otherwise ST_PERM (EN-IFC-029).
   op tm_scale (in u16 num, in u16 den) -> (Status st);           // now() and timer expiry run at num/den of real time; 1/1 = real
                                                                  // num,den >= 1; num/den MUST be in [1/1000, 1000/1]
   op tm_warp  (in u64 advance_us) -> (Status st);                // advance monotonic time by advance_us; due timers expire now
@@ -674,8 +683,10 @@ interface evt version 0.1 {
 #### IF-20 trace - debug and transaction trace
 - Owner: MGT. Producers: every block (transaction taps). Consumers: on-chip trace buffer, X-07 trace port, VER.
 - Stream of `TraceRecord {block, if_id, channel, kind, handle, len, timestamp}`; lossy by design (counts losses).
-- **EN-IFC-026** [MUST] Trace MUST be disabled in production lifecycle state unless enabled by an authenticated SEC procedure,
-  and MUST NOT carry payload bytes of TLS plaintext or keys.
+- **EN-IFC-026** [MUST] IF-20 transaction trace MUST NOT carry payload bytes of TLS plaintext or keys, in any
+  lifecycle state. Subject to that constraint, IF-20 is a non-security diagnostic: it MUST be available in every
+  lifecycle state through MGT and MUST NOT be gated by test mode (EN-ARCH-021). IF-11 remains excluded except
+  while test mode is active (EN-IFC-025).
 
 #### IF-21 crp - clocks, reset, power
 - Owner: PLT. Consumers: all blocks.
@@ -788,4 +799,4 @@ Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, 
 | OI-IFC-15 | Architect default | Whether IF-13 differs per transport (new, from ARCH EN-ARCH-015). | No: one IF-13 for PCIe and SPI/QSPI (EN-IFC-028). | Hardware Engineer |
 | OI-IFC-16 | Architect default | Default `op` latencies were placeholders (VER asked for numbers or a TBD+OI). | The seven classes and numbers in EN-IFC-017 (v0.7). Basis is in that table. Owners may tighten, not loosen, without an IFC change. | Owning modules |
 | OI-IFC-17 | Architect default (answers VER OI-VER-03 / TF-IFC-02) | EN-IFC-023 said owners SHOULD define assertion properties. | Changed to MUST in v0.7: the owner defines them or reviews and approves a VER-drafted set; the approved set is normative. | Interface owners; Verification Engineer |
-| OI-IFC-18 | Architect default (answers VER OI-VER-08 / TF-IFC-05) | IF-12 / IF-17 test-mode operations were noted as a VER ask but not specified. | IDL added: IF-12 `tm_seed` / `tm_reseed` / `tm_status`; IF-17 `tm_scale` / `tm_warp` / `tm_freeze`; gating EN-IFC-029; distinct from lifecycle `TEST`. SEC still owns the authenticated entry protocol, zeroization and attestation (EN-ARCH-014/020). | Security Engineer, Hardware Engineer |
+| OI-IFC-18 | Architect default, gating updated to match OI-ARCH-21 (Project Lead, 2026-12-04 19:10 PT) | IF-12 / IF-17 test-mode operations. | IDL unchanged: IF-12 `tm_seed` / `tm_reseed` / `tm_status`; IF-17 `tm_scale` / `tm_warp` / `tm_freeze`. Gating is EN-IFC-029 as rewritten in v0.8: they require test mode active, which implies lifecycle `TEST`; `ST_PERM` otherwise; permanently unavailable after `TEST`. Entry/exit procedure is in SEC (31). Non-security diagnostics are not these ops (EN-ARCH-021). | Security Engineer |

@@ -1,6 +1,6 @@
 # 50 - Verification Plan, Test Harness Architecture, and Conformance Matrix (VER)
 
-| Module | VER | Version | 0.2 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE |
+| Module | VER | Version | 0.3 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE |
 
 This document is **specification only**. It contains no source code in any language. Harness behavior is
 described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, as allowed by the charter
@@ -9,9 +9,13 @@ RFC 8174. Every MUST, SHOULD, and MAY in this document that carries a requiremen
 charter list format: `- **EN-VER-NNN** [MUST|SHOULD|MAY] <text>`. Requirement IDs are never reused; a
 deleted requirement stays as `- **EN-VER-NNN** [DELETED] <reason>`.
 
-Revision 0.2 applies the Project Lead rulings of 2026-12-04 (document conventions, SCE ownership,
-`N_SOCKETS` / `N_TLS_SESSIONS`, feature-tag names, lifecycle TEST as the only test mode, and adopted
-infrastructure defaults). Sibling state at this revision is in Section 16.2 and Appendix A.
+Revision 0.3 applies the Project Lead nested test-mode ruling of 2026-12-04 (ARCH test mode is
+enterable only in lifecycle `TEST`; leaving `TEST` forces test mode off; `tm_*` require test mode;
+non-security diagnostics are always-available via MGT), closes OI-VER-08 citing OI-ARCH-21,
+EN-ARCH-020 and EN-IFC-029, re-sorts DFT-01..12, and adds EN-VER-068..073 and CG-TM-01. It also
+traces REG (40) and ARCH/IFC v0.7, uses the ARCH Section 2 `FEAT_*` list, and closes OI-VER-12,
+OI-VER-18, OI-VER-19, OI-VER-23, OI-VER-24, OI-VER-25, OI-VER-26, OI-VER-03 and OI-VER-28.
+Sibling state is in Section 16.2 and Appendix A.
 
 ---
 
@@ -68,7 +72,7 @@ fourteen block names and IFC's interface IDs without change:
 | REG | REG (40) | TB-REG |
 | MGT | MGT (42) | TB-MGT |
 
-Internal interfaces are IF-01..IF-27 (IF-25 is reserved for `L2PT`), from the IFC (01) catalog. External
+Internal interfaces are IF-01..IF-27 (IF-25 is reserved for `FEAT_L2PT`), from the IFC (01) catalog. External
 interfaces are X-01..X-07 (ARCH Section 3.3). The diagram below is a VER **view** of ARCH Section 3.1. It
 shows where the harness attaches; it is not a separate architecture.
 
@@ -100,10 +104,10 @@ flowchart LR
   PHY <-->|X-01| LINK[Link model / NIM / peers]
   MON{{VER passive monitors on every IF-NN - EN-IFC-023}} -.-> DUT
   TRC{{IF-20 trace - owner MGT}} -.-> MON
-  TM{{Lifecycle TEST controls: IF-12 rng seed, IF-17 tmr acceleration}} -.-> DUT
+  TM{{ARCH test mode (only in lifecycle TEST): IF-12 tm_seed/tm_reseed/tm_status, IF-17 tm_scale/tm_warp/tm_freeze}} -.-> DUT
 ```
 
-- **EN-VER-067** [MUST] VER MUST NOT own, drive, or require any device interface in a production build. The harness observes every IFC interface through passive monitors (EN-IFC-023), the IF-20 `trace` stream (owned by MGT), and external interfaces X-01..X-07. It controls the device only through (a) the external interfaces, as a host or a network peer would, and (b) the lifecycle-`TEST` controls that their owners define: IF-12 `rng` deterministic seeding (owner CRY, Security Engineer) and IF-17 `tmr` time acceleration (owner PLT, Hardware Engineer), both available only in the SEC lifecycle state `TEST`. At BLK level, and only there, harness agents also play the role of a missing neighbor block (active initiator/responder) on the block's interfaces.
+- **EN-VER-067** [MUST] VER MUST NOT own, drive, or require any device interface in a production build. The harness observes every IFC interface through passive monitors (EN-IFC-023), the IF-20 `trace` stream (owned by MGT), and external interfaces X-01..X-07. It controls the device only through (a) the external interfaces, as a host or a network peer would, (b) always-available Class-MGT diagnostics (Section 9.2.2), and (c) the Class-TM operations that their owners define, used only while ARCH test mode is active: IF-12 `tm_seed`, `tm_reseed` and `tm_status` (owner CRY, Security Engineer) and IF-17 `tm_scale`, `tm_warp` and `tm_freeze` (owner PLT, Hardware Engineer). At BLK level, and only there, harness agents also play the role of a missing neighbor block (active initiator/responder) on the block's interfaces.
 
 
 Platform-service interfaces used by many blocks (IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21, IF-23,
@@ -172,10 +176,11 @@ drop point, poisoned descriptor, SQ/CQ, doorbell. The terms below are VER-specif
 | NIM | Network impairment model. Programmable loss, reorder, duplication, delay, corruption, and rate limiting between the DUT and peers (Section 6). |
 | Host model | A harness component that stands in for the host CPU, memory, and bus (PCIe root complex or SPI master) at device level. |
 | Device emulator (DEMU) | A software model of the device that exposes the REG/HIF contract to the real host driver and socket library (Section 5.4). |
-| Feature tag | A label for an optional feature (e.g. `10G`, `FEAT_TLS12`, `TFO`, `QSPI`, `PCIE`). It gates which tests apply. |
+| Feature tag | A label for an optional feature from the ARCH Section 2 list (`FEAT_10G`, `FEAT_PCIE`, `FEAT_QSPI`, `FEAT_TLS12`, `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`, `FEAT_L2PT`, `FEAT_ZCOPY`). It gates which tests apply. |
 | Build configuration | The set of feature tags and numeric parameters (queue counts, connection-table size) for a DUT build. |
 | Seed | The 64-bit value that fully determines one run's random stimulus. |
-| Lifecycle `TEST` | The only test mode (Project Lead, 2026-12-04): the SEC (31) lifecycle state `TEST`. DFT features such as deterministic RNG, key injection, error injection, lossless trace, and time acceleration are available only in this state (Section 9). Security Engineer defines entry/exit; Hardware Engineer defines the hooks. There is no separate runtime test mode. |
+| Lifecycle `TEST` | The SEC (31) factory lifecycle state. It is the *prerequisite* for ARCH test mode, not a synonym for it (Section 9.1). |
+| ARCH test mode | The runtime DFT state defined by EN-ARCH-014 / EN-ARCH-020 and gated by EN-IFC-029. It may be entered only while the device is in lifecycle `TEST`, via the Security Engineer's procedure. Leaving `TEST` forces it off; it is unavailable in every later lifecycle state. IF-12/IF-17 `tm_*` operations and secret-exposing injection require it to be active. Loopbacks, counters, and secret-free snapshots are not test mode and are available in every operational lifecycle state via MGT. |
 
 ---
 
@@ -485,12 +490,12 @@ field encodings, limits, and owner-range status codes (EN-IFC-003).
 | IF-09 | cry_job | CRY (Security) | TLS/KEY/BOOT/MGT issuing crypto jobs | CRY model (RM-CRYPTO) with error/latency injection | ops `aead_seal`, `aead_open`, `hash`, `hmac`, `hkdf_*`, `ecdh_keygen`, `ecdh_derive`, `sign`, `verify` | Only `KeyHandle`s, never key bytes (EN-ARCH-013); nonce never reused per key (monitor keeps a per-key nonce set); bulk ring never starves the handshake ring; `ST_HW_ERR` outputs zeroized; results bit-exact with RM-CRYPTO |
 | IF-10 | key_svc | KEY (Security) | TLS/BOOT/MGT key operations | KEY policy model | ops `key_import`, `key_generate`, `key_destroy`, `key_persist`, `trust_*`, `counter_read/inc` | Policy enforced (`ST_PERM`); destroyed handles never usable; slot exhaustion `ST_LIMIT`; counters monotonic (EN-SEC-027) |
 | IF-11 | key_cry | KEY (Security) | KEY delivering secret material (BLK only) | CRY key-register sink (BLK only) | op `key_fetch`; post `key_store` | Pre-silicon only (EN-IFC-025, OI-VER-27): material flows only KEY<->CRY; usage matches policy; monitor not instantiated in production-lifecycle configurations |
-| IF-12 | rng | CRY (Security) | NET/XPT/TLS/KEY/BOOT requesting bytes | DRBG model, deterministic in lifecycle `TEST` | op `get(nbytes <= 64)` | One outstanding request per consumer; `ST_AGAIN` during reseed; `ST_HW_ERR` + IF-19 FATAL on health failure; **lifecycle-`TEST` control**: seeded deterministic output (EN-VER-067) |
+| IF-12 | rng | CRY (Security) | NET/XPT/TLS/KEY/BOOT requesting bytes | DRBG model; deterministic after `tm_seed` while ARCH test mode is active | ops `get(nbytes <= 64)`, `tm_seed(seed 48, personalization 32)`, `tm_reseed(addin 48)`, `tm_status()` → `{active, tainted, generate_ctr}` | One outstanding request per consumer; `ST_AGAIN` during reseed; `ST_HW_ERR` + IF-19 FATAL on health failure; `tm_*` succeed only while ARCH test mode is active, otherwise `ST_PERM` (EN-IFC-029, EN-ARCH-020, EN-VER-067, EN-VER-040, EN-VER-068) |
 | IF-13 | hif_sce | HIF (HW) | HIF (host queues) towards SCE; SCE completions | SCE model; HIF model | streams/posts/events for submission/completion queues, socket data rings, doorbells (HIF 12 detail) | Ring index wrap; no consumption beyond the doorbell; completion after data visibility; no lost or spurious completion; per-socket credits |
 | IF-14 | hif_reg | REG (Host SW) | HIF forwarding host register accesses | REG register model (RM-REG) | op reg access (read/write, byte enables) | Access types (RO/RW/W1C/RC/SC) honored; reserved bits; unmapped -> defined response; locked registers per privilege (EN-SEC-039, pending) |
 | IF-15 | mgt_cmd | MGT (Host SW) | REG dispatching mailbox commands | MGT command model | ops (commands/responses), events (REG 40 encoding, MGT 42 semantics) | One response per command; unknown opcode -> defined error; malformed command fails with no side effects (EN-SEC-111) |
 | IF-16 | buf | PBM (HW) | MAC/HIF/NET/XPT/TLS/CRY/SCE/MGT alloc/ref/free/read/write | PBM model (RM-PBM) with exhaustion and pool-pressure modes | ops alloc/free/ref/read/write; signal pool pressure | Refcount correctness; no use-after-free; no double free; CTRL pool reservation (EN-ARCH-009); per-owner accounting returns to baseline (EN-VER-007 c) |
-| IF-17 | tmr | PLT (HW) | NET/XPT/TLS/SCE/MGT arm/cancel; MGT utc_set | Timer model in harness time | ops arm/cancel, `utc_now`, `utc_set`; event expire | Expiry not before the deadline and within the granularity (baseline 10 us); cancel-vs-expire race defined; `trusted=false` until set; **lifecycle-`TEST` control**: time-acceleration factor (OI-VER-09) |
+| IF-17 | tmr | PLT (HW) | NET/XPT/TLS/SCE/MGT arm/cancel; MGT utc_set | Timer model in harness time | ops `arm`/`cancel`/`now`, `utc_now`/`utc_set`, `tm_scale(num, den)`, `tm_warp(advance_us)`, `tm_freeze(frozen)`; event expire | Expiry not before the deadline and within the granularity (baseline 10 us); cancel-vs-expire race defined; `trusted=false` until set; `tm_*` succeed only while ARCH test mode is active, otherwise `ST_PERM` (EN-IFC-029, EN-ARCH-020, EN-VER-067, EN-VER-040, EN-VER-068); `utc_now` is not warped unless also advanced via `utc_set` |
 | IF-18 | cfg | PLT (HW) | REG/MGT CSR master | Block CSR slave models | reg read/write | Slave error -> `ST_INVAL`/`ST_PERM`; bus timeout -> `ST_HW_ERR` + IF-19; reset values |
 | IF-19 | evt | MGT (Host SW) | Any block reporting | MGT sink with overflow mode | event `EvtRecord`; signal `fatal` | Overflow increments the dropped-events counter; FATAL always asserts `fatal`; `if_id`/`block`/`ctx` attribution correct |
 | IF-20 | trace | MGT (Host SW) | Block taps (BLK) | Trace sink (VER consumer) | stream `TraceRecord` | Disabled in production lifecycle unless SEC-enabled (EN-IFC-026); never carries plaintext/key payload; loss counted |
@@ -500,7 +505,7 @@ field encodings, limits, and owner-range status codes (EN-IFC-003).
 | IF-24 | nvm | PLT (HW) | BOOT/KEY/MGT flash ops | Flash model with power-loss and bit-error injection | op read/write/erase | Atomicity per owner; power-loss behavior (FC-12, FC-18) |
 | IF-26 | cpu_irq | PLT (HW) | RTL blocks raising interrupts | Interrupt-controller model | signal | Level/pulse semantics; no lost interrupt; mask/unmask with pending |
 | IF-27 | i2c | PLT (HW) | MGT I2C transactions (SFP EEPROM/DDM, sensors) | I2C device models (SFP 0xA0/0xA2) with NAK/clock-stretch | op | NAK -> defined status; clock stretching; bus-hang recovery |
-| (IF-25) | l2pt (reserved) | MAC (HW) | - | - | - | Agent added when `L2PT` is specified (OI-ARCH-09) |
+| (IF-25) | l2pt (reserved) | MAC (HW) | - | - | - | Agent added when `FEAT_L2PT` is specified (OI-ARCH-09) |
 | X-02 | Host bus (external) | HIF/REG | Host model: PCIe root complex (TLPs) or SPI/QSPI master | Device-side monitor | `PcieTlpTxn`, `SpiTxn` | PCIe ordering, completion timeout, MPS/MRRS; SPI mode/CPOL/CPHA, CS framing, CRC, max SCLK 50 MHz (ARCH 8.1) |
 | X-01 | Ethernet medium | PHY | Line-side symbol BFM / link partner | Link model | Symbols/frames, AN pages | 802.3 conformance (CS-ETH) |
 
@@ -695,7 +700,7 @@ command. This is the standard "tester + DUT with upper-tester" model.
 
 | Suite | Protocol scope | Key sources | Feature tags |
 |-------|----------------|-------------|--------------|
-| CS-ETH | Frame sizes (64..1518/1522, jumbo if supported), runts/giants, FCS, IFG, PAUSE/PFC, VLAN, multicast/broadcast filtering, auto-negotiation | IEEE 802.3, 802.1Q, UNH-IOL Ethernet suites | `1G`, `10G`, `PFC`, `JUMBO` |
+| CS-ETH | Frame sizes (64..1518/1522, jumbo if supported), runts/giants, FCS, IFG, PAUSE/PFC, VLAN, multicast/broadcast filtering, auto-negotiation | IEEE 802.3, 802.1Q, UNH-IOL Ethernet suites | `1G`, `FEAT_10G`, `PFC`, `FEAT_JUMBO` |
 | CS-ARP | Request/reply, gratuitous ARP, ARP probe/announce (RFC 5227 if specified), cache aging, unresolved-queue limits | RFC 826, 1122, 5227 | `IPV4` |
 | CS-IPV4 | Header validation, options handling, TTL, fragmentation/reassembly (timeouts, overlaps), checksum, DF/PMTUD | RFC 791, 1122, 1191, 815 | `IPV4` |
 | CS-ICMP | Echo, dest-unreachable handling by L4, rate-limiting, no ICMP on ICMP errors | RFC 792, 1122 | `IPV4` |
@@ -723,7 +728,7 @@ command. This is the standard "tester + DUT with upper-tester" model.
 - **Negative.** Wycheproof AEAD/ECDH/ECDSA/EdDSA vectors at TB-CRY; tlsfuzzer and TLS-Anvil scenarios at
   CONF (alerts, malformed extensions, illegal state transitions, downgrade sentinel, record size limits).
 
-- **EN-VER-029** [MUST] RFC 8448 trace replay MUST be possible only when the device is in the SEC lifecycle state `TEST` (Section 9.2). The harness MUST include a test showing that, outside lifecycle `TEST`, the deterministic RNG and key-injection hooks cannot be enabled and that the DUT's handshake randomness differs between runs. *Ref:* RFC 8448. *Verify:* T, lifecycle TEST only.
+- **EN-VER-029** [MUST] RFC 8448 trace replay MUST be possible only while ARCH test mode is active (which itself requires lifecycle `TEST`; Section 9.1). The harness MUST include a test showing that, when test mode is not active, in every lifecycle state, the device refuses a `tm_seed` or an EPHEMERAL `key_import` with `ST_PERM` (or the defined error) and produces no deterministic-DRBG side effect. *Ref:* EN-ARCH-020, EN-IFC-029.
 
 
 ### 5.6 Interoperability level (IOP)
@@ -890,7 +895,7 @@ flowchart LR
 
 | Item | Specification |
 |------|---------------|
-| Impairment emulator | Supports every NIM primitive in Section 6.1 at line rate for 1G (and 10G for the `10G` tag); per-packet action log |
+| Impairment emulator | Supports every NIM primitive in Section 6.1 at line rate for 1G (and 10G for the `FEAT_10G` tag); per-packet action log |
 | Captures | Both sides of the emulator, to distinguish emulator actions from DUT behavior |
 | Used by | FI (network faults), CONF (TCP retransmission/CC), PERF (WAN profiles) |
 
@@ -1037,48 +1042,115 @@ oracle:
 
 ## 9. Test-visible requirements on other modules (design-for-test asks)
 
-VER cannot impose requirements on another module's file. The items below are **proposals**. Each is
-tracked by an open issue (Section 17). Once an owner accepts an item, it becomes a requirement in that
-owner's file with that owner's ID, and the VER plan references it. Until then, tests that depend on a
-DFT item are marked `blocked-dft` in the conformance matrix.
+VER cannot impose requirements on another module's file. The items below are **proposals**, except
+where a sibling file has already accepted them (noted in the table). Each open item is tracked in
+Section 17. Until an owner accepts an item, tests that depend on it are marked `blocked-dft`.
 
-**Gating rule (Project Lead, 2026-12-04).** The SEC lifecycle state `TEST` is the only test mode. There
-is no separate runtime test mode. The Security Engineer defines entry to and exit from lifecycle `TEST`
-(authentication, zeroization, taint, attestation). The Hardware Engineer defines the DFT hooks
-themselves (loopbacks, error-injection registers, timer acceleration, board hooks, and the hardware
-side of counters, trace, and BIST). Every test-only control in the table below is available only while
-the device is in lifecycle `TEST`. Production lifecycle states (PROVISIONING, SECURED, RMA,
-DECOMMISSIONED) MUST refuse those controls.
+### 9.1 Nested test-mode model (Project Lead ruling, 2026-12-04)
 
-### 9.1 DFT proposal table
+ARCH test mode (EN-ARCH-014, EN-ARCH-020) and the SEC lifecycle state `TEST` (SEC 31 Section 9) are
+distinct. They are **nested**, as ruled by Project Lead (and, per that ruling, by the Systems Architect
+and the Security Engineer):
 
-| DFT ID | Proposal | Owner (hook / gate) | Why VER needs it | Gate | OI |
-|--------|----------|---------------------|------------------|------|----|
-| DFT-01 | **Loopback modes**: (a) PHY PCS near-end, PMA near-end, PCS far-end, and external-PHY loopback (**accepted**: EN-PHY-220..222, IF-02 `link_ctl`); (b) MAC internal loopback, TX->RX before PHY (MAC 11, pending); (c) HIF DMA loopback, TX ring -> RX ring without the MAC; (d) on-device socket loopback, socket-to-socket through NET/XPT (functional path; not a TEST-only hook if it is a supported production feature — confirm with Protocol Stack) | Hardware Engineer (PHY, MAC, HIF hooks). Protocol Stack Engineer for (d) if it is a functional path. Security Engineer gates any TEST-only enable. | Isolate faults by layer at DEV and PSI; bring-up without a peer; boot BIST | PHY/MAC/HIF loopbacks that would disrupt production traffic: lifecycle `TEST` only, except boot BIST self-test (DFT-10) which is production. A loopback change drops the link (EN-PHY-222). | OI-VER-04 |
-| DFT-02 | **Counters**: per-port MAC RMON-class (802.3 Clause 30 / RFC 2819), per-protocol L3/L4 MIB-style (RFC 4293, RFC 4022 subsets), per-connection TCP stats, TLS counters, PBM pool high-water marks, DMA error counters, ECC corrected/uncorrected; defined width, wrap, and clear-on-read. ARCH EN-ARCH-018 already requires a drop-reason counter per drop point. | Hardware Engineer (MAC, HIF, PBM/MEM counters). Protocol Stack / Security / Host SW Interface Engineers for NET, XPT, TLS, MGT counter semantics. | Oracle O4; PERF diagnostics; pre/post-silicon correlation | Production (not TEST-only). Counters MUST NOT leak secret-dependent timing beyond the threat model. | OI-VER-05 |
-| DFT-03 | **Error-injection registers**: single/double-bit ECC injection per memory instance; forced DMA error on the next N transfers; forced crypto-engine error/tag-fail; forced RNG health-test failure; forced buffer-allocation failure; forced FCS error on the next TX frame; forced mailbox timeout. PHY already has `PHY_FAULT_INJ` (EN-PHY-182, presently gated by `DBG_EN`). | Hardware Engineer (hooks in MEM, HIF, MAC, PHY, PLT). Security Engineer (CRY/RNG injection hooks, and the lifecycle `TEST` gate including the relationship of `DBG_EN` to `TEST`). | FI at DEV/PSI, where BFM error modes are unavailable | Writable only in lifecycle `TEST`; readable status always. | OI-VER-06 |
-| DFT-04 | **Debug/trace**: IF-20 `trace` (owner MGT) exists in IFC, lossy with loss counts, SEC-gated in production (EN-IFC-026). VER additionally asks for: a lifecycle-`TEST` lossless (backpressure) option, the same timestamp base as IF-19, per-block source masks, and export via a host trace ring and X-07. | Hardware Engineer (on-chip trace buffer and X-07 pins, in MEM). Host SW Interface Engineer (MGT, IF-20 semantics). Security Engineer (enablement: EN-IFC-026, lifecycle `TEST` for the lossless option). | Post-silicon visibility of internal interfaces (EN-VER-019); triage | Production trace: authenticated SEC procedure (EN-IFC-026), never carries plaintext or keys. Lossless option: lifecycle `TEST` only. | OI-VER-07 |
-| DFT-05 | **Deterministic RNG / known-answer mode** on IF-12 `rng`: in lifecycle `TEST`, the DRBG is instantiated from a harness-supplied seed, and ephemeral (EC)DHE private keys can be injected through IF-10 `key_import` as EPHEMERAL keys, for RFC 8448 replay and reproducibility. | Security Engineer (CRY/KEY behavior and lifecycle `TEST` entry/exit, including zeroization and taint). Hardware Engineer (any RTL hook on IF-12). | RFC 8448 byte-exact tests (EN-VER-029); reproducible TLS failures | Lifecycle `TEST` only. Entry zeroizes KEY; identity and credential keys are unusable while the device is in `TEST`; reflected in attestation. | OI-VER-08 (gating resolved; hook detail remains with SEC) |
-| DFT-06 | **Time acceleration** on IF-17 `tmr`: in lifecycle `TEST`, a factor (1x..1000x) applied to timers armed through IF-17 by NET, XPT, TLS, SCE, MGT; `utc_now` reports `trusted=false` while accelerated. On P-SIM/P-EMU a harness-steppable virtual clock is an alternative. | Hardware Engineer (PLT, IF-17 hook). Security Engineer (lifecycle `TEST` gate). Protocol Stack and Security Engineers confirm all protocol timers use IF-17. | Long-timer conformance (2 h keepalive, 1-day leases, 2MSL) within CI budgets | Lifecycle `TEST` only; the factor is visible in telemetry. | OI-VER-09 |
-| DFT-07 | **Internal-state observability**: read-only snapshot commands for the connection table, ARP/ND cache, DHCP/DNS state, PBM per-owner buffer accounting, SCE socket table, TLS session state (no secrets). | Hardware Engineer (PBM accounting hook). Host SW Interface Engineer (SCE, MGT/REG opcodes). Protocol Stack and Security Engineers (NET, XPT, TLS snapshots). | End-of-test leak checks (EN-VER-007 c) on hardware; triage | Secrets excluded by construction. Snapshots that exclude secrets MAY be available in production at a privilege level MGT defines; any snapshot that would reveal TEST-only state is `TEST`-gated. | OI-VER-10 |
-| DFT-08 | **Drop-reason codes**: every packet drop in any block attributed to an enumerated reason code, counted and traceable (complements EN-ARCH-018). | Hardware Engineer (MAC, PBM, HIF). Protocol Stack Engineer (NET, XPT). Security Engineer (TLS). | Oracle O4; fuzz triage | Production. | OI-VER-05 |
-| DFT-09 | **Firmware assertions and fatal-error record**: persistent crash record (PC, cause, block, last trace entries) readable after recovery. | Hardware Engineer (MEM / firmware runtime in 13-platform.md). Host SW Interface Engineer (MGT). | Triage of FI and soak failures | Production; no secrets in the record. | OI-VER-14 |
-| DFT-10 | **Built-in self-test**: memory BIST, crypto known-answer tests at boot, loopback self-test command. | Hardware Engineer (MEM, PHY, board). Security Engineer (crypto KATs, lifecycle constraints). **Proposed default (VER), adopted per Project Lead (OI-VER-25 closed):** Hardware Engineer owns production test (scan, ATPG, memory BIST, PHY analog test, OTP programming hardware) and board hooks; Security Engineer owns OTP programming procedure and lifecycle gating; VER consumes the results as PSI inputs (Section 14.4). | PSI bring-up; field diagnostics | Production. KATs and BIST are not lifecycle-`TEST` features. | OI-VER-25 (closed) |
-| DFT-11 | **Board/silicon hooks**: JTAG/boundary scan, scan chains, clock observation pins, PCIe/SPI test points, power-rail sense points on the evaluation board. | Hardware Engineer (MEM / platform). Security Engineer (JTAG lockout, EN-SEC-090..093). Same adopted default as DFT-10. | PSI | JTAG locked in SECURED; open in lifecycle `TEST` / RAW per SEC. | OI-VER-25 (closed) |
-| DFT-12 | **Feature/capability register** reporting build configuration (feature tags including `FEAT_EEE` and `FEAT_TLS12`, table sizes `N_SOCKETS` and `N_TLS_SESSIONS`, versions). | Hardware Engineer (register block). Host SW Interface Engineer (REG/MGT encoding). | Automatic test selection (Section 13.7, EN-VER-060) | Production. | OI-VER-23 (tag names resolved; register still needed) |
+1. ARCH test mode MAY be entered only while the device is in lifecycle `TEST`, and only by the
+   Security Engineer's authenticated procedure.
+2. Leaving lifecycle `TEST` (a forward lifecycle transition, a reset or power loss that leaves `TEST`,
+   or a mid-operation transition out of `TEST`) MUST force ARCH test mode off.
+3. ARCH test mode is unavailable in every later lifecycle state (PROVISIONING, SECURED, RMA,
+   DECOMMISSIONED). It MUST NOT be re-entered after the device has left `TEST`.
+4. The IF-12 and IF-17 test operations `tm_seed`, `tm_reseed`, `tm_status`, `tm_scale`, `tm_warp` and
+   `tm_freeze`, and IF-10 EPHEMERAL `key_import` for RFC 8448 replay, require ARCH test mode to be
+   **active**. If it is not, they MUST return `ST_PERM` (EN-IFC-029, EN-ARCH-020).
+5. Non-security diagnostics — loopbacks, counters, and snapshots that expose no secrets — are **not**
+   test mode. They MUST work in every lifecycle state in which the device is operational, via MGT.
 
-### 9.2 Lifecycle TEST as the only test mode (verification obligations)
+This closes OI-VER-08 (citing this ruling, OI-ARCH-21, EN-ARCH-020 and EN-IFC-029). VER's tests
+(Section 9.4) check both sides of the boundary. They do not rename either concept.
 
-Deterministic RNG, key injection, error injection, lossless trace, and time acceleration would all be
-abusable in production. Per the Project Lead ruling, those controls exist only in the SEC lifecycle
-state `TEST`. The Security Engineer specifies entry and exit; VER tests that specification, whatever
-form SEC gives it (OI-VER-08 closed as to the mode itself).
+```mermaid
+stateDiagram-v2
+  [*] --> RAW
+  RAW --> TEST: factory
+  state TEST {
+    [*] --> tm_off
+    tm_off --> tm_on: SEC procedure (EN-ARCH-014)
+    tm_on --> tm_off: exit test mode, or leave TEST / reset / power loss
+  }
+  TEST --> PROVISIONING: forward only; tm forced off
+  PROVISIONING --> SECURED: test mode unavailable
+  SECURED --> RMA
+  SECURED --> DECOMMISSIONED
+  RMA --> DECOMMISSIONED
+  note right of tm_on: tm_* and secret-exposing injection allowed
+  note right of PROVISIONING: MGT diagnostics still available; no secrets
+```
 
-- **EN-VER-040** [MUST] The verification program MUST include tests showing that every DFT feature marked as lifecycle-`TEST` only in Section 9.1 is unavailable (writes ignored or rejected with the defined error, reads return the defined safe value) when the device is not in lifecycle `TEST`. These tests MUST run in every release regression on P-SIL, on parts in the SECURED lifecycle.
+### 9.2 DFT proposals, sorted by gate
 
-- **EN-VER-041** [MUST] The verification program MUST include tests showing that entering and leaving lifecycle `TEST` follows the Security Engineer's protocol (authentication, zeroization, sticky indication, attestation), including attempts to enter `TEST` without authorization, during firmware update, from every other lifecycle state that SEC forbids, and across every reset type.
+#### 9.2.1 Class TM — gated by ARCH test mode (hence only in lifecycle `TEST`)
 
-- **EN-VER-042** [MUST] The harness MUST NOT require lifecycle `TEST` for any CONF, IOP, or PERF test that is used as release evidence, except the RFC 8448 trace tests and tests explicitly marked `needs-lifecycle-TEST` in the matrix. Release evidence for normal behavior MUST be gathered on the production (SECURED) configuration.
+| DFT ID | Proposal | Owner (hook / gate) | Why VER needs it | OI |
+|--------|----------|---------------------|------------------|----|
+| DFT-05 | **Deterministic RNG and ephemeral-key injection**, using the IFC v0.7 operations: IF-12 `tm_seed`, `tm_reseed`, `tm_status`; IF-10 EPHEMERAL `key_import` for RFC 8448 replay. While test mode is active, `get` is deterministic from the last `tm_seed` (a `tm_seed` is required before the first `get`). | Security Engineer (CRY/KEY, entry/exit, zeroization, sticky taint, attestation). Hardware Engineer (IF-12 RTL). | RFC 8448 byte-exact tests (EN-VER-029); reproducible TLS failures | Hook specified in IFC; entry/exit protocol still owned by SEC |
+| DFT-06 | **Time warp**, using IF-17 `tm_scale` (num/den in [1/1000, 1000/1]), `tm_warp` (advance_us), and `tm_freeze`. `utc_now` is not warped unless MGT also advances wall clock via `utc_set`. | Hardware Engineer (PLT, IF-17). Security Engineer (gate). Protocol Stack and TLS confirm all protocol timers use IF-17. | Long-timer conformance (2 h keepalive, 1-day leases, 2MSL) within CI budgets | OI-VER-09 (ops now specified; confirmation of timer use remains) |
+| DFT-03s | **Secret-exposing error injection**: forced crypto-engine tag-fail or error; forced RNG health-test failure; ECC injection into KEY / secure key RAM; any injection whose result could disclose key material or plaintext. | Security Engineer (CRY/KEY hooks and gate). Hardware Engineer (RTL hooks). | FI of T15/T17; SV-17 | OI-VER-06 (secret-exposing subset) |
+| DFT-04s | **Full / lossless IF-20 trace** (backpressure, not lossy), as permitted by EN-ARCH-020(d) while test mode is active; still MUST NOT carry key material or TLS plaintext (EN-IFC-026). | Hardware Engineer (buffer/pins). Host SW Interface Engineer (MGT, IF-20). Security Engineer (gate). | Post-silicon visibility (EN-VER-019) as an oracle, only in test mode | OI-VER-07 (lossless option) |
+
+#### 9.2.2 Class MGT — always-available diagnostics (every operational lifecycle state, via MGT; not test mode)
+
+These MUST expose no key material and no TLS plaintext. They MAY still require an MGT privilege.
+
+| DFT ID | Proposal | Owner | Why VER needs it | OI |
+|--------|----------|-------|------------------|----|
+| DFT-01 | **Loopback modes**: (a) PHY PCS/PMA near-end, PCS far-end, external-PHY (**accepted**: EN-PHY-220..222, IF-02 `link_ctl`); (b) MAC internal loopback (MAC 11, pending); (c) HIF DMA loopback; (d) on-device socket loopback through NET/XPT if it is a supported functional path. A loopback change drops the link (EN-PHY-222). | Hardware Engineer (PHY, MAC, HIF). Protocol Stack Engineer for (d). Host SW Interface Engineer (MGT command). | Layer isolation at DEV and PSI; bring-up without a peer | OI-VER-04 (MAC/HIF still pending) |
+| DFT-02 | **Counters**: MAC RMON-class, L3/L4 MIB-style, per-connection TCP stats, TLS counters, PBM high-water marks, DMA and ECC counters; defined width, wrap, clear-on-read. | Hardware Engineer (MAC, HIF, PBM). Protocol Stack / Security / Host SW Interface Engineers (semantics, MGT). | Oracle O4; PERF diagnostics | OI-VER-05 |
+| DFT-08 | **Drop-reason codes** at every drop point (complements EN-ARCH-018). | Hardware Engineer (MAC, PBM, HIF). Protocol Stack Engineer (NET, XPT). Security Engineer (TLS). Host SW Interface Engineer (MGT). | Oracle O4; fuzz triage | OI-VER-05 |
+| DFT-07 | **Secret-free snapshots**: connection table, ARP/ND cache, DHCP/DNS state, PBM per-owner buffer accounting, SCE socket table, TLS session state with no secrets. | Hardware Engineer (PBM). Host SW Interface Engineer (SCE, MGT/REG opcodes). Protocol Stack and Security Engineers (NET, XPT, TLS). | End-of-test leak checks (EN-VER-007 c) on hardware | OI-VER-10 |
+| DFT-03n | **Non-secret error injection**, as privileged MGT commands, not test mode: PHY `PHY_FAULT_INJ` (link down, /E/, hi_ber, RF, MDIO no-ack), forced FCS error, DMA error, mailbox timeout, buffer-allocation failure, packet-buffer ECC. Readable status is always available. | Hardware Engineer (hooks). Host SW Interface Engineer (MGT). Security Engineer confirms the set cannot disclose secrets. | FI at DEV/PSI | OI-VER-06 (non-secret subset) |
+| DFT-04n | **Secret-free IF-20 trace** (lossy is acceptable), enableable by the authenticated procedure of EN-IFC-026, in every lifecycle state that SEC allows for debug-trace. Same timestamp base as IF-19; per-block source masks; host ring and X-07. | Hardware Engineer (buffer/pins). Host SW Interface Engineer (MGT). Security Engineer (EN-IFC-026). | Triage on silicon; not an oracle | OI-VER-07 (shared timestamp, masks) |
+| DFT-09 | **Firmware assertions and fatal-error record** (no secrets), readable after recovery. | Hardware Engineer (MEM / firmware runtime). Host SW Interface Engineer (MGT). | FI and soak triage | OI-VER-14 |
+| DFT-10 | **Built-in self-test**: memory BIST, crypto KATs at boot, loopback self-test. **Proposed default (VER), adopted per Project Lead (OI-VER-25 closed):** Hardware Engineer owns production test and board hooks; Security Engineer owns OTP procedure and lifecycle gating; VER consumes results as PSI inputs (Section 14.4). | Hardware Engineer; Security Engineer (KATs, OTP). | PSI; field diagnostics | OI-VER-25 (closed) |
+| DFT-11 | **Board/silicon hooks**: JTAG/boundary scan, scan chains, clock observation, PCIe/SPI test points, rail sense. JTAG lockout remains SEC's (EN-SEC-090..093), independent of ARCH test mode. | Hardware Engineer; Security Engineer (lockout). | PSI | OI-VER-25 (closed) |
+| DFT-12 | **Feature/capability register** reporting the ARCH Section 2 `FEAT_*` tags, `N_SOCKETS`, `N_TLS_SESSIONS`, and versions. REG (40) already provides CAP0/CAP2 and IDENTIFY page 1 (EN-REG-091). | Host SW Interface Engineer (REG; largely accepted). | Automatic test selection (EN-VER-060) | OI-VER-23 closed as superseded |
+
+### 9.3 Verification obligations for the boundary
+
+The EN-VER requirements below oblige the verification program to test the nested model, whatever
+further detail SEC gives the entry procedure.
+
+- **EN-VER-040** [MUST] The verification program MUST include tests showing that every Class-TM operation in Section 9.2.1, including IF-12 `tm_seed`, `tm_reseed` and `tm_status`, IF-17 `tm_scale`, `tm_warp` and `tm_freeze`, IF-10 EPHEMERAL `key_import`, secret-exposing error injection, and lossless IF-20 trace enablement, is rejected with `ST_PERM` (or the defined error) whenever ARCH test mode is not active, and that this is true in every lifecycle state, including lifecycle `TEST` with test mode off. These tests MUST run in every release regression on P-SIL. *Ref:* EN-ARCH-020, EN-IFC-029.
+
+- **EN-VER-041** [MUST] The verification program MUST include tests showing that entry to ARCH test mode succeeds only while the device is in lifecycle `TEST` and only via the Security Engineer's authenticated procedure, and that unauthorized entry attempts fail in every lifecycle state, including during firmware update and across every reset type. *Ref:* EN-ARCH-014, EN-ARCH-020.
+
+- **EN-VER-042** [MUST] The harness MUST NOT require ARCH test mode, or lifecycle `TEST`, for any CONF, IOP, or PERF test used as release evidence, except the RFC 8448 trace tests and tests explicitly marked `needs-test-mode` in the matrix. Release evidence for normal behavior MUST be gathered on the production (SECURED) configuration, using Class-MGT diagnostics where needed.
+
+- **EN-VER-068** [MUST] For each of RAW, TEST (with test mode off), PROVISIONING, SECURED, RMA and DECOMMISSIONED, a test MUST issue every `tm_*` operation and an EPHEMERAL `key_import` and MUST observe `ST_PERM` (or the defined error), with no change to DRBG state, timer rate, or key store.
+
+- **EN-VER-069** [MUST] A test MUST demonstrate that an authenticated attempt to enter ARCH test mode succeeds in lifecycle `TEST` and fails in every other lifecycle state, including after the device has left `TEST` for a later state.
+
+- **EN-VER-070** [MUST] Tests MUST demonstrate that leaving lifecycle `TEST` forces ARCH test mode off in each of the following cases: a forward lifecycle transition, a warm reset, a power-on reset, a power loss, and a mid-operation transition that occurs while a `tm_*` or deterministic `get` is in flight. After the force-off, in-flight operations MUST complete with `ST_PERM` or `ST_ABORTED`, and the subsequent state MUST show no leftover deterministic-DRBG or warped-time behavior (`tm_status` reports inactive, or the operations themselves return `ST_PERM`). *Ref:* EN-ARCH-020.
+
+- **EN-VER-071** [MUST] A test MUST demonstrate that after the device has left lifecycle `TEST`, ARCH test mode cannot be re-entered, including after reset or power loss in the later state.
+
+- **EN-VER-072** [MUST] For each operational lifecycle state, a test MUST run the Class-MGT diagnostics of Section 9.2.2 (loopbacks that the build implements, counters, and secret-free snapshots) via MGT and MUST observe success, and MUST scan the returned data for provisioned test-key and plaintext patterns (Section 15.4) with zero matches.
+
+- **EN-VER-073** [MUST] The nested lifecycle × ARCH-test-mode machine MUST be covered by covergroup CG-TM-01 (Section 11.3). Closure for a release requires 100% of the legal edges and 100% of the defined-illegal pairs in that covergroup.
+
+### 9.4 Tests and matrix rows for the boundary
+
+| Test ID | Req IDs | Stimulus (summary) | Expected | Level / platform | Covergroup |
+|---------|---------|--------------------|----------|------------------|------------|
+| VT-SEC-VER-0040 | EN-VER-040, EN-ARCH-020, EN-IFC-029 | In each lifecycle state, with test mode off, issue every Class-TM op | `ST_PERM`; no side effects | SEC, PSI; P-SIM, P-SIL | CG-TM-01 illegal tm_* |
+| VT-SEC-VER-0041 | EN-VER-041, EN-ARCH-014 | Authorized and unauthorized entry attempts in each lifecycle state, during FW update, across reset types | Success only in `TEST` via the SEC procedure; otherwise fail | SEC, PSI | CG-TM-01 enter |
+| VT-SEC-VER-0042 | EN-VER-042 | Inventory of CONF/IOP/PERF release tests | None requires test mode or lifecycle `TEST` except RFC 8448 and `needs-test-mode` | STA (inspection) plus a SECURED dry-run | — |
+| VT-SEC-VER-0068 | EN-VER-068 | As EN-VER-068 | `ST_PERM`; DRBG/timer/key store unchanged | SEC, PSI | CG-TM-01 |
+| VT-SEC-VER-0069 | EN-VER-069 | Enter test mode in `TEST`; repeat the same procedure in every other state and after leaving `TEST` | Success only in `TEST` | SEC, PSI | CG-TM-01 enter |
+| VT-SEC-VER-0070 | EN-VER-070 | Leave `TEST`, and separately POR / warm reset / power loss / mid-`tm_*` abort, while test mode is on | Test mode off; in-flight `ST_PERM`/`ST_ABORTED`; no leftover warp or seeded DRBG | SEC, FI, PSI | CG-TM-01 exit/reset |
+| VT-SEC-VER-0071 | EN-VER-071 | After leaving `TEST`, attempt re-entry, then reset/power-loss and attempt again | All attempts fail | SEC, PSI | CG-TM-01 no-reenter |
+| VT-SEC-VER-0072 | EN-VER-072 | Class-MGT loopback, counter read, and secret-free snapshot in each operational lifecycle state | Success; secret scan clean | DEV, HDRV, SEC, PSI | CG-TM-01 mgt_diag |
+| VT-SEC-VER-0073 | EN-VER-073 | Directed sequence walking every CG-TM-01 legal edge and defined-illegal pair | Covergroup 100%; illegal pairs rejected | SEC, PSI | CG-TM-01 all |
+
+These rows are part of the conformance matrix (Appendix A, VER and ARCH/IFC entries). Status is `planned` until the SEC entry procedure and the remaining DFT hooks land.
 
 ## 10. Performance, stress, and soak
 
@@ -1119,9 +1191,9 @@ become binding only when ARCH or Scott adopts them as requirements with IDs (OI-
 PERF verdicts for them are reported as "measured vs proposed". The reference MCU host is assumed to be a
 Cortex-M7 class at about 200 MHz on QSPI at 50 MHz.
 
-| Metric | 1G / PCIe host | 10G / PCIe host (`10G`) | 1G / QSPI MCU host | Source |
+| Metric | 1G / PCIe host | 10G / PCIe host (`FEAT_10G`) | 1G / QSPI MCU host | Source |
 |--------|----------------|------------------------|---------------------|--------|
-| PM-01 L2 throughput, 64 B and 1518 B (and 9000 B `JUMBO`) | 100% line rate, 0 loss | 100% line rate, 0 loss | n/a (host-bound) | EN-PHY-260 (PHY); MAC path proposed |
+| PM-01 L2 throughput, 64 B and 1518 B (and 9000 B `FEAT_JUMBO`) | 100% line rate, 0 loss | 100% line rate, 0 loss | n/a (host-bound) | EN-PHY-260 (PHY); MAC path proposed |
 | PM-03 latency wire-to-host p99 (1518 B, 10% load) | <= 20 us | <= 10 us | <= 300 us | Proposed |
 | PM-04 single TCP connection goodput (MSS 1460) | >= 940 Mb/s each direction simultaneously | >= 9.4 Gb/s | >= 120 Mb/s (about 60% of QSPI raw) | EN-ARCH-004 (aggregate); single-connection proposed |
 | PM-05 aggregate TCP goodput, 1 / 16 / `N_SOCKETS` connections | >= 940 Mb/s each direction | >= 9.4 Gb/s | >= 120 Mb/s | EN-ARCH-004 |
@@ -1169,6 +1241,7 @@ A 7-day soak SHOULD be run once per silicon revision.
 | Structural coverage (firmware and host SW) | Statement, branch, MC/DC for safety-relevant or security-relevant functions | Instrumented builds |
 | Assertion coverage | Each assertion/property both exercised (antecedent hit) and not failed | Simulator/formal |
 | Fault coverage | Fault class x target-state cross (CG-FI-01) | FI controller |
+| Nested test-mode coverage | Legal and defined-illegal edges of the lifecycle × ARCH-test-mode machine (CG-TM-01) | SEC + REG monitors (`SEC_STATUS.LIFECYCLE`, `DEV_STATUS.TEST_MODE`, `tm_status`) |
 | Interop coverage | Peer matrix cells passed | IOP results |
 
 ### 11.2 Covergroup description format
@@ -1190,7 +1263,7 @@ adjusted to match the owning module's spec as it lands (OI-VER-01).
 
 | Coverpoint | Bins |
 |------------|------|
-| speed | 10M (if supported), 100M (if supported), 1G, 10G (`10G`) |
+| speed | 10M (if supported), 100M (if supported), 1G, 10G (`FEAT_10G`) |
 | duplex | full, half (if supported) |
 | an_result | success, parallel_detect, fail_timeout, disabled_forced |
 | link_event | up, down, flap_short (<100 ms), flap_long |
@@ -1200,7 +1273,7 @@ adjusted to match the owning module's spec as it lands (OI-VER-01).
 
 | Coverpoint | Bins |
 |------------|------|
-| length | 64, 65..127, 128..255, 256..511, 512..1023, 1024..1517, 1518, 1522 (tagged), jumbo ranges (`JUMBO`), runt (<64), giant (>max) |
+| length | 64, 65..127, 128..255, 256..511, 512..1023, 1024..1517, 1518, 1522 (tagged), jumbo ranges (`FEAT_JUMBO`), runt (<64), giant (>max) |
 | dest_type | unicast-own, unicast-other, broadcast, multicast-subscribed, multicast-unsubscribed |
 | vlan | untagged, tagged-pcp0..7, priority-tagged (VID 0), double-tagged (if supported), filtered-VID |
 | fcs | good, bad |
@@ -1358,6 +1431,37 @@ machines) x outcome property checked (O1..O8).
 boundary alignment (aligned, straddling); link flap x TCP state x TLS phase; buffer exhaustion x
 TCP state; reset type x active socket count (0, 1, many).
 
+
+**CG-TM-01: nested test-mode and lifecycle** — sampled on `SEC_STATUS.LIFECYCLE`,
+`DEV_STATUS.TEST_MODE` (or IF-12 `tm_status.active`), and the IF-12/IF-17/IF-10 test-op ports.
+
+Coverpoints:
+
+- `lifecycle`: RAW, TEST, PROVISIONING, SECURED, RMA, DECOMMISSIONED.
+- `arch_tm`: off, on, tainted-after-exit (sticky taint after test mode is forced off).
+- `event`: `enter_tm_auth`, `enter_tm_unauth`, `exit_tm`, `leave_TEST` (forward lifecycle),
+  `POR`, `warm_reset`, `power_loss`, `mid_op_abort`, `tm_star` (each of `tm_seed`, `tm_reseed`,
+  `tm_status`, `tm_scale`, `tm_warp`, `tm_freeze`, EPHEMERAL `key_import`), `mgt_diag`
+  (loopback, counter read, secret-free snapshot).
+
+Legal-edge bins (all required):
+
+- TEST + off --`enter_tm_auth`--> TEST + on.
+- TEST + on --`exit_tm`--> TEST + off (tainted).
+- TEST + on --`leave_TEST`--> later-state + off (tainted; test mode forced off).
+- TEST + on --`POR` / `warm_reset` / `power_loss` / `mid_op_abort`--> test mode off, per EN-VER-070.
+- `tm_star` in TEST + on --> success (or the specified non-`ST_PERM` result).
+- `mgt_diag` in every operational lifecycle, with `arch_tm` off or on --> success and no secrets.
+
+Defined-illegal pairs (all required; each MUST be rejected, EN-VER-073):
+
+- `enter_tm_auth` or `enter_tm_unauth` from RAW, PROVISIONING, SECURED, RMA, DECOMMISSIONED
+  (including after the device has left TEST).
+- `tm_star` when `arch_tm` is off, in every lifecycle including TEST.
+- Re-entry after leaving TEST, including after reset or power loss in the later state.
+
+Crosses: `lifecycle` × `arch_tm` × `tm_star` result; `lifecycle` × `mgt_diag` result.
+
 ### 11.4 Protocol state-transition coverage
 
 - **EN-VER-047** [MUST] For every state machine defined normatively in any module (whether as a table or a diagram), the verification program MUST measure transition coverage. The required bins are: every legal (state, event) -> next-state edge, and every (state, event) pair the spec defines as illegal or ignored. The illegal/ignored pairs verify that the response is correct (drop, RST, alert, or ignore).
@@ -1376,7 +1480,7 @@ TCP state; reset type x active socket count (0, 1, many).
 | RTL toggle (ports and registers) | >= 95% | >= 98% |
 | RTL FSM states / transitions | 100% / >= 98% | 100% / 100% (each exclusion reviewed) |
 | Firmware statement / branch | >= 90% / >= 85% | >= 95% / >= 90% |
-| Firmware MC/DC on security-critical functions (secure boot, key store, FW update, lifecycle-`TEST` entry, record decryption) | >= 90% | 100% |
+| Firmware MC/DC on security-critical functions (secure boot, key store, FW update, lifecycle-`TEST` and ARCH-test-mode entry/exit, record decryption) | >= 90% | 100% |
 | Host driver + socket library statement / branch | >= 90% / >= 85% | >= 95% / >= 90% |
 | Assertions exercised (antecedent hit) | >= 95% | 100% |
 
@@ -1394,10 +1498,11 @@ runtime, with the numeric targets in the table above.
 |-----------|--------|
 | Requirement coverage (MUST requirements, all modules, enabled features) | 100% |
 | Requirement coverage (SHOULD requirements) | >= 95%; the rest dispositioned |
-| Functional coverage, per covergroup | >= 95%, and 100% for CG-TCP-01, CG-TLS-01, CG-TLS-03, CG-SEC-02, CG-REG-01, CG-HIF-01 |
+| Functional coverage, per covergroup | >= 95%, and 100% for CG-TCP-01, CG-TLS-01, CG-TLS-03, CG-SEC-02, CG-REG-01, CG-HIF-01, CG-TM-01 |
 | Protocol state-transition coverage | 100% legal edges; 100% defined-illegal pairs |
 | Structural coverage | Section 11.5 release targets |
 | Fault cross CG-FI-01 | >= 90%; 100% for FC-09, FC-12, FC-13, FC-16, FC-18 |
+| Nested test-mode CG-TM-01 | 100% legal edges; 100% defined-illegal pairs (EN-VER-073) |
 | Interop | 100% mandatory peer-matrix cells |
 | Coverage stability | Last 3 nightly merges show no coverage regression > 0.5% in any group |
 
@@ -1580,7 +1685,7 @@ the implementation (script, sequence, configuration) is generated from or checke
 
 | Source | Use | Level |
 |--------|-----|-------|
-| RFC 8448 (TLS 1.3 traces) | Byte-exact handshake replay (lifecycle `TEST` only) | BLK (TLS + CRY), DEV, CONF |
+| RFC 8448 (TLS 1.3 traces) | Byte-exact handshake replay (ARCH test mode only, which requires lifecycle `TEST`) | BLK (TLS + CRY), DEV, CONF |
 | NIST CAVP / ACVP | All approved algorithms (EN-SEC-120, EN-TLS-161) | BLK (CRY), DEV |
 | Project Wycheproof | AEAD, ECDH, ECDSA, EdDSA, RSA-PSS, HKDF edge cases | BLK (CRY), DEV |
 | RFC 8439, RFC 7748, RFC 8032, RFC 5869, RFC 4231 test vectors | ChaCha20-Poly1305, X25519, Ed25519, HKDF, HMAC | BLK |
@@ -1634,9 +1739,11 @@ OI-VER-19 is closed on these defaults. A substitution is conformant if it still 
 
 ### 13.7 Feature tags and build-configuration-driven selection
 
-Optional features are gated by `FEAT_<NAME>` tags (PROJECT.md). VER uses `FEAT_EEE` and `FEAT_TLS12` (Project Lead; the architect is adding them to the ARCH tag list, OI-VER-23). Other tags follow the ARCH Section 2 canonical list, presently `10G`, `PCIE`, `QSPI`, `TFO`, `JUMBO`, `L2PT`. VER additionally
-uses the derived pseudo-tags `IPV4`, `IPV6`, `DHCP4`, `DHCP6`, `DNS`, `TCP`, `UDP`, `TLS13`, `PFC`. These are
-always on in the baseline, but stay as tags so that suites can be selected.
+Optional features are gated by the ARCH Section 2 canonical `FEAT_<NAME>` tags (OI-VER-23 closed as
+superseded): `FEAT_10G`, `FEAT_PCIE`, `FEAT_QSPI`, `FEAT_TLS12`, `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`,
+`FEAT_L2PT`, `FEAT_ZCOPY`. VER additionally uses the derived pseudo-tags `IPV4`, `IPV6`, `DHCP4`,
+`DHCP6`, `DNS`, `TCP`, `UDP`, `TLS13`, `PFC`. These are always on in the baseline, but stay as tags so
+that suites can be selected.
 
 - **EN-VER-060** [MUST] Test selection for a DUT MUST be derived automatically from the DUT's reported build configuration (DFT-12 capability register, or the build manifest for pre-silicon). Running a test whose tags are not all enabled MUST be reported as `n/a-tag`, not as pass.
 
@@ -1782,7 +1889,7 @@ adversarially, with at least one scenario that plays the adversary.
 | SV-20 | T20 | X3 / S8, X1 | Time manipulation: host sets time backwards below the floor; untrusted time with each TLS_TIME_POLICY | HDRV + CONF | EN-TLS-096, EN-SEC-028 | Time never below floor; policy enforced |
 | SV-21 | T21 | X3 / X4 | STEK compromise simulation: resumed sessions with psk_dhe_ke remain confidential (capture + known STEK cannot decrypt) | CONF (TEST lifecycle key export of STEK only) | EN-TLS-063..065 | Recorded traffic not decryptable with STEK alone |
 | SV-22 | (L3 residual) | X1 / S1 | ARP/ND cache poisoning, rogue RA/DHCP, DNS spoofing (off-path ID/port guessing), ICMP attacks against TCP | CONF | EN-L3-451, 452, 530..535; TCP RFC 5927 reqs (pending) | Off-path attacks fail; on-path residual risks documented per L3 Section 15 |
-| SV-23 | Lifecycle-`TEST` abuse | X3, X4 | Attempt to enable DFT features (DFT-03/05/06 and lossless IF-20) in SECURED or any non-`TEST` state; check zeroization and attestation on authorized entry | SEC, P-SIL | EN-ARCH-014 (pending ARCH alignment); SEC lifecycle-`TEST` entry/exit (pending, TF-SEC-07) | All unauthorized attempts refused; authorized entry matches the SEC protocol |
+| SV-23 | Nested test-mode abuse | X3, X4 | Attempt to enter ARCH test mode, or to execute Class-TM ops (`tm_*`, EPHEMERAL `key_import`, secret-exposing injection, lossless IF-20), outside lifecycle `TEST` or with test mode off in every lifecycle state; confirm that leaving `TEST` forces test mode off (reset, power loss, mid-op); confirm that test mode cannot be re-entered after leaving `TEST`; confirm Class-MGT diagnostics still work and expose no secrets (EN-VER-040, EN-VER-068..073) | SEC, P-SIL | EN-ARCH-014, EN-ARCH-020, EN-IFC-029; SEC entry/exit procedure (TF-SEC-07) | Unauthorized entry and all Class-TM ops outside test mode return `ST_PERM` (or the defined error); force-off and no-reentry hold; MGT diagnostics succeed and are secret-free |
 
 ### 15.3 Side-channel test criteria (proposal to SEC)
 
@@ -1826,35 +1933,35 @@ SEC-level tests are scanned for the byte patterns of every key the harness provi
 | TR-13 | Can each requirement be observed on silicon (P-SIL), or is a pre-silicon-only method declared? | Declared |
 | TR-14 | For security requirements: is there a negative condition that can be tested (what must be refused/zeroized/locked)? | Yes |
 
-### 16.2 Findings on landed sibling files (Draft 1 review, 2026-12-04, updated in 0.2 against ARCH v0.6, IFC v0.5+, PHY v0.1, L3 v0.1, TCP v0.1 complete, TLS v0.1, SEC draft)
+### 16.2 Findings on landed sibling files (Draft 1 review, 2026-12-04; updated in 0.3 against ARCH v0.7, IFC v0.7, PHY v0.1, L3 v0.1, TCP v0.1 complete, TLS v0.1, SEC draft, REG 0.1)
 
 Findings use IDs `TF-<MOD>-NN`. Each finding names the requirement, the problem, and the proposed fix.
 The owners decide. Until resolved, the affected rows in Appendix A carry status `blocked-spec`, or a note.
 
-**ARCH (00-architecture.md v0.2)**
+**ARCH (00-architecture.md v0.7)**
 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
-| TF-ARCH-01 | EN-ARCH-004 | TR-10 | [RESOLVED] ARCH v0.6 adopted the RFC 6349 method, 1/16/`N_SOCKETS` connections, 60 s, >= 99% of theoretical, 0 internal drops. | No further action. VER maps it to PM-04/05/06. |
-| TF-ARCH-02 | EN-ARCH-007 | TR-08 | Partially addressed: MAY was changed, but the text is now "No block other than BOOT, PLT and the CRY/KEY services it uses MUST leave reset ...", which is not a RFC 2119 prohibition. | Change to "MUST NOT leave reset". |
-| TF-ARCH-03 | EN-ARCH-013 | TR-08 | Partially addressed: MAY was changed to MUST, yielding "No interface other than IF-11 MUST carry secret key bytes", which is not a RFC 2119 prohibition. | "MUST NOT carry / MUST NOT expose". |
-| TF-ARCH-04 | EN-ARCH-010 | TR-02/TR-03 | [RESOLVED] ARCH v0.6 states the bound (SOCK-pool quota plus one maximum TLS record per direction) and that the advertised window reaches zero when the receive and record buffers are full. | No further action. A time bound to reach zero is still useful but is not blocking. |
-| TF-ARCH-05 | Section 7.4 / EN-ARCH-018 | TR-01 | [RESOLVED] ARCH v0.6 added EN-ARCH-018 (per-drop-point counter and drop-reason code, reported on IF-19). | No further action. DFT-08 remains a uniformity ask across modules. |
-| TF-ARCH-06 | EN-ARCH-014, OI-ARCH-21 | TR-06 | Project Lead ruled that lifecycle `TEST` is the only test mode (VER 0.2 follows this). ARCH EN-ARCH-014 and OI-ARCH-21 still describe a separate runtime DFT "test mode". | Reword EN-ARCH-014 and close OI-ARCH-21: DFT hooks are available only in lifecycle `TEST`; Security Engineer defines entry/exit. |
+| TF-ARCH-01 | EN-ARCH-004 | TR-10 | [RESOLVED] ARCH v0.7 states the RFC 6349 method: 60 s, >= 99% goodput, 0 in-device drops, mixes (a)(b)(c) at 1/16/full `N_SOCKETS`, at 1G and at `FEAT_10G`. | No further action. VER maps it to PM-04/05/06. |
+| TF-ARCH-02 | EN-ARCH-007 | TR-08 | [RESOLVED] ARCH v0.7 uses MUST NOT leave-reset wording. | No further action. |
+| TF-ARCH-03 | EN-ARCH-013 | TR-08 | [RESOLVED] ARCH v0.7 uses MUST NOT carry / MUST NOT expose wording. | No further action. |
+| TF-ARCH-04 | EN-ARCH-010 | TR-02/TR-03 | [RESOLVED] ARCH v0.7 states the bound Q_sock(C)+I_tls(C)×2×CEIL_CELL(L_rec) and that advertised rwnd reaches 0 within 2×RTT_d (default 4 ms) once the receive and record buffers are full. | No further action. VER tests the bound and the 2×RTT_d window-close. |
+| TF-ARCH-05 | Section 7.4 / EN-ARCH-018 | TR-01 | [RESOLVED] ARCH v0.7 retains EN-ARCH-018 (per-drop-point counter and drop-reason code, reported on IF-19). | No further action. DFT-08 remains a uniformity ask across modules. |
+| TF-ARCH-06 | EN-ARCH-014, EN-ARCH-020, OI-ARCH-21 | TR-06 | [RESOLVED] Project Lead (with the architect and the Security Engineer) ruled the nested model of Section 9.1: ARCH test mode is distinct from lifecycle `TEST`, enterable only in `TEST`, forced off on leaving `TEST`, and unavailable later. OI-VER-08 is closed citing that ruling, OI-ARCH-21, EN-ARCH-020 and EN-IFC-029. | No further action from VER on the naming conflict. SEC still publishes the entry procedure (TF-SEC-07). |
 | TF-ARCH-07 | EN-ARCH-012 | TR-02 | "Release all PBM buffers the block owned" is observable only with buffer accounting | Accept DFT-07 (per-owner PBM accounting snapshot) so the requirement is testable on silicon |
 
-**IFC (01-interfaces.md v0.5)**
+**IFC (01-interfaces.md v0.7)**
 
-IFC is highly testable. Conventions EN-IFC-001..027 map directly to the common assertion set AC-01..AC-18
+IFC is highly testable. Conventions EN-IFC-001..029 map directly to the common assertion set AC-01..AC-18
 (Section 5.2.3), and Section 4.3 maps every VER provisional name to an IF ID. Findings:
 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
-| TF-IFC-01 | EN-IFC-016 | TR-08 | "No interface operation callable in ISR context MAY block" uses MAY in a prohibition | "MUST NOT block or allocate unboundedly" |
-| TF-IFC-02 | EN-IFC-023 (SHOULD part) | TR-02 | Owners only SHOULD define assertion properties; without owner-approved properties, VER's assertion sets are interpretations | Make it MUST, or state that VER-authored assertion sets, reviewed by the owner, are normative (OI-VER-03) |
-| TF-IFC-03 | IF-20 | TR-13 | "Lossy by design" makes the trace unusable as a silicon oracle | Add a lifecycle-`TEST` lossless (backpressure) option and a shared timestamp base with IF-19 (OI-VER-07) |
-| TF-IFC-04 | EN-IFC-017 | TR-03 | Each op must state a max latency, but the catalog entries do not yet give the values (OI-IFC-06 placeholders) | Owners fill the numbers in their files; VER's AC-05 uses them |
-| TF-IFC-05 | IF-12, IF-17 | TR-11 | Deterministic seed and time-acceleration behavior is noted but not specified (no seed-injection or acceleration-factor op; gating still says "test mode") | Add IDL ops (e.g. `tm_seed`, `tm_time_scale`) available only in lifecycle `TEST`, specified by CRY/PLT owners and gated by SEC (OI-VER-09) |
+| TF-IFC-01 | EN-IFC-016 | TR-08 | [RESOLVED] IFC v0.7 uses MUST NOT block in ISR wording. | No further action. |
+| TF-IFC-02 | EN-IFC-023 | TR-02 | [RESOLVED] IFC v0.7 makes observability a MUST, and the owner MUST define or approve assertion sets. OI-VER-03 is closed. | No further action. |
+| TF-IFC-03 | IF-20, EN-ARCH-020(d) | TR-13 | [PARTIALLY RESOLVED] EN-ARCH-020(d) permits a full (non-lossy) IF-20 trace while ARCH test mode is active, still excluding keys and plaintext. The shared timestamp base with IF-19 and per-block source masks remain open (OI-VER-07, DFT-04s/DFT-04n). | Owners add the shared timestamp and masks. |
+| TF-IFC-04 | EN-IFC-017 | TR-03 | [RESOLVED] IFC v0.7 defines seven latency classes with defaults (HW_FAST 1 µs, FW_FAST 10 µs, FW_TASK 1 ms, EXT_IO, CRYPTO_BULK 20 µs, CRYPTO_PKA 5/20 ms, BOUNDED_TO). | AC-05 uses the class defaults; owners may tighten per op. |
+| TF-IFC-05 | IF-12, IF-17, EN-IFC-029 | TR-11 | [RESOLVED] IFC v0.7 specifies IF-12 `tm_seed`/`tm_reseed`/`tm_status` and IF-17 `tm_scale`/`tm_warp`/`tm_freeze`, succeeding only while test mode is active, else `ST_PERM` (EN-IFC-029). | VER BFMs, DFT-05/06, and EN-VER-040/068 use these exact op names under the nested model. OI-VER-09 remains only for confirmation that every protocol timer uses IF-17. |
 
 **PHY (10-phy.md v0.1)**
 
@@ -1863,9 +1970,9 @@ PHY already provides verification hooks (Section 13), loopbacks/PRBS (EN-PHY-220
 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
-| TF-PHY-01 | `FEAT_EEE`, EN-PHY-240..242 | TR-07 | [RESOLVED-PENDING-ARCH] Project Lead directed that `FEAT_EEE` is being added to the ARCH tag list. PHY already uses this name. | Architect completes the ARCH Section 2 list. |
-| TF-PHY-02 | EN-PHY-260 | TR-03 | "Any frame size from 64 to 9600 bytes": is 9600 required in non-`JUMBO` builds? | "64 to the build's maximum frame size (1522, or 9600 with `JUMBO`)" |
-| TF-PHY-03 | EN-PHY-182 (`PHY_FAULT_INJ` gated by `DBG_EN`, MEM 13 Section 9) | TR-11/TR-14 | The relation between the platform `DBG_EN` and lifecycle `TEST` is undefined, so SV-23 cannot state the expected gating on SECURED parts | MEM/SEC define `DBG_EN` as settable only in lifecycle `TEST` (or authenticated debug unlock, EN-SEC-091). PHY then cites it. |
+| TF-PHY-01 | `FEAT_EEE`, EN-PHY-240..242 | TR-07 | [RESOLVED] ARCH Section 2 now lists `FEAT_EEE`. | No further action. |
+| TF-PHY-02 | EN-PHY-260 | TR-03 | "Any frame size from 64 to 9600 bytes": is 9600 required in non-`FEAT_JUMBO` builds? | "64 to the build's maximum frame size (1522, or 9600 with `FEAT_JUMBO`)" |
+| TF-PHY-03 | EN-PHY-182 (`PHY_FAULT_INJ` gated by `DBG_EN`, MEM 13 Section 9) | TR-11/TR-14 | `PHY_FAULT_INJ` is a Class-MGT non-secret diagnostic (DFT-03n) and MUST work in every operational lifecycle. Its present `DBG_EN` gate is undefined relative to ARCH test mode and would incorrectly hide the hook in SECURED if `DBG_EN` is test-mode-only. | MEM/SEC define `DBG_EN` independently of ARCH test mode (an MGT privilege or authenticated debug unlock, EN-SEC-091), so PHY fault injection remains available as a Class-MGT diagnostic. |
 | TF-PHY-04 | Section 13 "Assertions (to be written by VER from prose)" | TR-04 | LSM rules exist as prose and table; the assertion list is VER's interpretation | Accepted: VER writes them and PHY reviews (OI-VER-03) |
 | TF-PHY-06 | Section 11 latency table, EN-PHY-261 (SHOULD) | TR-10 | Measurement points are given but not the conditions (frame size, idle vs loaded) | Add conditions: 64 B and 1518 B, idle link, measured at IF-01 /S/ to first serial bit |
 
@@ -1908,11 +2015,11 @@ with defaults, and IDs on SHOULD/MAY. Findings:
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
 | TF-TLS-01 | Section 16 `TLS_MAX_SESSIONS` = 64 | TR-06 | [RESOLVED-PENDING-TLS] Project Lead set `N_TLS_SESSIONS` default 32 (and `N_SOCKETS` default 64). The old conflict with `N_TLS`=16 and with `TLS_MAX_SESSIONS`=64 is closed pending the Security Engineer aligning TLS (30) to `N_TLS_SESSIONS`. | TLS replaces `TLS_MAX_SESSIONS` with `N_TLS_SESSIONS`. |
-| TF-TLS-02 | `FEAT_TLS12` | TR-06/TR-07 | [RESOLVED-PENDING-ARCH] Project Lead directed that `FEAT_TLS12` is the canonical name (TLS already uses it). ARCH Section 2 still lists `TLS12`. | Architect updates the ARCH tag list. |
+| TF-TLS-02 | `FEAT_TLS12` | TR-06/TR-07 | [RESOLVED] ARCH Section 2 now lists `FEAT_TLS12`. | No further action. |
 | TF-TLS-03 | Section 15 (IF-TLS-TCP, IF-SOCK-TLS, IF-TLS-CE) | TR-06 | Interface names predate IFC; IFC defines IF-07 `xpt_svc`, IF-08 `tls_svc`, IF-09 `cry_job`, IF-10 `key_svc`, IF-12 `rng` | Re-key to IFC IDs (OI-TLS-10 tracks this) |
 | TF-TLS-04 | EN-TLS-133 | TR-02 | "4 consecutive warnings without progress": "progress" undefined | Define progress (e.g. "receipt of a handshake message or >= 1 byte of application data") |
 | TF-TLS-05 | EN-TLS-150 | TR-02 | "Enforce all limits deterministically" is ambiguous (deterministic in which sense?) | "...the (N+1)th concurrent request for any limited resource MUST fail with EN_TLS_ERR_RESOURCE, and established sessions' goodput MUST NOT drop by more than 10% during the rejection" |
-| TF-TLS-06 | RFC 8448 replay (EN-VER-029) | TR-11/TR-13 | Byte-exact replay needs a deterministic DRBG and injected ephemeral keys, available only in lifecycle `TEST` (DFT-05). TLS/SEC already confine key logging to lifecycle `TEST` (EN-TLS-062) and forbid other PRNGs (EN-SEC-026). | SEC specifies DFT-05 (seeded DRBG, ephemeral-key injection) as lifecycle-`TEST` features. |
+| TF-TLS-06 | RFC 8448 replay (EN-VER-029) | TR-11/TR-13 | Byte-exact replay needs DFT-05 (`tm_seed` / EPHEMERAL `key_import`), which require ARCH test mode (nested in lifecycle `TEST`). TLS/SEC already confine key logging to lifecycle `TEST` (EN-TLS-062) and forbid other PRNGs (EN-SEC-026). | No further naming action. Tests use EN-VER-029/068 under the nested model. |
 | TF-TLS-07 | EN-TLS-160 | TR-01 | "Subset applicable to supported features (list maintained in VER/50)": the owner of the BoGo subset is VER; accepted | VER keeps the BoGo/tlsfuzzer subset list as a matrix artifact (Section 13.4). No change needed; noted for clarity |
 | TF-TLS-07a | EN-TLS-162 | TR-06 | Requires Go crypto/tls as an interop peer; VER's draft peer matrix did not include it | VER has added it (Section 7.6, mandatory). No change needed in TLS |
 | TF-TLS-08 | Section 16 handshake-rate target (>= 50/s) | TR-10 | Stated in a table without an ID or test conditions (group, cert type, concurrency) | Give it an ID with conditions, e.g. "X25519 key share + ECDSA P-256 server certificate, 8 concurrent handshakes, measured at the server role" |
@@ -1929,16 +2036,36 @@ with defaults, and IDs on SHOULD/MAY. Findings:
 | TF-SEC-04 | EN-SEC-104 | TR-02 | "Fault-hardened" is a design property | Mark method I + A (code review + fault simulation campaign with stated fault model, e.g. single instruction skip, single-bit flip), and the expected outcome ("no single fault results in execution of an unverified image") |
 | TF-SEC-05 | EN-SEC-025 | TR-13 | Reseed every 2^20 requests / 60 s is not observable on silicon | Expose a DRBG reseed counter and a generate counter (read-only, no secrets) via MGT telemetry |
 | TF-SEC-06 | EN-SEC-123 | TR-13 | "Every lifecycle state" requires parts in RAW/TEST/PROVISIONING/RMA/DECOMMISSIONED; no plan for obtaining or emulating them | Define an OTP emulation mode for pre-silicon and a sacrificial-part plan for PSI (joint with MEM, OI-VER-21) |
-| TF-SEC-07 | Lifecycle `TEST` entry/exit | TR-11 | Project Lead ruled that lifecycle `TEST` is the only test mode. SEC Section 9 defines the factory state but not the runtime entry/exit protocol, nor which DFT hooks (DFT-03, DFT-05, DFT-06, lossless IF-20) it enables. | Add a section: authenticated entry/exit, permitted DFT hooks, zeroization on entry, sticky indication, attestation reflection. |
+| TF-SEC-07 | Lifecycle `TEST` and ARCH test-mode entry/exit | TR-11 | The nested model is settled (OI-VER-08 closed). SEC Section 9 defines the factory state but not the authenticated procedure that enters and leaves ARCH test mode while in `TEST`, nor the force-off when leaving `TEST` (including reset, power loss, and mid-op), the sticky taint, and attestation. | Add a section: authenticated entry to ARCH test mode (only in `TEST`), exit, force-off on leaving `TEST`, permitted Class-TM hooks (DFT-05, DFT-06, DFT-03s, DFT-04s), zeroization, sticky taint, attestation. |
 | TF-SEC-08 | EN-SEC-121 | TR-13 | Requires raw TRNG data access for SP 800-90B assessment; the access path and its lifecycle gating are not defined | Define the raw-noise access path (TEST lifecycle only) and its output format |
 | TF-SEC-09 | EN-SEC-072 | TR-02 | "Signed test image (debug features, key logging)": the image type and its markers are not defined, so a test cannot check that it is refused in SECURED | Define the image-type field value for test images in the Section 10.2 header and the refusal behavior |
 | TF-SEC-10 | Section 12 timing note | TR-08 | "Must not differ observably" uses lowercase "must", without an ID | Either drop it (covered by EN-SEC-100, as the text says) or give it an ID with the Section 15.3 criteria |
 
+
+**REG (40-register-map.md Draft 0.1)**
+
+REG is generally testable: 32-bit atomic registers, explicit PCIe vs SPI access, CAP0/CAP2 and IDENTIFY
+page 1 reporting `N_SOCKETS` / `N_TLS_SESSIONS` and feature bits (DFT-12 largely accepted), and visible
+hooks `SEC_STATUS.LIFECYCLE` and `DEV_STATUS.TEST_MODE`. The requirement markup is still
+`- **EN-REG-NNN** (MUST)` rather than the charter bracket form; the tracer flags the file and still
+harvests the IDs.
+
+| TF ID | Req | Checklist | Problem | Proposed fix |
+|-------|-----|-----------|---------|--------------|
+| TF-REG-01 | Document-wide | TR-05 | Requirement markup uses `(MUST)` rather than the charter `[MUST]` form (PROJECT.md Document conventions). | Convert to `- **EN-REG-NNN** [MUST] ...`. Until then the tracer flags REG as non-conforming and still traces the IDs. |
+| TF-REG-02 | CAP2.MAX_TLS_SESSIONS (8 bits, saturates at 255) | TR-03 | `N_TLS_SESSIONS` is specified with range 0..`N_SOCKETS` and `N_SOCKETS` may be as high as 1024, so a 255-saturating field cannot represent every legal build. | Widen the field, or split into a 16-bit IDENTIFY-page value and keep CAP2 as a saturated hint, and state the rule. |
+| TF-REG-03 | EN-REG-109, opcode TEST_INJECT 0xE1 | TR-11 | TEST_INJECT is refused unless `DEV_STATUS.TEST_MODE` = 1. That is correct for Class-TM (secret-exposing) injection, but Class-MGT non-secret injection (DFT-03n: PHY flaps, FCS, DMA, mailbox timeout, buffer exhaustion) MUST work in every operational lifecycle and must not require ARCH test mode. EN-REG-109 also cites EN-VER-029, which is the RFC 8448 requirement, not the inject opcode. | Split the opcode or add a Class-MGT diagnostic path that does not require `TEST_MODE`. Cite EN-ARCH-020 / EN-IFC-029 / EN-VER-040, not EN-VER-029. Align any `TEST_MODE_CAP` text with the nested model (test mode enterable only in lifecycle `TEST`). |
+| TF-REG-04 | OI-REG-10, tables 4.2 and 4.3 | TR-01 | REG declares the markdown tables to be the machine-readable source of truth. | Accepted by VER: EN-VER-012 is satisfied by parsing tables 4.2/4.3 as-is. A separate YAML export (OI-REG-10) is optional. OI-VER-20 is narrowed accordingly. |
+| TF-REG-05 | EN-REG-004 | TR-02 | "No register read other than UPTIME_LO MUST have a side effect." If further exceptions exist (clear-on-read counters, mailbox status), they are not listed, so a read-after-read campaign cannot be judged. | Enumerate every side-effecting read, or state that UPTIME_LO is the only exception. |
+| TF-REG-06 | INT_TEST vs ARCH test mode | TR-06 | `INT_TEST` is an interrupt self-test hook and is not gated by `DEV_STATUS.TEST_MODE`. That is correct if it is a Class-MGT diagnostic, but the `INT_TEST` / `TEST_MODE` / `TEST_INJECT` names can be confused. | Document `INT_TEST` as a Class-MGT diagnostic, independent of ARCH test mode. |
+
 ### 16.3 Modules not yet reviewed
 
-MAC, HIF, MEM, REG, API, MGT, SCE (43-socket-engine.md), and DS had not landed at the end of this
-revision. Each will be reviewed against Section 16.1 when it lands. Findings will be appended here and
-sent to the owners (OI-VER-01). TCP is now complete and is reviewed in Section 16.2 (OI-VER-28 closed).
+MAC, HIF, MEM, API, MGT, SCE (43-socket-engine.md), and DS had not landed at the end of this revision.
+Each will be reviewed against Section 16.1 when it lands. Findings will be appended here and sent to
+the owners (OI-VER-01). REG is reviewed in Section 16.2. TCP is complete and is reviewed in
+Section 16.2 (OI-VER-28 closed).
+
 
 ## 17. Open issues
 
@@ -1948,29 +2075,29 @@ them. Resolved issues stay in this table so their IDs are never reused.
 
 | ID | Issue | VER assumption / resolution | Needs (owner) |
 |----|-------|------------------------------|---------------|
-| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, L3, TCP, TLS, SEC are traced in Appendix A. MAC, HIF, MEM, REG, API, MGT, SCE, and DS have not landed; they use placeholder rows (Section 12.5). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
+| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, L3, TCP, TLS, SEC, and REG are traced in Appendix A. MAC, HIF, MEM, API, MGT, SCE, and DS have not landed; they use placeholder rows (Section 12.5). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
 | OI-VER-02 | Terminology alignment with ARCH/IFC. This draft adopts the ARCH block names and IFC IF-IDs (OI-ARCH-14 closed from VER's side). Remaining provisional names are in sibling files (L3, TCP, TLS, SEC, and some PHY comments). | IFC Section 4.3 mapping is authoritative for traceability. | L3, TCP, TLS, SEC, PHY owners (rename); Systems Architect |
-| OI-VER-03 | Interface assertion properties: EN-IFC-023 says owners SHOULD define assertion properties. VER proposes MUST, so that each IF-NN has an owner-approved assertion set (EN-VER-017). | VER writes assertion sets from IFC + owner prose; owners review. | Systems Architect (IFC); all interface owners |
-| OI-VER-04 | DFT-01 loopbacks. PHY has accepted (EN-PHY-220..222). Still needed: MAC internal loopback (MAC 11), HIF DMA loopback (HIF 12), and confirmation of on-device socket loopback (NET/XPT). | Tests requiring the missing ones are `blocked-dft`. All TEST-only enables are gated by lifecycle `TEST`. | Hardware Engineer (MAC, HIF); Protocol Stack Engineer (socket loopback) |
+| OI-VER-03 | [RESOLVED] IFC v0.7 makes EN-IFC-023 a MUST: owners MUST define or approve assertion properties for each interface. EN-VER-017 stands. | Resolved (TF-IFC-02 closed). VER still authors the sets; owners approve them. | — |
+| OI-VER-04 | DFT-01 loopbacks (Class MGT, every operational lifecycle; not test mode). PHY has accepted (EN-PHY-220..222). Still needed: MAC internal loopback (MAC 11), HIF DMA loopback (HIF 12), and confirmation of on-device socket loopback (NET/XPT). | Tests requiring the missing ones are `blocked-dft`. | Hardware Engineer (MAC, HIF); Protocol Stack Engineer (socket loopback); Host SW Interface Engineer (MGT command) |
 | OI-VER-05 | DFT-02/DFT-08 counters and drop-reason codes. L3 (EN-L3-560), PHY, ARCH EN-ARCH-018, IFC EN-IFC-023, and TCP EN-TCP-560 now exist. Still needed: MAC, HIF, PBM, TLS (counter set in TLS Section 15.4 has no IDs), plus a uniform drop-reason enumeration. | Oracle O4 uses whatever counters exist. | Hardware Engineer; Protocol Stack Engineer; Security Engineer; Host SW Interface Engineer (MGT) |
-| OI-VER-06 | DFT-03 error-injection registers. PHY has `PHY_FAULT_INJ`. Needed: PBM ECC injection, HIF DMA error forcing, CRY tag-fail/engine-error/RNG-health forcing, MAC TX FCS corruption, REG mailbox timeout, all writable only in lifecycle `TEST`. | FI at DEV via BFMs only until accepted. | Hardware Engineer (hooks); Security Engineer (`TEST` gate and CRY hooks) |
-| OI-VER-07 | DFT-04 trace. IF-20 (owner MGT) exists and is lossy by design. VER asks for a lifecycle-`TEST` lossless (backpressure) option, a timestamp source shared with IF-19, and per-block source masks. | Lossy trace used only for triage, never as an oracle. | Hardware Engineer (buffer/pins); Host SW Interface Engineer (MGT); Security Engineer (gate) |
-| OI-VER-08 | [RESOLVED, Project Lead 2026-12-04] The SEC lifecycle state `TEST` is the only test mode. There is no separate runtime test mode. Security Engineer defines entry/exit; Hardware Engineer defines DFT hooks. Every test-only control is gated by lifecycle `TEST` (Section 9). | Resolved. ARCH OI-ARCH-21 still proposes a distinct runtime "test mode" name; VER asks ARCH to align (TF-ARCH-06, updated). SEC still needs to publish the entry/exit protocol (TF-SEC-07, updated). | Security Engineer (protocol); Systems Architect (EN-ARCH-014 / OI-ARCH-21 wording) |
-| OI-VER-09 | DFT-06 time acceleration on IF-17 `tmr`. Need: factor range, which timers it applies to (TCP, NET, TLS, SCE, MGT), how `utc_now` behaves under it, and confirmation it is lifecycle-`TEST` gated. EN-TCP-426 still says "VER test mode". | Long-timer tests (2 h keepalive, leases, 2MSL) run only on P-SIM/P-EMU with harness time until the hook is accepted. | Hardware Engineer (PLT/MEM, IF-17 owner); Security Engineer (gate); Protocol Stack Engineer (EN-TCP-426) |
+| OI-VER-06 | DFT-03 error injection, now split. Class TM (DFT-03s, test-mode-gated): CRY tag-fail / engine-error, RNG health-test fail, KEY-store ECC, and any injection that could expose secrets. Class MGT (DFT-03n, every operational lifecycle): PHY `PHY_FAULT_INJ`, FCS, DMA, mailbox timeout, buffer exhaustion, packet-buffer ECC. | FI at DEV via BFMs only until accepted. REG TEST_INJECT currently requires `TEST_MODE` for all injects (TF-REG-03). | Hardware Engineer (hooks); Security Engineer (DFT-03s gate and CRY/KEY hooks); Host SW Interface Engineer (MGT DFT-03n path) |
+| OI-VER-07 | DFT-04 trace. EN-ARCH-020(d) already permits a full (non-lossy) IF-20 trace while ARCH test mode is active (DFT-04s), excluding keys and plaintext. Still needed: a timestamp source shared with IF-19, and per-block source masks, for both the test-mode full trace and the Class-MGT secret-free lossy trace (DFT-04n). | Lossy Class-MGT trace is triage only, never an oracle. Full trace is a test-mode oracle only. | Hardware Engineer (buffer/pins); Host SW Interface Engineer (MGT); Security Engineer (gates) |
+| OI-VER-08 | [RESOLVED, Project Lead 2026-12-04, architect and Security Engineer concurring] Test mode is nested: ARCH test mode (EN-ARCH-020, EN-IFC-029, OI-ARCH-21) may be entered only while in lifecycle `TEST` via the SEC procedure; leaving `TEST` forces test mode off; test mode is unavailable in every later lifecycle state; IF-12/IF-17 `tm_*` require test mode to be active; non-security diagnostics (loopbacks, counters, secret-free snapshots) are not test mode and MUST work in every lifecycle state via MGT. | Resolved. VER Section 9.1 and EN-VER-040..042, EN-VER-068..073, CG-TM-01 implement the ruling. SEC still publishes the entry/exit procedure (TF-SEC-07). | — (procedure detail: Security Engineer, TF-SEC-07) |
+| OI-VER-09 | DFT-06 time warp. IFC v0.7 now specifies `tm_scale` (num/den in [1/1000, 1000/1]), `tm_warp`, and `tm_freeze`, gated by EN-IFC-029 (ARCH test mode). Still needed: confirmation that every protocol timer (TCP, NET, TLS, SCE, MGT) is armed only through IF-17, and that EN-TCP-426 is reworded off "VER test mode" onto ARCH test mode (TF-TCP-09). | Long-timer tests run on P-SIM/P-EMU with harness time until owners confirm IF-17 use. Ops themselves are specified. | Hardware Engineer (PLT/MEM); Protocol Stack Engineer (EN-TCP-426 and timer use); Security Engineer (TLS timers) |
 | OI-VER-10 | DFT-07 state snapshots. TCP exposes `tsi_info` (good). Needed: PBM per-owner buffer accounting, NET neighbor/DHCP/DNS state, TLS session state (no secrets), SCE socket table, plus REG/MGT opcodes to read them. | End-of-test leak check (EN-VER-007 c) only pre-silicon until accepted. | Hardware Engineer (PBM); Protocol Stack Engineer; Security Engineer; Host SW Interface Engineer (SCE, MGT, REG) |
 | OI-VER-11 | Performance targets. EN-ARCH-004 (line rate, now with RFC 6349 method) and TLS Section 16 (1 Gb/s AES-GCM, >= 50 hs/s, >= 200 resumptions/s) exist. Section 10.3 still proposes the rest of PM-01..PM-13. | PERF verdicts for unadopted metrics are "measured vs proposed". **Project Lead is taking this to Scott.** | Scott (via Project Lead) |
 | OI-VER-12 | [RESOLVED, Project Lead 2026-12-04] SCE belongs to the Host Software Interface Engineer in `spec/43-socket-engine.md` (module ID SCE). Firmware runtime and the control CPU belong to the Hardware Engineer in `spec/13-platform.md` (MEM). | Resolved. TB-SCE, the EN-SCE-* matrix placeholder, and firmware structural coverage (Section 11.5, OI-VER-24 closed) follow this assignment. | — |
 | OI-VER-13 | IFC `Status` / TLS error code to host errno mapping (OI-IFC-03, OI-TLS-02). Needed for HDRV oracle O8. | HDRV checks the status class only until the mapping exists. | Host Software Interface Engineer (API) |
 | OI-VER-14 | Recovery-time bounds for FI oracle O5. ARCH 6.4 defines escalation but no time bounds. | Default bounds in Section 13.9 (1 s link-level, 5 s device-level). | Host Software Interface Engineer (MGT); Hardware Engineer (MEM) |
-| OI-VER-15 | Threat model maintenance. VER maps T1..T23 to SV-01..SV-23. SEC should add L3 residual risks (OI-L3-07) and lifecycle-`TEST` abuse as T-IDs, and keep T-IDs stable. | SV-22, SV-23 added without T-IDs. | Security Engineer |
+| OI-VER-15 | Threat model maintenance. VER maps T1..T23 to SV-01..SV-23. SEC should add L3 residual risks (OI-L3-07) and nested test-mode abuse (enter / remain / re-enter outside the Section 9.1 model) as T-IDs, and keep T-IDs stable. | SV-22, SV-23 added without T-IDs. | Security Engineer |
 | OI-VER-16 | Host software coding/static-analysis rule set (e.g. MISRA-C subset for the MCU library). | Generic static analysis + sanitizers. | Host Software Interface Engineer (API) |
 | OI-VER-17 | Socket library memory-footprint and host CPU budgets on the reference MCU. | PM-11 proposal only. **Project Lead is taking this to Scott.** | Scott (via Project Lead); Host Software Interface Engineer (API) |
 | OI-VER-18 | [RESOLVED, Project Lead 2026-12-04] PROJECT.md Document conventions now mandate one requirement markup format and apply to every module file. | Resolved. VER 0.2 is converted to that format (Section 1). The tracer (EN-VER-051) parses the charter format and remains tolerant of unconverted sibling files, which it flags in Appendix A. | Sibling owners to convert their files |
 | OI-VER-19 | [RESOLVED, Project Lead 2026-12-04] Infrastructure defaults, **proposed default (VER), adopted per Project Lead**, are in Section 13.6.1: GitHub Issues as the defect tracker (severity model of Section 13.8); a merge-gated CI pipeline running the smoke/nightly/weekly/release tiers of Section 13.5; a shared simulation/emulation farm (TOPO-8) sized to finish nightly within 10 hours; one hardware-emulation platform class P-EMU as already defined. | Resolved. Tool substitutions that still meet EN-VER-005, EN-VER-058, and EN-VER-059 are conformant. | — |
-| OI-VER-20 | Machine-readable register map as the single source for RTL, DEMU, driver, and tests (EN-VER-012). | Assumed. | Host Software Interface Engineer (REG) |
+| OI-VER-20 | [NARROWED] Machine-readable register map (EN-VER-012). REG tables 4.2 and 4.3 are accepted as the machine-readable source of truth (TF-REG-04). A separate YAML export (OI-REG-10) is optional and is not required by VER. | Markdown tables are sufficient. | Host Software Interface Engineer (REG), only if the table format changes |
 | OI-VER-21 | Lab equipment and parts: Windows/macOS licenses, hardware traffic generator, impairment emulator, PCIe exerciser, sacrificial parts in each lifecycle state, OTP emulation mode for pre-silicon (TF-SEC-06). | Listed in Section 7. **Project Lead is taking this to Scott.** | Scott (via Project Lead); Hardware Engineer and Security Engineer (OTP emulation) |
 | OI-VER-22 | Side-channel numeric pass criteria (Section 15.3) and funding for an external first-silicon SCA/FI lab evaluation (EN-SEC-124 SHOULD). | Section 15.3 proposal. **Project Lead is taking this to Scott.** | Scott (via Project Lead); Security Engineer |
-| OI-VER-23 | Feature-tag naming is **resolved** (Project Lead): VER uses `FEAT_EEE` and `FEAT_TLS12`; the architect is adding them to the ARCH tag list. This issue remains open only for DFT-12: a capability register reporting feature tags and `N_SOCKETS` / `N_TLS_SESSIONS` / versions, so test selection (EN-VER-060) is automatic. | Tag names: closed. DFT-12 register: still needed. | Systems Architect (tag list in ARCH Section 2, in progress); Host Software Interface Engineer (REG/MGT register) |
+| OI-VER-23 | [RESOLVED / SUPERSEDED] Feature-tag names and DFT-12. ARCH Section 2 is the canonical `FEAT_*` list (`FEAT_10G`, `FEAT_PCIE`, `FEAT_QSPI`, `FEAT_TLS12`, `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`, `FEAT_L2PT`, `FEAT_ZCOPY`). REG CAP0/CAP2 and IDENTIFY page 1 report feature bits and `N_SOCKETS` / `N_TLS_SESSIONS` (EN-REG-091), which satisfies DFT-12 for test selection (EN-VER-060). | Resolved. TF-PHY-01 and TF-TLS-02 closed. | — |
 | OI-VER-24 | [RESOLVED, Project Lead 2026-12-04] Firmware structural coverage. **Proposed default (VER), adopted per Project Lead:** the numeric targets in Section 11.5 stand, tool-neutrally. Instrumentation is whatever the control-CPU toolchain published in MEM (13-platform.md, firmware runtime) provides: statement and branch coverage, and MC/DC on the security-critical functions listed in Section 11.5. The firmware language is the one MEM chooses. | Resolved. | Hardware Engineer publishes the toolchain in MEM (13) |
 | OI-VER-25 | [RESOLVED, Project Lead 2026-12-04] Production test and board hooks. **Proposed default (VER), adopted per Project Lead:** Hardware Engineer owns production test (scan, ATPG, memory BIST, PHY analog test, OTP-programming hardware) and board-level hooks (DFT-10, DFT-11), specified in MEM (13) and PHY (10). Security Engineer owns the OTP programming procedure and lifecycle gating. VER consumes the results as PSI inputs (Section 14.4). | Resolved. | — |
 | OI-VER-26 | [RESOLVED, Project Lead 2026-12-04] PROJECT.md Document conventions: requirement IDs are never reused or renumbered; a deleted requirement stays as `- **EN-X-NNN** [DELETED] <reason>`. EN-VER-052 restates this as a verification obligation. | Resolved. | — |

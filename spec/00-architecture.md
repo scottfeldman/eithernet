@@ -1,6 +1,6 @@
 # 00 - System Architecture (ARCH)
 
-| Module | ARCH | Version | 0.7 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
+| Module | ARCH | Version | 0.8 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
 
 Companion: spec/01-interfaces.md (IFC). The Systems Architect also owns the living data sheet DS
 (spec/60-datasheet.md), which summarizes features, the block diagram, interfaces, capacity, performance and
@@ -647,22 +647,33 @@ in MEM (13).
    carries key *handles*.
    - **EN-ARCH-013** [MUST] Secret key bytes MUST NOT be carried on any interface other than IF-11, and MUST NOT be
      exposed by any CSR readable by the host or the control CPU. *Ref:* VER TF-ARCH-03.
-2. **Test mode.** "Test mode" is a runtime DFT state, distinct from the SEC (31) lifecycle state `TEST` (a factory
-   lifecycle value). The term is not renamed (OI-ARCH-21). Entry, authentication, zeroization, sticky taint and
-   attestation are specified by SEC; the interface operations are specified in IFC (IF-12, IF-17, and IF-10 for
-   ephemeral-key injection).
-   - **EN-ARCH-014** [MUST] Test mode MUST NOT be enterable in the production lifecycle state unless an authenticated BOOT/SEC
-   procedure has succeeded, and the active/tainted state MUST be visible in a REG status register. *Ref:* VER OI-VER-08.
-   - **EN-ARCH-020** [MUST] While test mode is active the following MUST hold, and when it is not active the test-mode operations
-   of IF-12, IF-17 and IF-10 MUST fail with `ST_PERM`: (a) IF-12 `get` is deterministic from the last `tm_seed` (a
-   `tm_seed` is required before the first `get`); (b) IF-17 time-acceleration, warp and freeze operations are
-   available; (c) IF-10 MAY import EPHEMERAL keys for RFC 8448 replay; (d) IF-20 MAY carry a full transaction trace
-   except key material and TLS plaintext (EN-IFC-026). Entering test mode MUST zeroize KEY ephemeral slots and set a
-   sticky taint, cleared only by power-on reset, that is reflected in attestation; identity and credential keys MUST
-   NOT be usable while the device is tainted. *Ref:* VER DFT-05, DFT-03, OI-VER-08.
-3. **Observability.** Every interface is monitorable (IFC 01 Section 3.10); the `trace` interface IF-20 exports
-   transaction-level events for debug and post-silicon.
-4. **Configurability.** All runtime configuration flows through MGT; blocks do not read NVM directly except BOOT
+2. **Lifecycle TEST and test mode (two nested layers, never independent).** The SEC (31) lifecycle state `TEST` is
+   the gate, and is owned by the Security Engineer. ARCH "test mode" is a runtime enable that exists only inside
+   that gate: it can be entered only while the lifecycle state is `TEST`, and only through the entry and exit
+   procedure defined in `spec/31-security.md` (this file does not define that procedure). The two are not
+   alternative or parallel mechanisms. *Ref:* Project Lead ruling closing OI-ARCH-21, 2026-12-04 19:10 PT.
+   - **EN-ARCH-014** [MUST] Test mode MUST be enterable only while the device lifecycle state is `TEST`, and only
+     through the entry and exit procedure defined by the Security Engineer in SEC (31). Leaving lifecycle `TEST`
+     MUST force test mode off. Test mode MUST NOT be enterable in any later lifecycle state (including production)
+     and MUST NOT be made available there by an authenticated procedure or any other path. The active or inactive
+     state of test mode MUST be visible in a REG status register. *Ref:* OI-ARCH-21 resolved 2026-12-04.
+   - **EN-ARCH-020** [MUST] IF-12 and IF-17 test-mode operations (`tm_seed`, `tm_reseed`, `tm_status`, `tm_scale`,
+     `tm_warp`, `tm_freeze`), and IF-10 EPHEMERAL `key_import` used for RFC 8448 replay, MUST succeed only while
+     test mode is active, which implies that the lifecycle state is `TEST`; they MUST return `ST_PERM` otherwise.
+     While test mode is active: (a) IF-12 `get` is deterministic from the last `tm_seed`, and a `tm_seed` is
+     required before the first `get`; (b) IF-17 time-acceleration, warp and freeze operations are available.
+     Zeroization, sticky taint and attestation on entry and exit are defined by the Security Engineer in SEC (31),
+     not here. *Ref:* IFC EN-IFC-029; SEC (31).
+3. **Non-security diagnostics.** PHY and MAC loopbacks, counters, and buffer-occupancy snapshots that do not
+   expose secret key material or TLS plaintext are ordinary management functions. They are not test mode.
+   - **EN-ARCH-021** [MUST] Those non-security diagnostics MUST be available in every lifecycle state through MGT
+     and MUST NOT be gated by test mode or by lifecycle `TEST`. Interface examples: IF-02 loopback and PRBS
+     controls, IF-18 counters, IF-16 / IF-18 buffer-occupancy snapshots, and IF-20 transaction trace that does not
+     carry keys or TLS plaintext (EN-IFC-026). Connecting IF-11 (the secret plane) to a trace or debug path is not
+     a non-security diagnostic and remains gated by test mode (EN-IFC-025).
+4. **Observability.** Every interface is monitorable (IFC 01 Section 3.10); the `trace` interface IF-20 is a
+   non-security diagnostic as constrained by EN-ARCH-021 and EN-IFC-026.
+5. **Configurability.** All runtime configuration flows through MGT; blocks do not read NVM directly except BOOT
    and KEY.
 
 ---
@@ -710,7 +721,7 @@ in MEM (13).
 | Record | TLS record (header + protected payload). |
 | SQ / CQ | Host submission / completion queue (HIF). |
 | Doorbell | Host write that tells HIF a queue has new entries. |
-| Test mode | SEC-gated runtime DFT state (Section 9). Not the SEC (31) lifecycle state `TEST` (a factory state); see OI-ARCH-21. |
+| Test mode | Runtime enable that can be entered only while the SEC (31) lifecycle state is `TEST`, via the entry and exit procedure in SEC (31). Leaving `TEST` forces it off; it is permanently unavailable in later lifecycle states (Section 9, OI-ARCH-21 resolved). Not the same as non-security diagnostics (EN-ARCH-021). |
 | `N_SOCKETS`, `N_TLS_SESSIONS` | Build-time capacity parameters: host-visible sockets (default 64) and TLS sessions (default 32). Replace the retired names `N_SOCK`, `N_TLS`. |
 | BDP | Bandwidth-delay product, `R x RTT_d` (Section 7.6). |
 | `RTT_d` | Design round-trip time used for buffer sizing (default 2 ms). |
@@ -749,7 +760,7 @@ Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, 
 | OI-ARCH-18 | Architect default | Strap/fuse selection of host interface and PHY `IF_MODE`. | PLT latches `HOST_SEL[1:0]` (00 PCIe, 01 SPI, 10 QSPI, 11 reserved) and `IF_MODE[2:0]` (PHY 10 enumeration) from straps at POR. In lifecycle state production, a programmed OTP strap-override field (lockable, defined by SEC) takes precedence over the pins. The values are readable in a REG status register. Rationale: straps work in bring-up without OTP; OTP stops pin tampering in the field. | Hardware Engineer (13 bring-up table), Security Engineer (OTP map) |
 | OI-ARCH-19 | Architect default | `CELL_SIZE`. Changes the earlier 2048 B assumption. | 256 B with chaining (D-10, Section 7.6). Data ports (DMA, CRY, MAC) MUST accept chained buffers. Rationale: storage efficiency and small-frame floods. | Hardware Engineer (PBM), Security Engineer (CRY scatter-gather) |
 | OI-ARCH-20 | Architect default | Where TLS handshake memory lives. | In control-CPU SRAM, not packet memory: `TLS_MAX_HANDSHAKES` 8 x 24 KiB = 192 KiB (TLS 30 Section 16). MEM (13) CPU SRAM budget MUST include it. | Hardware Engineer |
-| OI-ARCH-21 | Architect default | "Test mode" (runtime DFT state, ARCH) vs lifecycle state `TEST` (SEC) are confusable (VER TF-ARCH-06). | Keep the ARCH/VER term "test mode" for the runtime DFT state and qualify it in the glossary; SEC defines its entry protocol, scope (deterministic DRBG, key injection, error injection, time acceleration), zeroization on entry and sticky taint. Rationale: renaming would break VER and IFC references. | Security Engineer |
+| OI-ARCH-21 | RESOLVED (Project Lead, 2026-12-04 19:10 PT; supersedes the earlier Architect default) | "Test mode" vs lifecycle state `TEST`. | Two nested layers, never independent. Lifecycle `TEST`, owned by SEC, is the gate. ARCH test mode is a runtime enable that can be entered only while the lifecycle is `TEST`, through the entry and exit procedure in `spec/31-security.md`. Leaving `TEST` forces test mode off; test mode is permanently unavailable in later lifecycle states (not available in production after an authenticated SEC entry). Non-security diagnostics are not test mode and are available in every lifecycle through MGT (EN-ARCH-014, EN-ARCH-020, EN-ARCH-021, EN-IFC-029). | none |
 | OI-ARCH-22 | Architect default | Socket buffer defaults in TCP (21) Section 8 (64 KiB send and 64 KiB receive default x 64 sockets = 8 MiB) exceed the SOCK pool. | Treat `TCP.SNDBUF_*` / `RCVBUF_*` as per-socket caps on an elastic share, with a guaranteed 8 KiB + 8 KiB per socket (EN-ARCH-019); SOCK pool is the `TCP.MEM_POOL_BYTES` value (2656 KiB at the 4 MiB default); `L3.REASM_BYTES_MAX` = 32 KiB adopted. Answers TCP OI-TCP-01 and L3 OI-L3-01. | Protocol Stack Engineer confirm |
 | OI-ARCH-23 | Architect default | Internal (non-host-visible) connections. | `N_INT_CONN` = 8 (DHCPv4, DHCPv6 per LIF, `DNS_INFLIGHT_MAX` 4, one DNS-over-TCP), outside `N_SOCKETS`, buffers from CTRL (L3 EN-L3-503). | Protocol Stack Engineer confirm |
 | OI-ARCH-24 | Architect default | Energy-Efficient Ethernet tag (VER TF-PHY-01, OI-VER-23). | `FEAT_EEE` is in the canonical list, default off. PHY (10) already specifies EEE behavior and used `FEAT_EEE`; that name is now official. | Hardware Engineer (PHY, MAC) |

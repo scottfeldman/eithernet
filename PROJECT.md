@@ -35,7 +35,7 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
   `- **EN-X-NNN** [DELETED] <reason>`. Do not cite an ID until it exists.
 - **Feature tags:** optional features are gated by `FEAT_<NAME>` tags; the canonical list lives in
   00-architecture.md (Systems Architect owns it). Request new tags from the architect.
-- **Capacity parameters:** N_SOCKETS (default 64) and N_TLS_SESSIONS (default 32) are build-time parameters;
+- **Capacity parameters:** N_SOCKETS (default 8) and N_TLS_SESSIONS (default 4) are build-time parameters;
   use these names everywhere, never hard-coded counts.
 
 ## Module map (initial; the Systems Architect owns changes)

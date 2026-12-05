@@ -64,7 +64,7 @@ AccECN/L4S, UDP-Lite (RFC 3828), UDP zero checksum over IPv6 (RFC 6935/6936), TC
 | D7 | RFC 9293 §3.8.5 / RFC 6093 | Urgent data may be read out of band | Urgent data always inline (allowed by RFC 6093 §5) | EN-TCP-245 | OI-TCP-02 |
 | D8 | RFC 6056 §3.2 | Ephemeral range 1024-65535 recommended | 49152-65535 default, configurable | EN-TCP-081 | OI-TCP-12 |
 - **EN-TCP-002** [MUST] TCP and UDP MUST operate identically over IPv4 and IPv6 except where a requirement names a
-  family (MSS defaults, checksum rules). *Ref:* RFC 9293 §3.1 (pseudo-header per IP version); RFC 8200 §8.1.
+  family (MSS defaults, checksum rules). *Ref:* RFC 9293 §3.1 (pseudo-header per IP version); RFC 8200 §8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 2. Block context
 
@@ -104,15 +104,15 @@ Detailed in spec/20-network-layer.md §3.2. XPT obligations:
 
 - **EN-TCP-003** [MUST] Every TCB and connected UDP endpoint MUST hold a `route_hint` from IF-04 `route_query` and MUST
   re-query when `tx_status` reports `ST_NET_ROUTE_STALE`. The source address chosen at open is kept for the life of
-  the connection. *Ref:* RFC 1122 §3.3.1.2, §4.2.3.7 (source address fixed per connection); RFC 4861 §5.2.
+  the connection. *Ref:* RFC 1122 §3.3.1.2, §4.2.3.7 (source address fixed per connection); RFC 4861 §5.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-004** [MUST] XPT MUST post IF-04 `nbr_confirm` when an ACK advances SND.UNA (forward progress), at most
-  once per `L3.NBR_BASE_REACHABLE_MS/2` per TCB. *Ref:* RFC 4861 §7.3.1.
+  once per `L3.NBR_BASE_REACHABLE_MS/2` per TCB. *Ref:* RFC 4861 §7.3.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-014** [MUST] XPT MUST keep IF-04 `rx` ready at line rate; segments XPT cannot accept are dropped and counted
   at the XPT RX drop point (ARCH 00 §7.4) according to RFC 9293 rules (out of window) or UDP rules (no socket / no
-  credit). ACK, RST and SYN-ACK segments MUST be sent with `L4TxDesc.flags.ctrl_class` from the PBM CTRL pool. *Ref:* ARCH 00 §7.4, EN-ARCH-009; IFC 01 IF-04; RFC 9293 §3.10.7.
+  credit). ACK, RST and SYN-ACK segments MUST be sent with `L4TxDesc.flags.ctrl_class` from the PBM CTRL pool. *Ref:* ARCH 00 §7.4, EN-ARCH-009; IFC 01 IF-04; RFC 9293 §3.10.7. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-015** [MUST] XPT MUST verify the L4 checksum (TCP, UDP) when `L4RxDesc.status.l4_csum_status` = not
   checked, and MUST discard and count segments with a bad checksum; on TX, XPT computes the checksum or sets
-  `csum_offload` (OI-IFC-09 decides who computes). *Ref:* RFC 9293 §3.1; RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1.
+  `csum_offload` (OI-IFC-09 decides who computes). *Ref:* RFC 9293 §3.1; RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 3.2 IF-07 xpt_svc (provided; owner XPT) - detailed definition
 
@@ -172,29 +172,29 @@ control ops `open`/`close`/`accept`/`setopt`/`status` bounded by firmware latenc
 responds when the SYN is sent (connection result arrives as `CONNECTED`/`ERROR` event), not when established.
 
 - **EN-TCP-005** [MUST] IF-07 MUST provide the functional equivalents of RFC 9293 OPEN (active/passive), SEND,
-  RECEIVE, CLOSE, ABORT and STATUS, and asynchronous error reporting, as the ops above. *Ref:* RFC 9293 §3.9.1; RFC 1122 §4.2.4.1.
+  RECEIVE, CLOSE, ABORT and STATUS, and asynchronous error reporting, as the ops above. *Ref:* RFC 9293 §3.9.1; RFC 1122 §4.2.4.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-006** [MUST] Data returned by `recv` MUST be the in-order byte stream with no loss, duplication or
   reordering; FIN_REACHED is returned only after all preceding bytes are returned. Boundaries of returned
-  `BufChain`s carry no meaning (consumers, including TLS, MUST accept arbitrary fragmentation, EN-TLS-141). *Ref:* RFC 9293 §2.2, §3.10.7.4 (eighth); TLS 30 EN-TLS-141.
+  `BufChain`s carry no meaning (consumers, including TLS, MUST accept arbitrary fragmentation, EN-TLS-141). *Ref:* RFC 9293 §2.2, §3.10.7.4 (eighth); TLS 30 EN-TLS-141. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-007** [MUST] Receive flow control MUST be credit based: bytes returned by `recv` remain charged to the
   connection's receive buffer until the consumer posts `recv_done`; the advertised window MUST NOT exceed the
-  uncharged space. This makes the TCP window track the consumer (TLS EN-TLS-140, ARCH EN-ARCH-010). *Ref:* RFC 9293 §3.8.6; ARCH 00 §7.3; design.
+  uncharged space. This makes the TCP window track the consumer (TLS EN-TLS-140, ARCH EN-ARCH-010). *Ref:* RFC 9293 §3.8.6; ARCH 00 §7.3; design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-008** [MUST] `send` MUST accept at most the free send-buffer space and return `accepted`; it never blocks.
   `SEND_SPACE` is raised when free space crosses `TCP.SNDLOWAT` (default 25% of sndbuf). Data accepted by `send` is
-  owned by XPT (EN-IFC-008) and kept by reference until acknowledged (EN-IFC-009). *Ref:* RFC 9293 §3.10.2; IFC 01 §3.6; design.
+  owned by XPT (EN-IFC-008) and kept by reference until acknowledged (EN-IFC-009). *Ref:* RFC 9293 §3.10.2; IFC 01 §3.6; design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-009** [MUST] Errors MUST be reported with the codes of the error-mapping table. Mapping to host errno is
-  owned by SCE/API (EN-IFC-015). *Ref:* RFC 9293 §3.9.1 (error responses), §3.8.3; RFC 1122 §4.2.3.9; RFC 5461 §4.
+  owned by SCE/API (EN-IFC-015). *Ref:* RFC 9293 §3.9.1 (error responses), §3.8.3; RFC 1122 §4.2.3.9; RFC 5461 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-010** [MUST] PUSH/MORE: XPT MUST set PSH on the last segment carrying data of a `send` without MORE, and
-  treat MORE as a cork hint (hold sub-MSS data until uncorked or `TCP.CORK_MS`, default 200 ms). *Ref:* RFC 9293 §3.9.1 (PUSH), §3.7.4; RFC 1122 §4.2.2.2.
+  treat MORE as a cork hint (hold sub-MSS data until uncorked or `TCP.CORK_MS`, default 200 ms). *Ref:* RFC 9293 §3.9.1 (PUSH), §3.7.4; RFC 1122 §4.2.2.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-017** [MUST] `recv` MUST transfer exclusive ownership (reference count 1) of the returned cells so the
   consumer may transform them in place (e.g., TLS in-place AEAD open); XPT MUST NOT retain references to delivered
-  bytes. *Ref:* IFC 01 EN-IFC-008, EN-IFC-010; TLS 30 §15.1 (in-place decrypt expectation); design.
+  bytes. *Ref:* IFC 01 EN-IFC-008, EN-IFC-010; TLS 30 §15.1 (in-place decrypt expectation); design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-018** [MUST] Events MUST be delivered only to the connection's owner (`TsiOpenReq.owner`); connections
   accepted from a listener inherit the listener's owner and `owner_ctx`. `DATA_AVAILABLE`/`SEND_SPACE` MAY be
   coalesced per connection; `PEER_FIN`, `RESET`, `ERROR`, `CLOSED` MUST NOT be coalesced or reordered relative to
-  data of the same connection. *Ref:* IFC 01 EN-IFC-019, IF-07; design.
+  data of the same connection. *Ref:* IFC 01 EN-IFC-019, IF-07; design. *Verify:* T (counter/IF-19 record check).
 - **EN-TCP-019** [MUST] Per-connection credits MUST be independent: a consumer that does not `recv` or `recv_done` on
-  one connection MUST NOT block IF-07 traffic of other connections. *Ref:* IFC 01 EN-IFC-020; ARCH 00 EN-ARCH-010.
+  one connection MUST NOT block IF-07 traffic of other connections. *Ref:* IFC 01 EN-IFC-020; ARCH 00 EN-ARCH-010. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 3.3 TCP-to-TLS boundary (IF-07 with owner = TLS; Security Engineer to confirm)
 
@@ -218,12 +218,12 @@ TLS 1.3 runs on-device above TCP (ARCH D-06). Per IFC 01 OI-IFC-05 (arbitrated):
 
 - **EN-TCP-011** [MUST] XPT MUST NOT inspect or modify payload bytes of TLS-owned connections and MUST provide identical
   ordering and reliability guarantees to all owners. The send buffer of a TLS connection holds ciphertext, so
-  retransmission never re-invokes crypto. *Ref:* RFC 9293 §2.2; RFC 8446 §1, §5 (TLS requires reliable in-order transport); ARCH D-06.
+  retransmission never re-invokes crypto. *Ref:* RFC 9293 §2.2; RFC 8446 §1, §5 (TLS requires reliable in-order transport); ARCH D-06. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-012** [MUST] On RST, timeout or abort of a TLS-owned connection, XPT MUST deliver the `RESET`/`ERROR`
   event to TLS before freeing the TCB, and MUST complete any outstanding TLS ops on that connection with
-  `ST_ABORTED`. *Ref:* RFC 8446 §6; IFC 01 IF-07 errors, EN-IFC-012.
+  `ST_ABORTED`. *Ref:* RFC 8446 §6; IFC 01 IF-07 errors, EN-IFC-012. *Verify:* T (counter/IF-19 record check).
 - **EN-TCP-013** [MUST] A `send` with PUSH on any connection MUST bypass Nagle and cork delays for the data of that
-  `send`. *Ref:* RFC 9293 §3.7.4, §3.9.1 (PUSH); design (TLS handshake latency).
+  `send`. *Ref:* RFC 9293 §3.7.4, §3.9.1 (PUSH); design (TLS handshake latency). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-016** [DELETED] Superseded by ARCH 00 v0.6 §7.2/§7.6: TLS receives ciphertext into its own TLS_REC record buffer, so XPT needs no TLS-specific receive-buffer minimum; replaced by EN-TCP-022.
 - **EN-TCP-022** [MUST] For `owner = TLS`, XPT MUST apply the same receive accounting as for any owner (EN-TCP-007) with the
   per-socket cap `TCP.RCVBUF_DEFAULT` unless TLS sets another via `setopt`, and MUST NOT require a receive buffer above
@@ -249,11 +249,11 @@ Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_le
 | IF-21 `crp` | Reset / quiesce | EN-TCP-021 |
 
 - **EN-TCP-020** [MUST] XPT MUST emit IF-20 trace records for IF-07 transactions and segment-level events (state
-  changes, retransmissions, RTO/TLP fires) without payload bytes. *Ref:* IFC 01 EN-IFC-023, EN-IFC-026.
+  changes, retransmissions, RTO/TLP fires) without payload bytes. *Ref:* IFC 01 EN-IFC-023, EN-IFC-026. *Verify:* T (counter/IF-19 record check).
 - **EN-TCP-021** [MUST] On IF-21 `quiesce_req`, XPT MUST stop accepting new IF-07 ops, complete outstanding ops with
   `ST_ABORTED`, SHOULD send RST on each synchronized TCP connection if the CTRL pool and link permit (so peers do not
   wait for R2), free all buffers it holds (EN-IFC-021) and then assert `quiesce_ack`. All connections are lost
-  across XPT reset. *Ref:* IFC 01 EN-IFC-021; RFC 9293 §3.5.2 (reset generation); RFC 9293 §3.4.3 (quiet time after crash, see EN-TCP-152).
+  across XPT reset. *Ref:* IFC 01 EN-IFC-021; RFC 9293 §3.5.2 (reset generation); RFC 9293 §3.4.3 (quiet time after crash, see EN-TCP-152). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 
 ## 4. Connection table
 
@@ -269,7 +269,7 @@ Ops `udp_open`, `udp_connect`, `udp_sendto`, `udp_recvfrom`, `udp_join`, `udp_le
 
 - **EN-TCP-050** [MUST] The connection table MUST be bounded by the parameters above; values are build-time maxima
   derived from `N_SOCKETS` that MGT may lower at runtime. Scaling `N_SOCKETS` within ARCH's 16-1024 range MUST NOT change
-  any interface. Connections accepted but not yet `accept`ed count against `N_SOCKETS`. *Ref:* ARCH 00 §2, §7.5 (`N_SOCKETS`); design.
+  any interface. Connections accepted but not yet `accept`ed count against `N_SOCKETS`. *Ref:* ARCH 00 §2, §7.5 (`N_SOCKETS`); design. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 4.2 TCB contents (logical)
 
@@ -299,10 +299,10 @@ tcp_demux(seg, lif):
 ```
 
 - **EN-TCP-060** [MUST] Demultiplexing MUST use the full 4-tuple plus zone; exact matches take precedence over
-  listeners, and specific-address listeners over wildcard listeners. *Ref:* RFC 9293 §3.10.7.1-§3.10.7.3; RFC 1122 §4.2.2.18 (passive open, local address wildcard).
+  listeners, and specific-address listeners over wildcard listeners. *Ref:* RFC 9293 §3.10.7.1-§3.10.7.3; RFC 1122 §4.2.2.18 (passive open, local address wildcard). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-061** [MUST] The hash MUST be keyed with a per-boot secret from SEC so that remote hosts cannot force
   bucket collisions; worst-case chain length MUST be bounded (`TCP.BUCKET_DEPTH_MAX`, default 8; insertion beyond it
-  fails as table-full). Algorithm choice (Toeplitz, SipHash or other) is delegated to HW/SEC (OI-TCP-05). *Ref:* RFC 4987 §2 (state-exhaustion attacks); design.
+  fails as table-full). Algorithm choice (Toeplitz, SipHash or other) is delegated to HW/SEC (OI-TCP-05). *Ref:* RFC 4987 §2 (state-exhaustion attacks); design. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-TCP-062** [MUST] Two connection-table entries MUST NOT share the same (zone, local address, local port, remote
   address, remote port); a listener `open` on an address/port already held by another listener MUST fail with
   `ST_ADDR_IN_USE` unless REUSEADDR semantics defined by SCE/API apply (OI-TCP-02). *Ref:* RFC 9293 §3.4 (connection = socket pair), §3.9.1 (OPEN). *Verify:* T: attempt duplicate 4-tuple active open (rejected) and duplicate listener bind (`ST_ADDR_IN_USE`); accepted connections on one listener share the local pair.
@@ -311,23 +311,23 @@ tcp_demux(seg, lif):
 
 - **EN-TCP-070** [MUST] Passive opens MUST NOT allocate a full TCB on SYN. A SYN to a listener creates a SYN-cache
   entry {4-tuple, ISS, IRS, peer MSS, WS, SACK_OK, TS.Recent, ts_offset, retransmit count, timer}, and the
-  SYN-ACK is sent from it. The full TCB is allocated when the third-segment ACK validates. *Ref:* RFC 4987 §3.3 (SYN cache); RFC 9293 §3.10.7.2.
+  SYN-ACK is sent from it. The full TCB is allocated when the third-segment ACK validates. *Ref:* RFC 4987 §3.3 (SYN cache); RFC 9293 §3.10.7.2. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-071** [MUST] When the SYN cache is full (or a per-listener share `TCP.SYNCACHE_PER_LISTENER` is exceeded)
   and `TCP.SYNCOOKIES` = AUTO (default), TCP MUST answer SYNs with SYN cookies instead of caching; ON forces
-  cookies always, OFF drops the SYN (counted). *Ref:* RFC 4987 §3.6; design.
+  cookies always, OFF drops the SYN (counted). *Ref:* RFC 4987 §3.6; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-072** [MUST] A SYN cookie ISS MUST be computed as: top 5 bits = time counter t (64 s period) mod 32;
   next 3 bits = MSS table index; low 24 bits = keyed PRF(secret, 4-tuple, t, IRS) truncated. If timestamps are
   negotiated, WS (4 bits), SACK_OK (1 bit) and ECN (1 bit) MUST be encoded in the low 6 bits of the TSval sent.
-  Cookies older than 2 periods MUST be rejected. The MSS table is {536, 1220, 1340, 1400, 1440, 1460, 4312, 8960}. *Ref:* RFC 4987 §3.6 (encoding guidance); design.
+  Cookies older than 2 periods MUST be rejected. The MSS table is {536, 1220, 1340, 1400, 1440, 1460, 4312, 8960}. *Ref:* RFC 4987 §3.6 (encoding guidance); design. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-TCP-073** [MUST] SYN-ACK retransmission from the SYN cache MUST follow the RTO initial value and backoff
-  (§10.1) up to `TCP.SYNACK_RETRIES` (default 5); entries are then freed silently. *Ref:* RFC 6298 §2.1, §5.5; RFC 9293 §3.8.3 (R2 for SYN >= 3 min, applies to active opens only).
+  (§10.1) up to `TCP.SYNACK_RETRIES` (default 5); entries are then freed silently. *Ref:* RFC 6298 §2.1, §5.5; RFC 9293 §3.8.3 (R2 for SYN >= 3 min, applies to active opens only). *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 4.5 Accept queue
 
 - **EN-TCP-075** [MUST] A completed passive connection MUST be placed in its listener's accept queue (bounded by the
   listener's backlog, <= `TCP.BACKLOG_MAX`, default 8) and counts against `N_SOCKETS`. If the accept queue or connection
   store is full when the handshake completes, TCP MUST discard the ACK and keep the SYN-cache entry (peer
-  retransmits or the entry expires); `TCP.SYN_OVERFLOW` = DROP (default) | RST changes this to sending RST. *Ref:* RFC 9293 §3.10.7.2 (listen), §3.5.1; RFC 4987 §3.1; design.
+  retransmits or the entry expires); `TCP.SYN_OVERFLOW` = DROP (default) | RST changes this to sending RST. *Ref:* RFC 9293 §3.10.7.2 (listen), §3.5.1; RFC 4987 §3.1; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 4.6 Ephemeral port selection
 
@@ -345,12 +345,12 @@ select_ephemeral(local, remote, rport, proto):
 ```
 
 - **EN-TCP-080** [MUST] Ephemeral ports for TCP active opens MUST be selected by RFC 6056 Algorithm 4 with secrets
-  from SEC; UDP ephemeral ports (unconnected) MUST use RFC 6056 Algorithm 1 or 2 (random), since no remote is known. *Ref:* RFC 6056 §3.3.1, §3.3.2, §3.3.4.
+  from SEC; UDP ephemeral ports (unconnected) MUST use RFC 6056 Algorithm 1 or 2 (random), since no remote is known. *Ref:* RFC 6056 §3.3.1, §3.3.2, §3.3.4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-TCP-081** [MUST] The ephemeral range MUST be configurable; default 49152-65535. (RFC 6056 recommends
   1024-65535 for more entropy; the narrower IANA dynamic range is chosen to avoid colliding with host-registered
-  service ports bound later. Listed as OI-TCP-12.) *Ref:* RFC 6056 §3.2; RFC 6335 §6.
+  service ports bound later. Listed as OI-TCP-12.) *Ref:* RFC 6056 §3.2; RFC 6335 §6. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-082** [MUST] Exhaustion MUST return `ST_XPT_ADDR_NOT_AVAIL` to the opener and increment a counter; it MUST NOT reuse
-  a 4-tuple held by a TIME-WAIT entry unless §12.3 allows it. *Ref:* RFC 6056 §3.1; RFC 6191 §2.
+  a 4-tuple held by a TIME-WAIT entry unless §12.3 allows it. *Ref:* RFC 6056 §3.1; RFC 6191 §2. *Verify:* T (counter/IF-19 record check).
 
 ## 5. TCP state machine
 
@@ -438,12 +438,12 @@ Notation: "ok-seq" = segment passes the RFC 9293 acceptability test (§5.3 step 
 | 45 | any | user SEND in CLOSE_WAIT/ESTABLISHED | queue | unchanged | 9293 §3.10.2 |
 | 46 | any after CLOSE | user SEND | error "connection closing" | unchanged | 9293 §3.10.2 |
 
-- **EN-TCP-100** [MUST] The TCP engine MUST implement every transition of the table in §5.2, and no others. *Ref:* RFC 9293 §3.3.2, §3.10.
-- **EN-TCP-101** [MUST] Simultaneous open (row 13) and simultaneous close (row 32 -> CLOSING) MUST be supported. *Ref:* RFC 9293 §3.5, §3.6 (case 3); RFC 1122 §4.2.2.10.
+- **EN-TCP-100** [MUST] The TCP engine MUST implement every transition of the table in §5.2, and no others. *Ref:* RFC 9293 §3.3.2, §3.10. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-101** [MUST] Simultaneous open (row 13) and simultaneous close (row 32 -> CLOSING) MUST be supported. *Ref:* RFC 9293 §3.5, §3.6 (case 3); RFC 1122 §4.2.2.10. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-102** [MUST] RSTs generated by the engine MUST be rate-limited (`TCP.RST_RATE`, default 100/s, burst 20) and
-  MUST NOT be sent in response to a RST. *Ref:* RFC 9293 §3.5.2; RFC 4987 §2 (backscatter); design.
+  MUST NOT be sent in response to a RST. *Ref:* RFC 9293 §3.5.2; RFC 4987 §2 (backscatter); design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-103** [MUST] A user CLOSE in SYN_RCVD (row 21) MUST be deferred until the TCB reaches ESTABLISHED or
-  the queued data is sent, then send FIN. *Ref:* RFC 9293 §3.10.4.
+  the queued data is sent, then send FIN. *Ref:* RFC 9293 §3.10.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 5.3 Segment arrival (synchronized states)
 
@@ -482,16 +482,16 @@ tcp_rx(tcb, seg):                                  // RFC 9293 §3.10.7.4 order,
 
 - **EN-TCP-110** [MUST] Segment processing MUST follow the order of RFC 9293 §3.10.7.4 with RFC 5961 and RFC 7323
   checks inserted as in the pseudocode; the TCP checksum MUST be verified (or hardware status accepted) before any
-  processing. *Ref:* RFC 9293 §3.1 (checksum), §3.10.7.4; RFC 5961 §3-§5; RFC 7323 §5.3.
+  processing. *Ref:* RFC 9293 §3.1 (checksum), §3.10.7.4; RFC 5961 §3-§5; RFC 7323 §5.3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-111** [MUST] The segment acceptability test MUST implement the four cases of RFC 9293 (zero/non-zero
-  length x zero/non-zero window), and when RCV.WND is zero MUST still process valid ACKs, URG and RST. *Ref:* RFC 9293 §3.4 (acceptability table), §3.10.7.4.
+  length x zero/non-zero window), and when RCV.WND is zero MUST still process valid ACKs, URG and RST. *Ref:* RFC 9293 §3.4 (acceptability table), §3.10.7.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-112** [MUST] Segments carrying data beyond the right window edge MUST be trimmed, not dropped wholesale,
-  keeping the in-window part. *Ref:* RFC 9293 §3.10.7.4 (first); RFC 1122 §4.2.2.20(b).
+  keeping the in-window part. *Ref:* RFC 9293 §3.10.7.4 (first); RFC 1122 §4.2.2.20(b). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-113** [MUST] Out-of-order segments MUST be queued (bounded by `TCP.OOO_SEGS_MAX`, default 32 per
   connection, and by receive buffer space) and SHOULD be coalesced; when a hole is filled, the in-order run is
-  delivered at once. *Ref:* RFC 9293 §3.10.7.4 (seventh), §3.4; RFC 1122 §4.2.2.20(g).
+  delivered at once. *Ref:* RFC 9293 §3.10.7.4 (seventh), §3.4; RFC 1122 §4.2.2.20(g). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-114** [MUST] Segments to a closed port, and with source/destination address broadcast or multicast, MUST
-  be dropped without RST. *Ref:* RFC 1122 §4.2.3.10; RFC 9293 §3.9.2.1 (broadcast/multicast).
+  be dropped without RST. *Ref:* RFC 1122 §4.2.3.10; RFC 9293 §3.9.2.1 (broadcast/multicast). *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 6. Sequence space, ISN, and RFC 5961
 
@@ -503,9 +503,9 @@ ISN = M + F(localip, localport, remoteip, remoteport, isn_secret)      // RFC 65
   F = keyed PRF (SEC block, >= 128-bit key from CSPRNG at boot); output 32 bits
 ```
 
-- **EN-TCP-150** [MUST] ISNs MUST be generated by the RFC 6528 algorithm above. *Ref:* RFC 6528 §3; RFC 9293 §3.4.1.
+- **EN-TCP-150** [MUST] ISNs MUST be generated by the RFC 6528 algorithm above. *Ref:* RFC 6528 §3; RFC 9293 §3.4.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-151** [MUST] `isn_secret` MUST be generated from the SEC CSPRNG at boot and MUST NOT be exposed via
-  any interface; it SHOULD be rotated only at boot to keep RFC 6528 monotonicity per 4-tuple. *Ref:* RFC 6528 §3, §4.
+  any interface; it SHOULD be rotated only at boot to keep RFC 6528 monotonicity per 4-tuple. *Ref:* RFC 6528 §3, §4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-TCP-152** [MUST] Each build MUST declare one of two protections against old duplicate segments after a reboot via the
   build-time parameter `TCP_BOOT_QUIET`, reported in a REG capability bit: ON = XPT sends no TCP segments for `TCP.MSL_S`
   after XPT initialization (RFC 9293 quiet time); OFF (default build) = protection relies on the RFC 6528 clock-driven
@@ -514,46 +514,46 @@ ISN = M + F(localip, localport, remoteip, remoteport, isn_secret)      // RFC 65
 ### 6.2 Timestamp offsets
 
 - **EN-TCP-155** [MUST] TSval MUST be derived from a 1 ms clock (`TCP.TS_HZ` = 1000) plus a per-connection offset
-  `ts_offset = F(localip, remoteip, ts_secret)` so that it does not reveal uptime and is monotonic per 4-tuple. *Ref:* RFC 7323 §5.4 (clock 1 ms-1 s), Security/Privacy considerations (random offset); RFC 6191 §2 (monotonic per host pair helps TIME-WAIT reuse).
+  `ts_offset = F(localip, remoteip, ts_secret)` so that it does not reveal uptime and is monotonic per 4-tuple. *Ref:* RFC 7323 §5.4 (clock 1 ms-1 s), Security/Privacy considerations (random offset); RFC 6191 §2 (monotonic per host pair helps TIME-WAIT reuse). *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 
 ### 6.3 RFC 5961 protections
 
 - **EN-TCP-160** [MUST] RST acceptance: in synchronized states, a RST MUST reset the connection only if SEG.SEQ ==
   RCV.NXT; if in window but not exact, TCP MUST send a challenge ACK `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>` and drop;
-  otherwise drop silently. *Ref:* RFC 5961 §3.2.
+  otherwise drop silently. *Ref:* RFC 5961 §3.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-161** [MUST] Any SYN received in a synchronized state MUST elicit a challenge ACK and be dropped,
-  regardless of its sequence number. *Ref:* RFC 5961 §4.2; RFC 9293 §3.10.7.4 (fourth).
+  regardless of its sequence number. *Ref:* RFC 5961 §4.2; RFC 9293 §3.10.7.4 (fourth). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-162** [MUST] ACK acceptance: segments with SEG.ACK outside [SND.UNA - MAX.SND.WND, SND.NXT] MUST be dropped
-  after sending an ACK. *Ref:* RFC 5961 §5.2.
+  after sending an ACK. *Ref:* RFC 5961 §5.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-163** [MUST] Challenge ACKs MUST be rate-limited **per connection** (`TCP.CHALLENGE_ACK_PER_CONN`, default
   10 per 5 s) and MAY additionally be limited device-wide only with a randomized limit; a deterministic
-  device-wide counter MUST NOT be used because it creates an off-path side channel (CVE-2016-5696). *Ref:* RFC 5961 §7 (rate limit), §10 (security considerations); design.
+  device-wide counter MUST NOT be used because it creates an off-path side channel (CVE-2016-5696). *Ref:* RFC 5961 §7 (rate limit), §10 (security considerations); design. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 
 ## 7. TCP options
 
 - **EN-TCP-180** [MUST] TCP MUST correctly skip any option it does not recognize using its length byte, MUST handle
   options in any order and any segment, and MUST discard (or reset, per RFC 9293) segments whose option length
-  is malformed (length < 2 or exceeding the header). *Ref:* RFC 9293 §3.1 (options), §3.2; RFC 1122 §4.2.2.5.
+  is malformed (length < 2 or exceeding the header). *Ref:* RFC 9293 §3.1 (options), §3.2; RFC 1122 §4.2.2.5. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-181** [MUST] MSS: TCP MUST send the MSS option on every SYN and SYN-ACK and MUST NOT send it on other
-  segments; value per §9. *Ref:* RFC 9293 §3.7.1; RFC 6691 §2.
+  segments; value per §9. *Ref:* RFC 9293 §3.7.1; RFC 6691 §2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-182** [MUST] Window Scale: TCP MUST offer WS on active SYN (shift `rcv_wscale` = smallest value such that
   65535 << shift >= rcv buffer max, <= 14) and on SYN-ACK only if the peer's SYN carried WS; scaling applies only
   if both SYN and SYN-ACK carried it. Received shift values > 14 MUST be treated as 14. The window field in SYN and
-  SYN-ACK segments is never scaled. *Ref:* RFC 7323 §2.2, §2.3.
+  SYN-ACK segments is never scaled. *Ref:* RFC 7323 §2.2, §2.3. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-183** [MUST] SACK: TCP MUST send SACK-Permitted in SYN (and in SYN-ACK only if received); when enabled, it
   MUST generate SACK blocks on every ACK while out-of-order data is held, first block containing the most recently
-  received segment, repeating up to 3 (with TS) or 4 most recent blocks. *Ref:* RFC 2018 §3, §4.
+  received segment, repeating up to 3 (with TS) or 4 most recent blocks. *Ref:* RFC 2018 §3, §4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-184** [SHOULD] D-SACK SHOULD be generated for received duplicates and used (on receipt) for
-  RACK reordering window adaptation and spurious-retransmission undo. *Ref:* RFC 2883 §4; RFC 8985 §6.2 (reo_wnd adaptation via DSACK).
+  RACK reordering window adaptation and spurious-retransmission undo. *Ref:* RFC 2883 §4; RFC 8985 §6.2 (reo_wnd adaptation via DSACK). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-185** [MUST] Timestamps: TCP MUST offer TSopt in SYN, and if both SYNs carry it MUST include TSopt in
   every non-RST segment; when negotiated, received non-RST segments without TSopt SHOULD be dropped silently; when
-  not negotiated, received TSopts MUST be ignored. *Ref:* RFC 7323 §3.2.
+  not negotiated, received TSopts MUST be ignored. *Ref:* RFC 7323 §3.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-186** [MUST] TS.Recent and TSecr MUST be maintained per RFC 7323 §4.3, and PAWS MUST be applied per §5.3,
-  including the 24-day TS.Recent invalidation. *Ref:* RFC 7323 §4.3, §5.3, §5.5.
+  including the 24-day TS.Recent invalidation. *Ref:* RFC 7323 §4.3, §5.3, §5.5. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-187** [MUST] Option sets MUST be configurable per socket (WS, SACK, TS can each be disabled) for
-  interoperability testing; defaults all on. *Ref:* RFC 7323 §2.2, §3.2; RFC 2018 §2 (optional extensions); design.
+  interoperability testing; defaults all on. *Ref:* RFC 7323 §2.2, §3.2; RFC 2018 §2 (optional extensions); design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-188** [MAY] ECN MAY be negotiated per RFC 3168 (`TCP.ECN` = OFF | PASSIVE (default: accept if peer
-  requests) | ON). When negotiated, CE marks MUST trigger the CC response of §11 once per RTT. *Ref:* RFC 3168 §6.1; RFC 8311 §4.
+  requests) | ON). Behavior when negotiated: EN-TCP-355. *Ref:* RFC 3168 §6.1; RFC 8311 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 8. Data transfer
 
@@ -575,7 +575,7 @@ up to a **per-socket cap**. Caps are limits, not reservations.
 - **EN-TCP-205** [MUST] Buffer accounting MUST charge each connection for the PBM cell bytes it holds (cell
   occupancy, `CELL_SIZE` granularity), not only payload bytes, so that small segments cannot exhaust the pool while
   appearing within the window. To bound the overhead XPT MAY coalesce small in-order segments into full cells; this
-  is an EN-ARCH-006 copy point ("TCP coalescing of small writes/segments") and MUST be listed as such. *Ref:* ARCH 00 EN-ARCH-006, §7.2; design (truesize accounting).
+  is an EN-ARCH-006 copy point ("TCP coalescing of small writes/segments") and MUST be listed as such. *Ref:* ARCH 00 EN-ARCH-006, §7.2; design (truesize accounting). *Verify:* I + T.
 - **EN-TCP-206** [MUST] XPT MUST reserve `TCP.SNDBUF_MIN` + `TCP.RCVBUF_MIN` (in cells) in the SOCK pool when a TCP
   connection or UDP endpoint is created (`open`, accepted connection, `udp_open`) and release it when the entry is
   freed; creation MUST fail with `ST_NO_BUF` (passive: SYN dropped and counted) if the reservation cannot be made. The
@@ -586,62 +586,61 @@ up to a **per-socket cap**. Caps are limits, not reservations.
 
 - **EN-TCP-210** [MUST] The advertised receive window MUST equal free receive buffer space (rounded down to a
   multiple of 2^rcv_wscale), and TCP SHOULD NOT shrink the window (move the right edge left); when space is short it
-  MUST instead stop advancing the right edge. *Ref:* RFC 9293 §3.8.6; RFC 7323 §2.4 (rounding).
+  MUST instead stop advancing the right edge. *Ref:* RFC 9293 §3.8.6; RFC 7323 §2.4 (rounding). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-211** [MUST] When a peer shrinks its window (moves the right edge left), XPT MUST retain all data already sent
   beyond the new right edge in the send buffer, MUST NOT count it as lost or retransmit it until the window again
   covers it (zero-window probes excepted), and MUST NOT abort the connection because of the shrink. *Ref:* RFC 9293 §3.8.6; RFC 1122 §4.2.2.16. *Verify:* T: peer advertises a shrunk window; capture shows no retransmission beyond the edge, data delivered intact after the window reopens, connection stays ESTABLISHED.
 - **EN-TCP-212** [MUST] Receiver SWS avoidance: the right window edge MUST only be advanced when the increase is at
-  least min(RCV.BUFF/2, Eff.snd.MSS). *Ref:* RFC 9293 §3.8.6.2.2; RFC 1122 §4.2.3.3.
+  least min(RCV.BUFF/2, Eff.snd.MSS). *Ref:* RFC 9293 §3.8.6.2.2; RFC 1122 §4.2.3.3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-213** [MUST] Sender SWS avoidance: data is sent when a full SMSS can be sent, or when PUSHed (or
   NODELAY) and all queued data can be sent, or when at least Fs=1/2 of the max window seen can be sent, or on the
-  override timer (`TCP.SWS_OVERRIDE_MS`, default 200 ms). *Ref:* RFC 9293 §3.8.6.2.1; RFC 1122 §4.2.3.4.
+  override timer (`TCP.SWS_OVERRIDE_MS`, default 200 ms). *Ref:* RFC 9293 §3.8.6.2.1; RFC 1122 §4.2.3.4. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-214** [MAY] Receive buffer auto-tuning MAY grow `rcvbuf` up to `TCP.RCVBUF_MAX` based on measured
-  delivery rate x RTT, subject to pool pressure; the initial wscale MUST be computed from the maximum so growth is
-  possible. *Ref:* design; RFC 7323 §2.2 (shift fixed at SYN).
+  delivery rate x RTT, subject to pool pressure; growth is possible because `rcv_wscale` derives from the maximum (EN-TCP-182). *Ref:* design; RFC 7323 §2.2 (shift fixed at SYN). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 
 ### 8.2 Nagle
 
 - **EN-TCP-220** [MUST] The Nagle algorithm MUST be implemented and enabled by default: while unacknowledged data is
   outstanding, a sub-SMSS segment is held until all outstanding data is acknowledged or a full SMSS accumulates. It
-  MUST be disable-able per connection (NODELAY). *Ref:* RFC 9293 §3.7.4; RFC 896; RFC 1122 §4.2.3.4.
+  MUST be disable-able per connection (NODELAY). *Ref:* RFC 9293 §3.7.4; RFC 896; RFC 1122 §4.2.3.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 8.3 Zero window and persist
 
 - **EN-TCP-225** [MUST] When the peer advertises a zero window and data is queued, TCP MUST arm the persist timer
   (initial RTO, exponential backoff capped at `TCP.PERSIST_MAX_MS`, default 60 s) and send 1-byte zero-window
-  probes; probe failures MUST NOT by themselves close the connection as long as the peer ACKs them. *Ref:* RFC 9293 §3.8.6.1; RFC 1122 §4.2.2.17.
+  probes; probe failures MUST NOT by themselves close the connection as long as the peer ACKs them. *Ref:* RFC 9293 §3.8.6.1; RFC 1122 §4.2.2.17. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-226** [MAY] Under resource exhaustion (§15.2 pressure state CRITICAL), TCP MAY abort connections that have
-  been in persist condition longer than `TCP.PERSIST_ABORT_MS` (default 0 = never), reporting `ST_TIMEOUT`. *Ref:* RFC 6429 §2.
+  been in persist condition longer than `TCP.PERSIST_ABORT_MS` (default 0 = never), reporting `ST_TIMEOUT`. *Ref:* RFC 6429 §2. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 8.4 Delayed ACK and ACK generation
 
 - **EN-TCP-230** [MUST] TCP MUST ACK at least every second full-sized segment received and MUST NOT delay an ACK
-  more than `TCP.DELACK_MS` (default 40 ms; MUST be < 500 ms). *Ref:* RFC 9293 §3.8.6.3; RFC 5681 §4.2; RFC 1122 §4.2.3.2.
+  more than `TCP.DELACK_MS` (default 40 ms; MUST be < 500 ms). *Ref:* RFC 9293 §3.8.6.3; RFC 5681 §4.2; RFC 1122 §4.2.3.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-231** [MUST] TCP MUST send an immediate ACK when: an out-of-order segment arrives, a segment fills all or
   part of a hole, a FIN arrives, a window update after zero window is due, or a segment arrives with sequence < RCV.NXT
-  (duplicate, with D-SACK). *Ref:* RFC 5681 §4.2; RFC 2883 §4; RFC 9293 §3.8.6.3.
+  (duplicate, with D-SACK). *Ref:* RFC 5681 §4.2; RFC 2883 §4; RFC 9293 §3.8.6.3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-232** [SHOULD] TCP SHOULD send ACKs immediately (quick-ACK) for the first `TCP.QUICKACK_SEGS` (default 16)
-  segments of a connection and after an idle period, to avoid stalling the peer's slow start. *Ref:* design; RFC 5681 §4.2 ("SHOULD ... not delay" guidance).
+  segments of a connection and after an idle period, to avoid stalling the peer's slow start. *Ref:* design; RFC 5681 §4.2 ("SHOULD ... not delay" guidance). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-233** [MUST] Window updates (no data) MUST be sent when the right edge advances by >= 2*RMSS or by
-  RCV.BUFF/2 after the consumer frees buffer (EN-TCP-007). *Ref:* RFC 9293 §3.8.6.2.2.
+  RCV.BUFF/2 after the consumer frees buffer (EN-TCP-007). *Ref:* RFC 9293 §3.8.6.2.2. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 
 ### 8.5 Segmentation (transmit)
 
 - **EN-TCP-240** [MUST] The TX scheduler MUST form segments of at most Eff.snd.MSS (§9) bytes of payload, limited by
-  min(cwnd - pipe, SND.UNA + SND.WND - SND.NXT) and by the TX pacing/rate limit if configured. *Ref:* RFC 9293 §3.7, §3.8.6; RFC 5681 §3; RFC 6675 §5 (pipe).
+  min(cwnd - pipe, SND.UNA + SND.WND - SND.NXT) and by the TX pacing/rate limit if configured. *Ref:* RFC 9293 §3.7, §3.8.6; RFC 5681 §3; RFC 6675 §5 (pipe). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-241** [SHOULD] TCP SHOULD pace transmissions at rate = k x cwnd / SRTT (k = 2 in slow start, 1.2 in
   congestion avoidance) when the hardware TX scheduler supports it, to avoid line-rate bursts into shallow switch
-  buffers at 1/10 GbE. *Ref:* design (no RFC mandates pacing; hardware support is OI-TCP-06).
+  buffers at 1/10 GbE. *Ref:* design (no RFC mandates pacing; hardware support is OI-TCP-06). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-242** [MAY] Large-send segmentation (one TSI write split into many segments by hardware) MAY be
-  implemented inside the device; it MUST produce exactly the segments the scheduler would have produced in
-  software. Hardware/firmware split is OI-TCP-06. *Ref:* design.
+  implemented inside the device. Hardware/firmware split is OI-TCP-06. *Ref:* design. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-243** [MUST] If large-send segmentation is implemented (EN-TCP-242), the resulting segments (sizes, sequence numbers, flags, options, timestamps) MUST be identical to those the scheduler would produce without it (EN-TCP-240). *Ref:* RFC 9293 §3.7; design. *Verify:* T: identical captures with large-send enabled and disabled for the same `send` pattern.
 
 ### 8.6 Urgent data
 
 - **EN-TCP-245** [MUST] TCP MUST accept urgent pointers of any length and MUST interpret SEG.UP as pointing to the
   octet following the urgent data. Urgent data is delivered inline (never out of band); TSI reports the urgent mark
   as `TsiInfo.urg_offset` and the `URG_MARK` recv flag. TCP MUST NOT send urgent data on TLS sockets; on plain sockets sending URG is
-  supported only if SCE/API exposes it (OI-TCP-02). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4.
+  supported only if SCE/API exposes it (OI-TCP-02). *Ref:* RFC 9293 §3.8.5; RFC 6093 §4, §5; RFC 1122 §4.2.2.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 9. MSS, PMTU and PLPMTUD
 
@@ -652,17 +651,18 @@ Eff.snd.MSS = min(snd_mss + 20, pmtu - ip_hdr_len) - tcp_hdr_len_with_options - 
 ```
 
 - **EN-TCP-260** [MUST] The MSS sent MUST be the LIF MTU minus fixed IP and TCP headers (40 IPv4, 60 IPv6) and MUST
-  NOT include options; if the peer sends no MSS option, 536 (IPv4) or 1220 (IPv6) MUST be assumed. *Ref:* RFC 9293 §3.7.1; RFC 6691 §2; RFC 8200 §5, §8.3.
+  NOT include options; if the peer sends no MSS option, 536 (IPv4) or 1220 (IPv6) MUST be assumed. *Ref:* RFC 9293 §3.7.1; RFC 6691 §2; RFC 8200 §5, §8.3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-261** [MUST] The effective send MSS MUST be recomputed on every PMTU change (IF-04 `icmp_ind(PKT_TOO_BIG)`
   after validation per §12.5), and `MSS_CHANGED` raised to the owner. Segments already queued are re-segmented on
-  retransmission. *Ref:* RFC 9293 §3.7.2, §3.7.3; RFC 1191 §6.4; RFC 8201 §5.4.
-- **EN-TCP-262** [MUST] All TCP segments MUST be sent with DF (IPv4); TCP MUST NOT request L3 fragmentation. *Ref:* RFC 9293 §3.7.2; RFC 1191 §3.
+  retransmission. *Ref:* RFC 9293 §3.7.2, §3.7.3; RFC 1191 §6.4; RFC 8201 §5.4. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-262** [MUST] All TCP segments MUST be sent with DF (IPv4); TCP MUST NOT request L3 fragmentation. *Ref:* RFC 9293 §3.7.2; RFC 1191 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-263** [SHOULD] TCP SHOULD implement Packetization Layer PMTUD (RFC 4821) as a complement to ICMP-based
   PMTUD: (a) black-hole detection: after `TCP.PLPMTU_BH_RTOS` (default 2) consecutive RTOs of full-size segments with
   no PTB, reduce Eff.snd.MSS to `TCP.PLPMTU_BASE_MSS` (default 1024 v4 / 1220 v6 minus headers as computed); (b) probing:
   in congestion avoidance, send one probe segment of a larger size (binary search up to the LIF MTU) at most once per
-  `TCP.PLPMTU_PROBE_INTERVAL_S` (default 600 s); a probe loss MUST NOT be treated as congestion. *Ref:* RFC 4821 §7, §7.5, §7.6.2; RFC 9293 §3.7.2; RFC 8899 (§5 state machine as design reference; DPLPMTUD for UDP is an application function, §14).
-- **EN-TCP-264** [MUST] IF-07 `status` (`TsiInfo.pmtu`, `snd_mss`) and `udp_event(PMTU_CHANGED)` MUST expose the current PMTU and Eff.snd.MSS. *Ref:* RFC 8085 §3.2; RFC 1191 §6.4 (inform upper layers).
+  `TCP.PLPMTU_PROBE_INTERVAL_S` (default 600 s). *Ref:* RFC 4821 §7, §7.5, §7.6.2; RFC 9293 §3.7.2; RFC 8899 (§5 state machine as design reference; DPLPMTUD for UDP is an application function, §14). *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-264** [MUST] IF-07 `status` (`TsiInfo.pmtu`, `snd_mss`) and `udp_event(PMTU_CHANGED)` MUST expose the current PMTU and Eff.snd.MSS. *Ref:* RFC 8085 §3.2; RFC 1191 §6.4 (inform upper layers). *Verify:* T (counter/IF-19 record check).
+- **EN-TCP-265** [MUST] When PLPMTUD (EN-TCP-263) is implemented, loss of a PMTU probe segment MUST NOT trigger a congestion response (no cwnd or ssthresh change) and the probed data MUST be retransmitted in segments of the current Eff.snd.MSS. *Ref:* RFC 4821 §7.6.2, §7.7. *Verify:* T: drop the probe; cwnd unchanged in `TsiInfo`.
 
 ## 10. Loss detection and retransmission
 
@@ -682,18 +682,18 @@ on RTO expiry:              retransmit earliest unacked segment; RTO = min(2*RTO
 on ACK of new data:         restart timer with current RTO (RFC 6298 §5.3); clear backoff after a valid sample
 ```
 
-- **EN-TCP-280** [MUST] XPT MUST compute SRTT, RTTVAR and RTO per RFC 6298 §2 with initial RTO 1 s (`TCP.RTO_INIT_MS`). *Ref:* RFC 6298 §2; RFC 9293 §3.8.1.
+- **EN-TCP-280** [MUST] XPT MUST compute SRTT, RTTVAR and RTO per RFC 6298 §2 with initial RTO 1 s (`TCP.RTO_INIT_MS`). *Ref:* RFC 6298 §2; RFC 9293 §3.8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-281** [SHOULD] `TCP.RTO_MIN_MS` defaults to 1000 ms per RFC 6298 §2.4. It MAY be configured down to 200 ms
-  for LAN deployments; a lower default is a deviation tracked as OI-TCP-08. *Ref:* RFC 6298 §2.4; RFC 8961 §4 (RTO guidance allows other floors with justification).
+  for LAN deployments; a lower default is a deviation tracked as OI-TCP-08. *Ref:* RFC 6298 §2.4; RFC 8961 §4 (RTO guidance allows other floors with justification). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-282** [MUST] `TCP.RTO_MAX_MS` MUST be >= 60 s (default 60 s). Backoff MUST double the RTO on each
-  expiry. *Ref:* RFC 6298 §2.5, §5.5.
+  expiry. *Ref:* RFC 6298 §2.5, §5.5. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-283** [MUST] RTT samples MUST NOT be taken from retransmitted segments unless the timestamp option
   disambiguates them (Karn's algorithm); with timestamps, samples come from TSecr of ACKs that advance SND.UNA. At
-  least one sample per RTT MUST be taken. *Ref:* RFC 6298 §3; RFC 7323 §4.1, §4.2.
+  least one sample per RTT MUST be taken. *Ref:* RFC 6298 §3; RFC 7323 §4.1, §4.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-284** [MUST] Timer management MUST follow RFC 6298 §5: start when data is sent and the timer is not
-  running; stop when all data is acknowledged; restart on ACK of new data. *Ref:* RFC 6298 §5.1-§5.3.
+  running; stop when all data is acknowledged; restart on ACK of new data. *Ref:* RFC 6298 §5.1-§5.3. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-285** [MUST] If the SYN or SYN-ACK was retransmitted and the RTT was not measured, the RTO MUST be reset to
-  3 s when data transmission begins. *Ref:* RFC 6298 §5.7.
+  3 s when data transmission begins. *Ref:* RFC 6298 §5.7. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 10.2 RACK-TLP (RFC 8985)
 
@@ -733,22 +733,22 @@ on PTO expiry:                                             // RFC 8985 §7.3
 
 - **EN-TCP-290** [MUST] When SACK is negotiated, XPT MUST use RACK-TLP as its loss detection algorithm, including
   time-based loss marking with a reordering window, DSACK-driven reordering window adaptation, reordering timer, and
-  Tail Loss Probe, as specified in RFC 8985 §6-§8. *Ref:* RFC 8985 §3, §6, §7, §8.
+  Tail Loss Probe, as specified in RFC 8985 §6-§8. *Ref:* RFC 8985 §3, §6, §7, §8. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-291** [MUST] Per-segment transmit timestamps MUST have resolution <= 1 ms (baseline: IF-17 `now()` at 1 us
-  granularity truncated to 10 us) and MUST be updated on every (re)transmission. *Ref:* RFC 8985 §4 (requirements: per-segment xmit time); design.
+  granularity truncated to 10 us) and MUST be updated on every (re)transmission. *Ref:* RFC 8985 §4 (requirements: per-segment xmit time); design. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-292** [MUST] Lost segments detected by RACK MUST enter fast recovery (once per round) and be
-  retransmitted according to the congestion controller's sending rate (PRR, §11.4). *Ref:* RFC 8985 §9.3 (interaction with CC); RFC 6937 §3.
+  retransmitted according to the congestion controller's sending rate (PRR, §11.4). *Ref:* RFC 8985 §9.3 (interaction with CC); RFC 6937 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-293** [MUST] TLP loss detection: if the ACK for the TLP indicates the probe repaired a single loss
-  (TLP.is_retrans and DSACK for TLP.end_seq not received), XPT MUST invoke one congestion response (cc_on_loss). *Ref:* RFC 8985 §7.4.
+  (TLP.is_retrans and DSACK for TLP.end_seq not received), XPT MUST invoke one congestion response (cc_on_loss). *Ref:* RFC 8985 §7.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-294** [MUST] Without SACK, XPT MUST use DupThresh = 3 duplicate ACKs to enter fast retransmit/fast recovery
-  and RFC 6582 NewReno partial-ACK handling, with RFC 3042 Limited Transmit. TLP MAY still be used. *Ref:* RFC 5681 §3.2; RFC 6582 §3.2; RFC 3042 §2; RFC 8985 §7 (TLP without SACK not required).
+  and RFC 6582 NewReno partial-ACK handling, with RFC 3042 Limited Transmit. TLP MAY still be used. *Ref:* RFC 5681 §3.2; RFC 6582 §3.2; RFC 3042 §2; RFC 8985 §7 (TLP without SACK not required). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-295** [MUST] XPT MUST NOT discard SACKed data from the send buffer before it is cumulatively
-  acknowledged (receiver may renege). On RTO, the SACK scoreboard MUST be cleared. *Ref:* RFC 2018 §8; RFC 6675 §5.1.
+  acknowledged (receiver may renege). On RTO, the SACK scoreboard MUST be cleared. *Ref:* RFC 2018 §8; RFC 6675 §5.1. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-296** [MUST] XPT as receiver MUST NOT renege on SACKed data except under §15.2 CRITICAL pressure; when it
-  does, it MUST discard whole out-of-order runs and stop reporting them. *Ref:* RFC 2018 §8; design.
+  does, it MUST discard whole out-of-order runs and stop reporting them. *Ref:* RFC 2018 §8; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-297** [SHOULD] Spurious retransmission detection SHOULD be implemented using DSACK and timestamps, and
   SHOULD undo the congestion response when a retransmission is shown spurious (CUBIC §11.3 undo; NewReno restore of
-  cwnd/ssthresh). F-RTO MAY be used for RTO spuriousness. *Ref:* RFC 2883 §5; RFC 3522 (Eifel detection); RFC 4015 (Eifel response); RFC 5682 (F-RTO); RFC 9438 §4.9.
+  cwnd/ssthresh). F-RTO MAY be used for RTO spuriousness. *Ref:* RFC 2883 §5; RFC 3522 (Eifel detection); RFC 4015 (Eifel response); RFC 5682 (F-RTO); RFC 9438 §4.9. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 11. Congestion control
 
@@ -772,32 +772,31 @@ Split (ARCH 00 §4: "congestion control computations firmware"; EN-ARCH-004: no 
 state): the **RTL fast path** performs per-ACK byte accounting (bytes acked, FlightSize/pipe, PRR counters),
 RACK marking, and enforces `cwnd` as a register; the **firmware** recomputes `cwnd` targets on events (loss, RTO, ECN,
 recovery exit) and at most once per `TCP.CC_FW_PERIOD` (default: once per SRTT, min 1 ms) per connection, writing
-`cwnd_target` and a per-ACK increment (`incr_per_acked_byte`) the RTL applies between updates. Behavior MUST equal
-per-ACK RFC behavior within one RTT of granularity.
+`cwnd_target` and a per-ACK increment (`incr_per_acked_byte`) the RTL applies between updates. The equivalence bound with per-ACK RFC behavior is EN-TCP-331.
 
 - **EN-TCP-330** [MUST] XPT MUST implement NewReno (RFC 5681 + RFC 6582) and CUBIC (RFC 9438); both selectable per
-  connection; default `TCP.CC_DEFAULT` = CUBIC. *Ref:* RFC 5681 §3; RFC 6582 §3; RFC 9438 §4; Project Lead requirement.
+  connection; default `TCP.CC_DEFAULT` = CUBIC. *Ref:* RFC 5681 §3; RFC 6582 §3; RFC 9438 §4; Project Lead requirement. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-331** [MUST] The hardware/firmware split above MUST NOT change observable sending behavior beyond one
   `TCP.CC_FW_PERIOD` of lag in cwnd growth; cwnd reductions (loss, RTO, ECN) MUST take effect before the next
-  transmission. *Ref:* ARCH 00 §4, EN-ARCH-003, EN-ARCH-004; RFC 5681 §3.1 (reduction on loss).
+  transmission. *Ref:* ARCH 00 §4, EN-ARCH-003, EN-ARCH-004; RFC 5681 §3.1 (reduction on loss). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-332** [SHOULD] Alternatives (e.g. BBR, which has no RFC) MAY be added later as additional `cc_algo` values
-  without changing IF-07 (minor version). *Ref:* design; IFC 01 §3.11.
+  without changing IF-07 (minor version). *Ref:* design; IFC 01 §3.11. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 11.2 Common rules
 
 - **EN-TCP-335** [MUST] Initial window: `IW = min(10*SMSS, max(2*SMSS, 14600))` (`TCP.IW_SEGS` = 10, configurable
   down to the RFC 5681 value `IW = 2..4 SMSS`). IW10 follows experimental RFC 6928; this is a documented choice
-  (OI-TCP-10). Loss window after RTO = 1 SMSS. *Ref:* RFC 6928 §2; RFC 5681 §3.1.
+  (OI-TCP-10). Loss window after RTO = 1 SMSS. *Ref:* RFC 6928 §2; RFC 5681 §3.1. *Verify:* I + T.
 - **EN-TCP-336** [MUST] Slow start MUST increase cwnd by min(N, SMSS) per ACK, where N is bytes newly acknowledged
-  (appropriate byte counting with L = 1 SMSS); slow start applies while cwnd < ssthresh. *Ref:* RFC 5681 §3.1; RFC 3465 §2.1.
+  (appropriate byte counting with L = 1 SMSS); slow start applies while cwnd < ssthresh. *Ref:* RFC 5681 §3.1; RFC 3465 §2.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-337** [MUST] On RTO, ssthresh MUST be set by the algorithm's decrease rule (NewReno: max(FlightSize/2,
-  2*SMSS)) unless the RTO is a repeat of the same loss, and cwnd MUST be set to 1 SMSS. *Ref:* RFC 5681 §3.1 eq. (4); RFC 9438 §4.8.
+  2*SMSS)) unless the RTO is a repeat of the same loss, and cwnd MUST be set to 1 SMSS. *Ref:* RFC 5681 §3.1 eq. (4); RFC 9438 §4.8. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-338** [MUST] After an idle period longer than RTO, cwnd MUST be reduced to min(cwnd, RW) where RW =
-  min(IW, cwnd) (restart window). RFC 7661 New-CWV MAY replace this (`TCP.CWV` = RFC5681 | RFC7661). *Ref:* RFC 5681 §4.1; RFC 7661 §4.
+  min(IW, cwnd) (restart window). RFC 7661 New-CWV MAY replace this (`TCP.CWV` = RFC5681 | RFC7661). *Ref:* RFC 5681 §4.1; RFC 7661 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-339** [MUST] cwnd MUST NOT grow while the connection is application-limited or receive-window-limited
-  (cwnd validation). *Ref:* RFC 9438 §5 (application-limited flows discussion); RFC 7661 §4.3; RFC 5681 §4.1.
+  (cwnd validation). *Ref:* RFC 9438 §5 (application-limited flows discussion); RFC 7661 §4.3; RFC 5681 §4.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-340** [SHOULD] Hybrid Slow Start (HyStart++) SHOULD be used with both algorithms to exit slow start on RTT
-  increase. *Ref:* RFC 9406 §4.
+  increase. *Ref:* RFC 9406 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 11.3 NewReno and CUBIC
 
@@ -821,44 +820,44 @@ in CA, per firmware update (EN-TCP-331):
 ```
 
 - **EN-TCP-345** [MUST] NewReno MUST follow RFC 5681 §3 and RFC 6582 §3.2 (including the "recover" variable and
-  partial-ACK retransmission when SACK is not in use). *Ref:* RFC 5681 §3; RFC 6582 §3.2.
+  partial-ACK retransmission when SACK is not in use). *Ref:* RFC 5681 §3; RFC 6582 §3.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-346** [MUST] CUBIC MUST implement the window increase function, Reno-friendly region, concave/convex
   regions, multiplicative decrease with beta_cubic = 0.7, fast convergence, timeout behavior and spurious-event undo of
-  RFC 9438. *Ref:* RFC 9438 §4.1-§4.9.
-- **EN-TCP-347** [MUST] Fast convergence MUST be enabled by default (`TCP.CUBIC_FAST_CONV` = on). *Ref:* RFC 9438 §4.7.
+  RFC 9438. *Ref:* RFC 9438 §4.1-§4.9. *Verify:* T (counter/IF-19 record check).
+- **EN-TCP-347** [MUST] Fast convergence MUST be enabled by default (`TCP.CUBIC_FAST_CONV` = on). *Ref:* RFC 9438 §4.7. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 11.4 Loss recovery sending: PRR
 
 - **EN-TCP-350** [SHOULD] During fast recovery, the amount sent SHOULD be governed by Proportional Rate Reduction
-  (PRR with the SSRB bound), so that cwnd converges to ssthresh at the end of recovery. *Ref:* RFC 6937 §3.
-- **EN-TCP-351** [MUST] `pipe` (bytes in flight) MUST be computed per RFC 6675 SetPipe using SACK and RACK LOST marks. *Ref:* RFC 6675 §4; RFC 8985 §9.3.
+  (PRR with the SSRB bound), so that cwnd converges to ssthresh at the end of recovery. *Ref:* RFC 6937 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-351** [MUST] `pipe` (bytes in flight) MUST be computed per RFC 6675 SetPipe using SACK and RACK LOST marks. *Ref:* RFC 6675 §4; RFC 8985 §9.3. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 11.5 ECN
 
 - **EN-TCP-355** [MUST] When ECN has been negotiated (EN-TCP-188), XPT MUST set ECT(0) on data segments (not on SYN, pure
   ACKs, retransmissions or window probes), echo CE with ECE until CWR is received, and treat ECE as a congestion event
-  once per RTT (`cc_on_ecn_ce`) with CWR set on the next data segment. *Ref:* RFC 3168 §6.1.1-§6.1.5; RFC 8311 §4.1.
-- **EN-TCP-357** [MAY] CUBIC MAY use beta = 0.85 for ECE-triggered reductions (ABE, `TCP.CUBIC_ABE`, default off). *Ref:* RFC 8511 §3.
+  once per RTT (`cc_on_ecn_ce`) with CWR set on the next data segment. *Ref:* RFC 3168 §6.1.1-§6.1.5; RFC 8311 §4.1. *Verify:* T (counter/IF-19 record check).
+- **EN-TCP-357** [MAY] CUBIC MAY use beta = 0.85 for ECE-triggered reductions (ABE, `TCP.CUBIC_ABE`, default off). *Ref:* RFC 8511 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ## 12. Connection management
 
 ### 12.1 Close and orphaned connections
 
 - **EN-TCP-380** [MUST] `shutdown(WR)` / `close` MUST send FIN only after all queued data, and the connection remains
-  able to receive (half-close) until the peer's FIN or `close`. *Ref:* RFC 9293 §3.6, §3.6.1, §3.10.4.
+  able to receive (half-close) until the peer's FIN or `close`. *Ref:* RFC 9293 §3.6, §3.6.1, §3.10.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-381** [SHOULD] `close` with unread received data, or receipt of data after `close` (owner no longer
-  reading), SHOULD cause a RST to be sent and the connection aborted (`TCP.RST_ON_DATA_LOSS`, default on). *Ref:* RFC 1122 §4.2.2.13; RFC 9293 §3.6 (half-duplex close).
+  reading), SHOULD cause a RST to be sent and the connection aborted (`TCP.RST_ON_DATA_LOSS`, default on). *Ref:* RFC 1122 §4.2.2.13; RFC 9293 §3.6 (half-duplex close). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-382** [MUST] After `close`, the connection is orphaned: XPT completes the FIN handshake autonomously.
   Orphaned connections in FIN_WAIT_2 MUST be freed after `TCP.FIN_WAIT2_MS` (default 60 s). Orphans count against
-  `N_SOCKETS` until they enter TIME-WAIT (moved to the TIME-WAIT table) or CLOSED. *Ref:* RFC 9293 §3.6 (close is "I have no more to send"); design (resource bound, matches common practice).
-- **EN-TCP-383** [MUST] LINGER0 (`close` with linger 0) MUST behave as `abort` (RST, no TIME-WAIT). *Ref:* RFC 9293 §3.10.5; design.
+  `N_SOCKETS` until they enter TIME-WAIT (moved to the TIME-WAIT table) or CLOSED. *Ref:* RFC 9293 §3.6 (close is "I have no more to send"); design (resource bound, matches common practice). *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-383** [MUST] LINGER0 (`close` with linger 0) MUST behave as `abort` (RST, no TIME-WAIT). *Ref:* RFC 9293 §3.10.5; design. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 12.2 R1/R2 and user timeout
 
 - **EN-TCP-385** [MUST] XPT MUST maintain retransmission thresholds: R1 = 3 retransmissions of the same segment ->
   advise NET to re-validate the route (IF-04 `route_query`) and raise `SOFT_ERROR` to the owner; R2 =
   `user_timeout_ms` or `TCP.R2_MS` (default 100 s, MUST be >= 100 s) of failed retransmission -> abort with
-  `ST_TIMEOUT`. For SYN, R2 = `TCP.SYN_R2_MS` (default 180 s, MUST be >= 180 s). *Ref:* RFC 9293 §3.8.3; RFC 1122 §4.2.3.5.
+  `ST_TIMEOUT`. For SYN, R2 = `TCP.SYN_R2_MS` (default 180 s, MUST be >= 180 s). *Ref:* RFC 9293 §3.8.3; RFC 1122 §4.2.3.5. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 12.3 TIME-WAIT handling
 
@@ -867,48 +866,48 @@ RCV.NXT, TS.Recent, TS offset, expiry). This frees `N_SOCKETS` entries immediate
 
 - **EN-TCP-390** [MUST] TIME-WAIT MUST last 2 x MSL. `TCP.MSL_S` default 30 s (TIME-WAIT 60 s), range 15-120 s. RFC 9293
   specifies MSL = 2 min; the shorter default is a documented deviation (OI-TCP-11) justified by timestamps/PAWS
-  (EN-TCP-185/186) and RFC 6191. *Ref:* RFC 9293 §3.4.2, §3.6; RFC 7323 §5.8 (PAWS and MSL); RFC 6191 §1.
+  (EN-TCP-185/186) and RFC 6191. *Ref:* RFC 9293 §3.4.2, §3.6; RFC 7323 §5.8 (PAWS and MSL); RFC 6191 §1. *Verify:* I + T.
 - **EN-TCP-391** [MUST] In TIME-WAIT, a retransmitted FIN MUST be ACKed and restart the 2MSL timer; RSTs MUST be
-  ignored (TIME-WAIT assassination protection). *Ref:* RFC 9293 §3.10.7.4; RFC 1337 §3.
+  ignored (TIME-WAIT assassination protection). *Ref:* RFC 9293 §3.10.7.4; RFC 1337 §3. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-392** [MUST] A new SYN matching a TIME-WAIT entry MAY reopen the connection only if (a) timestamps were in
   use and the SYN's TSval > TS.Recent, or (b) no timestamps and the SYN's sequence number > RCV.NXT of the old
-  connection; the new ISN MUST then exceed the old SND.NXT. Otherwise the SYN is handled per row 41/43. *Ref:* RFC 6191 §2; RFC 1122 §4.2.2.13; RFC 9293 §3.10.7.4.
+  connection; the new ISN MUST then exceed the old SND.NXT. Otherwise the SYN is handled per row 41/43. *Ref:* RFC 6191 §2; RFC 1122 §4.2.2.13; RFC 9293 §3.10.7.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-393** [MUST] When the TIME-WAIT table is full, XPT MUST evict the entry closest to expiry, count the event
-  and raise IF-19 WARN (rate-limited); active opens MUST avoid 4-tuples present in the table (EN-TCP-082). *Ref:* design; RFC 6191 §4 (security considerations); RFC 6056 §3.1.
+  and raise IF-19 WARN (rate-limited); active opens MUST avoid 4-tuples present in the table (EN-TCP-082). *Ref:* design; RFC 6191 §4 (security considerations); RFC 6056 §3.1. *Verify:* T (counter/IF-19 record check).
 
 ### 12.4 Keepalive
 
-- **EN-TCP-395** [MAY] Keepalive MAY be enabled per connection (KEEPALIVE flag or `setopt`); it MUST default to off. *Ref:* RFC 9293 §3.8.4; RFC 1122 §4.2.3.6.
+- **EN-TCP-395** [MUST] Keepalive MUST be off by default and MAY be enabled per connection (KEEPALIVE flag at `open` or `setopt`). *Ref:* RFC 9293 §3.8.4; RFC 1122 §4.2.3.6. *Verify:* T: idle connection > `TCP.KA_IDLE_S` without the flag sends no probe.
 - **EN-TCP-396** [MUST] The idle interval MUST be configurable and default to no less than 2 hours
   (`TCP.KA_IDLE_S` = 7200); probes are sent every `TCP.KA_INTVL_S` (default 75 s) up to `TCP.KA_CNT` (default 9)
   unanswered probes before aborting with `ST_TIMEOUT`. The failure of a single probe MUST NOT abort the connection.
-  A probe is a segment with SEG.SEQ = SND.NXT - 1 and 0 or 1 byte of garbage data. *Ref:* RFC 9293 §3.8.4; RFC 1122 §4.2.3.6.
-- **EN-TCP-397** [MUST] Keepalive probes MUST NOT be counted as data for R2 and MUST NOT carry new data. *Ref:* RFC 9293 §3.8.4.
+  A probe is a segment with SEG.SEQ = SND.NXT - 1 and 0 or 1 byte of garbage data. *Ref:* RFC 9293 §3.8.4; RFC 1122 §4.2.3.6. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-397** [MUST] Keepalive probes MUST NOT be counted as data for R2 and MUST NOT carry new data. *Ref:* RFC 9293 §3.8.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 12.5 ICMP and soft/hard errors
 
 - **EN-TCP-400** [MUST] An IF-04 `icmp_ind` for TCP MUST be accepted only if it matches an existing connection's
-  4-tuple and its `quoted_seq` lies within [SND.UNA, SND.NXT); otherwise it is dropped and counted. *Ref:* RFC 5927 §4.1; RFC 9293 §3.9.2.2.
+  4-tuple and its `quoted_seq` lies within [SND.UNA, SND.NXT); otherwise it is dropped and counted. *Ref:* RFC 5927 §4.1; RFC 9293 §3.9.2.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-401** [MUST] In synchronized states, Destination Unreachable codes 2, 3, 4 (v4) / 1, 4 (v6) and all other
   unreachables MUST be treated as soft errors (reported via `SOFT_ERROR`, used only if R2 later fires); XPT MUST NOT
   abort an established connection on ICMP unreachables. In SYN-SENT, hard errors (protocol/port unreachable,
-  admin-prohibited) abort with `ST_UNREACH` per `TCP.ICMP_HARD_IN_SYNSENT` (default ABORT). *Ref:* RFC 5461 §4; RFC 1122 §4.2.3.9; RFC 9293 §3.9.2.2.
+  admin-prohibited) abort with `ST_UNREACH` per `TCP.ICMP_HARD_IN_SYNSENT` (default ABORT). *Ref:* RFC 5461 §4; RFC 1122 §4.2.3.9; RFC 9293 §3.9.2.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-402** [MUST] PTB / Frag Needed for TCP MUST be applied only if the reported MTU is less than the current
   PMTU and the quoted sequence is valid (EN-TCP-400); the MSS is reduced per §9 and the lost segment retransmitted
-  immediately without a congestion response. *Ref:* RFC 5927 §7.2; RFC 1191 §6.4; RFC 8201 §5.4; RFC 4821 §7.7.
-- **EN-TCP-403** [MUST] Source Quench MUST be ignored. *Ref:* RFC 6633 §3; RFC 9293 §3.9.2.2.
-- **EN-TCP-404** [MUST] Time Exceeded and Parameter Problem MUST be passed to the owner as `SOFT_ERROR` only. *Ref:* RFC 1122 §4.2.3.9.
+  immediately without a congestion response. *Ref:* RFC 5927 §7.2; RFC 1191 §6.4; RFC 8201 §5.4; RFC 4821 §7.7. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-403** [MUST] Source Quench MUST be ignored. *Ref:* RFC 6633 §3; RFC 9293 §3.9.2.2. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-404** [MUST] Time Exceeded and Parameter Problem MUST be passed to the owner as `SOFT_ERROR` only. *Ref:* RFC 1122 §4.2.3.9. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 12.6 Local address removal
 
 - **EN-TCP-405** [MUST] On IF-04 `addr_event(REMOVED | DUPLICATE)`, connections and endpoints bound to that address
   MUST be aborted (RST not sent, since the address is gone) with `ST_XPT_ADDR_NOT_AVAIL`; on DEPRECATED, existing
-  connections continue unchanged. *Ref:* RFC 4862 §5.5.4; RFC 5227 §2.4; design.
+  connections continue unchanged. *Ref:* RFC 4862 §5.5.4; RFC 5227 §2.4; design. *Verify:* T (counter/IF-19 record check).
 
 ### 12.7 Reset generation
 
 - **EN-TCP-406** [MUST] RST segments MUST follow RFC 9293 §3.5.2 sequence-number rules (see §5.2 rows 3, 6, 9, 18),
-  carry no data (except as permitted for diagnostics, not used), and be sent from the CTRL pool. *Ref:* RFC 9293 §3.5.2; RFC 1122 §4.2.2.12; ARCH EN-ARCH-009.
+  carry no data (except as permitted for diagnostics, not used), and be sent from the CTRL pool. *Ref:* RFC 9293 §3.5.2; RFC 1122 §4.2.2.12; ARCH EN-ARCH-009. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 
 ### 12.8 TCP Fast Open (`FEAT_TFO`)
 
@@ -916,9 +915,9 @@ Applies only when `FEAT_TFO` (ARCH tag `TFO`) is enabled. Answers OI-ARCH-17: TL
 `FEAT_TFO` (early data in the SYN) or, without it, immediately after `CONNECTED`.
 
 - **EN-TCP-410** [MAY] [FEAT_TFO] XPT MAY implement the RFC 7413 client and server; server-side TFO is off by default
-  (`TCP.TFO_SERVER` = off). *Ref:* RFC 7413 §4; ARCH 00 §2 (`TFO`).
+  (`TCP.TFO_SERVER` = off). *Ref:* RFC 7413 §4; ARCH 00 §2 (`TFO`). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-411** [MUST] [TFO] SYN data MUST NOT be passed to a TLS owner unless TLS requested TFO (`flags.TFO`), so
-  that 0-RTT replay considerations stay with TLS. Server-side TFO MUST be off by default. *Ref:* RFC 7413 §6.3 (idempotency); RFC 8446 §8 (0-RTT replay); design.
+  that 0-RTT replay considerations stay with TLS. Server-side TFO MUST be off by default. *Ref:* RFC 7413 §6.3 (idempotency); RFC 8446 §8 (0-RTT replay); design. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-412** [MUST] [FEAT_TFO] When TFO is implemented: server cookies MUST be AES-128(key, client IP) truncated to
   8 bytes (or a SEC-approved PRF, OI-TCP-05) with a rotatable key from IF-12; SYN data MUST be delivered to the owner
   only after cookie validation; the client cookie cache MUST be bounded (`TCP.TFO_CACHE_MAX`, default 16); and the
@@ -943,49 +942,49 @@ per TCB** plus a few **class timers**:
   (3 per-entry slots plus 3 class timers and 1 spare; 220 at the default build). Together with NET (`L3.TMR_MAX` = 32)
   this is 252 of the IF-17 capacity of 4 x `N_SOCKETS` = 256 (OI-TCP-04). *Ref:* IFC 01 IF-17; design. *Verify:* BLK: IF-17 monitor records the maximum concurrently armed XPT timers during the VER ST-03 stress run; must be <= the bound.
 - **EN-TCP-421** [MUST] Timer expiry MUST never fire earlier than the deadline; it MAY fire late by at most one IF-17
-  granularity plus processing latency (`TCP.TMR_SLACK_US`, TBD, target 100 us). *Ref:* RFC 6298 §4 (granularity); RFC 8985 §8 (timer accuracy for RACK/TLP); design.
+  granularity plus processing latency (`TCP.TMR_SLACK_US`, TBD, target 100 us). *Ref:* RFC 6298 §4 (granularity); RFC 8985 §8 (timer accuracy for RACK/TLP); design. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-422** [MUST] Re-arming a slot MUST cancel the previous IF-17 timer; an `expire` racing a `cancel` MUST be
-  recognized via the cookie (ConnId + generation + slot + arm sequence) and ignored. *Ref:* IFC 01 IF-17 (`cancel` returns ST_NOT_FOUND if fired), EN-IFC-007.
+  recognized via the cookie (ConnId + generation + slot + arm sequence) and ignored. *Ref:* IFC 01 IF-17 (`cancel` returns ST_NOT_FOUND if fired), EN-IFC-007. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-423** [MUST] Deadlines beyond the IF-17 `expiry_us` range (u32 us, ~71.6 min; e.g. 2 h keepalive) MUST be
-  implemented by arming the maximum and re-arming on expiry until the deadline is reached. *Ref:* IFC 01 IF-17; RFC 9293 §3.8.4 (>= 2 h keepalive); design.
+  implemented by arming the maximum and re-arming on expiry until the deadline is reached. *Ref:* IFC 01 IF-17; RFC 9293 §3.8.4 (>= 2 h keepalive); design. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-424** [MUST] The timestamp clock (`TCP.TS_HZ` = 1000) and RACK transmit timestamps MUST be derived from
-  IF-17 `now()` (monotonic). *Ref:* RFC 7323 §5.4; RFC 8985 §4.
+  IF-17 `now()` (monotonic). *Ref:* RFC 7323 §5.4; RFC 8985 §4. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-425** [MUST] Delayed-ACK and RTX expiries MUST be processed with higher priority than LONG and class
-  expiries. *Ref:* RFC 9293 §3.8.6.3 (ACK delay bound); design.
-- **EN-TCP-426** [MAY] In VER test mode, IF-17 time acceleration MAY be used; all XPT timers MUST scale consistently
-  (no XPT-internal free-running clocks). *Ref:* ARCH 00 §9 item 2; IFC 01 IF-17.
+  expiries. *Ref:* RFC 9293 §3.8.6.3 (ACK delay bound); design. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-426** [MUST] All XPT timing (timers, RTT, RACK, TS clock) MUST derive from IF-17 so that VER test-mode time acceleration scales every XPT timer consistently; XPT MUST NOT use free-running internal clocks. *Ref:* ARCH 00 §9 item 2; IFC 01 IF-17. *Verify:* T in test mode with acceleration factor k: RTO, delayed-ACK and keepalive intervals scale by 1/k.
 
 ## 14. UDP
 
 - **EN-TCP-450** [MUST] UDP MUST implement RFC 768: 8-byte header, length validation (UDP length <= IP payload length;
-  shorter is trimmed, longer is dropped). *Ref:* RFC 768; RFC 1122 §4.1.3.4.
+  shorter is trimmed, longer is dropped). *Ref:* RFC 768; RFC 1122 §4.1.3.4. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-451** [MUST] IPv4: XPT MUST generate UDP checksums by default (`UDP.TX_CSUM4` = on) and MUST verify
   non-zero received checksums; zero received checksum is accepted on IPv4. IPv6: checksum MUST be generated and a
-  zero checksum MUST cause discard (RFC 6935/6936 tunnel exception not supported). *Ref:* RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1.
+  zero checksum MUST cause discard (RFC 6935/6936 tunnel exception not supported). *Ref:* RFC 768; RFC 1122 §4.1.3.4; RFC 8200 §8.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-452** [MUST] Demultiplexing MUST deliver unicast datagrams to the endpoint with the most specific match:
   connected (local addr, local port, remote addr, remote port) > bound (local addr, port) > wildcard (any, port).
   Broadcast and multicast datagrams MUST be delivered to every endpoint bound to the port that has joined the
   group (multicast) or is bound to the wildcard/broadcast-capable address (broadcast), each receiving its own
-  reference (IF-16 `ref`, read-only per EN-IFC-010). *Ref:* RFC 1122 §4.1.3.5, §3.3.6; RFC 1112 §6.1; IFC 01 EN-IFC-010.
+  reference (IF-16 `ref`, read-only per EN-IFC-010). *Ref:* RFC 1122 §4.1.3.5, §3.3.6; RFC 1112 §6.1; IFC 01 EN-IFC-010. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-453** [SHOULD] A unicast datagram for a port with no endpoint SHOULD elicit ICMP Port Unreachable (via NET,
-  rate-limited); for broadcast/multicast it MUST NOT. *Ref:* RFC 1122 §4.1.3.1, §3.2.2.1; RFC 4443 §3.1.
+  rate-limited). *Ref:* RFC 1122 §4.1.3.1, §3.2.2.1; RFC 4443 §3.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-454** [MUST] Each endpoint's receive queue MUST be bounded by `UDP.RXQ_BYTES` (default 16 KiB, cell
   occupancy) and `UDP.RXQ_DGRAMS` (default 32); on overflow the arriving datagram is dropped and counted (UDP drop
   point, ARCH 00 §7.4). Datagram boundaries MUST be preserved; a datagram larger than the consumer's buffer is
-  returned truncated with `truncated` = true. *Ref:* RFC 768; RFC 8085 §3.1.9 (no receiver flow control); ARCH 00 §7.4.
+  returned truncated with `truncated` = true. *Ref:* RFC 768; RFC 8085 §3.1.9 (no receiver flow control); ARCH 00 §7.4. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-455** [MUST] `udp_sendto` MUST reject datagrams larger than `UDP.MAX_DGRAM` (default = `L3.FRAG_TX_MAX`)
   and, when `df` is set, larger than the PMTU, with `ST_XPT_MSG_TOO_BIG`; otherwise NET may fragment (IF-04
-  `frag_allow`). *Ref:* RFC 8085 §3.2; RFC 8200 §5; RFC 1191 §3.
+  `frag_allow`). *Ref:* RFC 8085 §3.2; RFC 8200 §5; RFC 1191 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-456** [MUST] UDP endpoints MUST receive ICMP errors for their flows as `udp_event(ICMP_ERROR)` (connected
   endpoints) and PMTU changes as `udp_event(PMTU_CHANGED)`, so applications can implement DPLPMTUD (RFC 8899) and
-  RFC 8085 congestion control; XPT does not implement datagram congestion control itself. *Ref:* RFC 8085 §3.1, §3.2, §5.2; RFC 8899 §4.6; RFC 1122 §4.1.3.3.
+  RFC 8085 congestion control; XPT does not implement datagram congestion control itself. *Ref:* RFC 8085 §3.1, §3.2, §5.2; RFC 8899 §4.6; RFC 1122 §4.1.3.3. *Verify:* T (counter/IF-19 record check).
 - **EN-TCP-457** [MUST] `udp_sendto`/`udp_recvfrom` MUST let the consumer set and read TOS/traffic class and ECN, TTL
-  / hop limit, and DF, and read the destination address and LIF of received datagrams. *Ref:* RFC 8085 §3.1.5, §5.1; RFC 1122 §4.1.4; RFC 3542 (advanced API semantics, informative).
+  / hop limit, and DF, and read the destination address and LIF of received datagrams. *Ref:* RFC 8085 §3.1.5, §5.1; RFC 1122 §4.1.4; RFC 3542 (advanced API semantics, informative). *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-458** [SHOULD] XPT SHOULD offer a per-endpoint TX rate limit (`setopt`-style flag on `udp_open`, token
-  bucket) so that embedded applications without congestion control cannot exceed a configured rate. *Ref:* RFC 8085 §3.1.3 (applications without CC SHOULD limit rate); design.
-- **EN-TCP-459** [MUST] Ephemeral UDP ports per EN-TCP-080; well-known/bound ports reused only per REUSEADDR rules. *Ref:* RFC 6056 §3; RFC 8085 §5.1.
+  bucket) so that embedded applications without congestion control cannot exceed a configured rate. *Ref:* RFC 8085 §3.1.3 (applications without CC SHOULD limit rate); design. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-459** [MUST] Ephemeral UDP ports per EN-TCP-080; well-known/bound ports reused only per REUSEADDR rules. *Ref:* RFC 6056 §3; RFC 8085 §5.1. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-460** [MUST] UDP endpoints bound to a multicast group MUST request membership through NET (IF-07 `udp_join`
-  causing NET IGMP/MLD and filter actions, EN-L3-004) and leave on `udp_close`. *Ref:* RFC 1112 §6.1; RFC 3376 §2; RFC 3810 §4.
+  causing NET IGMP/MLD and filter actions, EN-L3-004) and leave on `udp_close`. *Ref:* RFC 1112 §6.1; RFC 3376 §2; RFC 3810 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-461** [MUST] A broadcast or multicast UDP datagram with no matching endpoint MUST NOT elicit an ICMP error. *Ref:* RFC 1122 §4.1.3.1, §3.2.2; RFC 4443 §2.4(e). *Verify:* T.
 
 ## 15. Resource limits and exhaustion behavior
 
@@ -1013,9 +1012,9 @@ per TCB** plus a few **class timers**:
   `evt` record (severity WARN, `code` from §17.2, `ctx` = ConnId where applicable) within 100 ms, coalesced to at most
   one record per code per second. *Ref:* ARCH 00 EN-ARCH-008, EN-ARCH-018; IFC 01 IF-19. *Verify:* T: provoke each exhaustion; counter delta equals drops; IF-19 record present within 100 ms; coalescing at 1/s.
 - **EN-TCP-502** [MUST] Allocation failure of SOCK-pool cells on RX MUST result in dropping the arriving segment (it
-  will be retransmitted by the peer) without ACKing it; data already ACKed MUST never be dropped. *Ref:* RFC 9293 §3.10.7.4 (receiver may drop unacked data); ARCH 00 §7.4; design.
+  will be retransmitted by the peer) without ACKing it; data already ACKed MUST never be dropped. *Ref:* RFC 9293 §3.10.7.4 (receiver may drop unacked data); ARCH 00 §7.4; design. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-503** [MUST] Allocation failure on TX MUST make `send` accept fewer bytes (possibly 0, `ST_AGAIN`) and
-  raise `SEND_SPACE` later; it MUST NOT fail the connection. *Ref:* RFC 9293 §3.10.2; ARCH 00 EN-ARCH-010.
+  raise `SEND_SPACE` later; it MUST NOT fail the connection. *Ref:* RFC 9293 §3.10.2; ARCH 00 EN-ARCH-010. *Verify:* T (wire-level conformance scenario for the cited clause).
 
 ### 15.2 Memory pressure states
 
@@ -1028,9 +1027,9 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
 | CRITICAL | >= `TCP.MEM_PRESSURE_HI` (default 95%) | Zero-window advertised for connections above minimum (guaranteed minimum EN-TCP-206 still usable); out-of-order data MAY be reneged (EN-TCP-296); new `open` returns `ST_NO_BUF`; persist-abort policy EN-TCP-226 enabled if configured |
 
 - **EN-TCP-504** [MUST] XPT MUST implement the three pressure states with hysteresis (exit thresholds 5 percentage
-  points below entry). *Ref:* design; ARCH 00 §7.2 (pool pressure signalling).
+  points below entry). *Ref:* design; ARCH 00 §7.2 (pool pressure signalling). *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 - **EN-TCP-505** [MUST] Under any pressure state XPT MUST still be able to send ACK, RST, SYN-ACK (cookies) and
-  window updates from the CTRL pool. *Ref:* ARCH 00 EN-ARCH-009.
+  window updates from the CTRL pool. *Ref:* ARCH 00 EN-ARCH-009. *Verify:* T + BLK (IF-16 monitor, IF-18 occupancy).
 
 ## 16. Security considerations
 
@@ -1038,12 +1037,12 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
   secret, TFO key) MUST be obtained from IF-12 `rng` at XPT initialization, MUST NOT be readable through IF-18, IF-20 or
   any host-visible path, and MUST be regenerated on XPT reset. *Ref:* RFC 6528 §3; RFC 6056 §3.3.4; RFC 4086 §1; ARCH 00 §9 item 1. *Verify:* I (design inspection, CSR map review) + BLK (IF-12 monitor: secrets fetched at init and after each reset) + T (statistical unpredictability of ISNs, ephemeral ports and TS offsets on the wire, across resets).
 - **EN-TCP-531** [MUST] Blind in-window attacks are mitigated by RFC 5961 (§6.3), ISN randomization (§6.1), port
-  randomization (§4.6), and ICMP validation (§12.5). *Ref:* RFC 5961 §1; RFC 6528; RFC 6056; RFC 5927.
-- **EN-TCP-532** [MUST] SYN flooding is mitigated by the SYN cache and cookies (§4.4) and the per-listener share. *Ref:* RFC 4987 §3.3, §3.6.
+  randomization (§4.6), and ICMP validation (§12.5). *Ref:* RFC 5961 §1; RFC 6528; RFC 6056; RFC 5927. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
+- **EN-TCP-532** [MUST] SYN flooding is mitigated by the SYN cache and cookies (§4.4) and the per-listener share. *Ref:* RFC 4987 §3.3, §3.6. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-TCP-533** [MUST] An ACK acknowledging data not yet sent (SEG.ACK > SND.NXT) MUST be dropped after sending an ACK
-  (no optimistic ACK credit); cwnd growth uses byte counting capped at SMSS per ACK (ACK-division resistance). *Ref:* RFC 9293 §3.10.7.4 (fifth); RFC 3465 §2.3; RFC 5681 §3.1.
-- **EN-TCP-534** [MUST] Timestamps MUST use a per-connection offset (EN-TCP-155) to avoid uptime/host fingerprinting. *Ref:* RFC 7323 (Security Considerations); RFC 6528 §3.
-- **EN-TCP-535** [MUST] Challenge-ACK side channels are mitigated per EN-TCP-163. *Ref:* RFC 5961 §7, §10.
+  (no optimistic ACK credit); cwnd growth uses byte counting capped at SMSS per ACK (ACK-division resistance). *Ref:* RFC 9293 §3.10.7.4 (fifth); RFC 3465 §2.3; RFC 5681 §3.1. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-534** [MUST] Timestamps MUST use a per-connection offset (EN-TCP-155) to avoid uptime/host fingerprinting. *Ref:* RFC 7323 (Security Considerations); RFC 6528 §3. *Verify:* T (wire-level conformance scenario for the cited clause).
+- **EN-TCP-535** [MUST] Challenge-ACK side channels are mitigated per EN-TCP-163. *Ref:* RFC 5961 §7, §10. *Verify:* T (wire-level conformance scenario for the cited clause).
 - Not provided (for the SEC threat model, OI-TCP-07): TCP-AO (RFC 5925) segment authentication; protection against
   on-path attackers (TLS above provides confidentiality/integrity of payload only; RST injection by on-path
   attackers remains possible).
@@ -1111,3 +1110,100 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
 - **EN-TCP-565** [MUST] Per-connection occupancy (EN-TCP-563) MUST be readable at any time with a consistency window of
   at most one segment (reads may race in-flight segments). *Ref:* VER DFT-07 (OI-VER-10). *Verify:* BLK: compare IF-18 reads with IF-16 monitor alloc/free trace.
 
+## 18. RFC traceability matrix
+
+Generated from the *Ref:* fields of every requirement in this file (175 requirements: 156 MUST, 12 SHOULD, 6 MAY,
+1 DELETED). Numbers are shown without the `EN-TCP-` prefix. RFC 9293 is additionally the umbrella reference of
+EN-TCP-001 (with the deviation table).
+
+| RFC | Requirements (EN-TCP-) |
+|---|---|
+| RFC 768 | 015, 450, 451, 454 |
+| RFC 896 | 220 |
+| RFC 1112 | 452, 460 |
+| RFC 1122 | 001, 003, 015, 005, 009, 010, 060, 101, 112, 113, 114, 152, 180, 211, 212, 213, 220, 225, 230, 245, 381, 385, 392, 395, 396, 401, 404, 406, 450, 451, 452, 453, 456, 457, 461, 564 |
+| RFC 1191 | 261, 262, 264, 402, 455 |
+| RFC 1337 | 391 |
+| RFC 2018 | 183, 187, 295, 296 |
+| RFC 2883 | 184, 231, 297 |
+| RFC 3042 | 294 |
+| RFC 3168 | 188, 355 |
+| RFC 3376 | 460 |
+| RFC 3465 | 336, 533 |
+| RFC 3522 | 297 |
+| RFC 3542 | 457 |
+| RFC 3810 | 460 |
+| RFC 4015 | 297 |
+| RFC 4022 | 560 |
+| RFC 4086 | 530 |
+| RFC 4113 | 560 |
+| RFC 4443 | 453, 461 |
+| RFC 4821 | 263, 265, 402 |
+| RFC 4861 | 003, 004 |
+| RFC 4862 | 405 |
+| RFC 4898 | 560 |
+| RFC 4987 | 061, 070, 071, 072, 075, 102, 500, 532 |
+| RFC 5227 | 405 |
+| RFC 5461 | 009, 401 |
+| RFC 5681 | 230, 231, 232, 240, 294, 330, 331, 335, 336, 337, 338, 339, 345, 533 |
+| RFC 5682 | 297 |
+| RFC 5927 | 400, 402, 531 |
+| RFC 5961 | 110, 160, 161, 162, 163, 531, 535 |
+| RFC 6056 | 080, 081, 082, 393, 459, 530, 531 |
+| RFC 6093 | 245 |
+| RFC 6191 | 082, 155, 390, 392, 393 |
+| RFC 6298 | 073, 280, 281, 282, 283, 284, 285, 421 |
+| RFC 6335 | 081 |
+| RFC 6429 | 226 |
+| RFC 6528 | 150, 151, 152, 530, 531, 534 |
+| RFC 6582 | 294, 330, 345 |
+| RFC 6633 | 403 |
+| RFC 6675 | 240, 295, 351 |
+| RFC 6691 | 181, 260 |
+| RFC 6928 | 335 |
+| RFC 6937 | 292, 350 |
+| RFC 7323 | 110, 152, 155, 182, 185, 186, 187, 210, 214, 283, 390, 424, 534 |
+| RFC 7413 | 410, 411, 412 |
+| RFC 7661 | 338, 339 |
+| RFC 8085 | 264, 454, 455, 456, 457, 458, 459 |
+| RFC 8200 | 002, 015, 260, 451, 455 |
+| RFC 8201 | 261, 402 |
+| RFC 8311 | 188, 355 |
+| RFC 8446 | 011, 012, 411 |
+| RFC 8511 | 357 |
+| RFC 8899 | 263, 456 |
+| RFC 8961 | 281 |
+| RFC 8985 | 184, 290, 291, 292, 293, 294, 351, 421, 424 |
+| RFC 9293 | 001, 002, 014, 015, 005, 006, 007, 008, 009, 010, 011, 013, 021, 060, 062, 070, 073, 075, 100, 101, 102, 103, 110, 111, 112, 113, 114, 150, 152, 161, 180, 181, 207, 210, 211, 212, 213, 220, 225, 230, 231, 233, 240, 243, 245, 260, 261, 262, 263, 280, 380, 381, 382, 383, 385, 390, 391, 392, 395, 396, 397, 400, 401, 403, 406, 423, 425, 502, 503, 533 |
+| RFC 9406 | 340 |
+| RFC 9438 | 297, 330, 337, 339, 346, 347 |
+
+| Interface | Requirements (EN-TCP-) |
+|---|---|
+| IF-04 | 014 |
+| IF-07 | 018, 012 |
+| IF-17 | 420, 422, 423, 426 |
+| IF-19 | 501 |
+
+## 19. Open issues
+
+| ID | Issue | Current assumption in this draft | Needs |
+|---|---|---|---|
+| OI-TCP-01 | Memory budget for socket buffers. | Answered by ARCH 00 §7.6 / OI-ARCH-22, adopted in §8.1: 8 KiB + 8 KiB guaranteed per socket, 64 KiB default caps, SOCK pool `TCP.MEM_POOL_BYTES` = 2656 KiB. Open only for `FEAT_10G` builds (needs ~9.8 MiB, DRAM or larger SRAM). | Hardware Engineer (MEM 13) publish per-build sizes; Project Lead / Scott confirm `RTT_d` = 2 ms |
+| OI-TCP-02 | IF-07 additions and semantics not yet in IFC 01 v0.5: `owner_ctx` and `early_data` (FEAT_TFO) in `TsiOpenReq`; owner-range codes 128-130; `flags` and `recv` flag bit assignments; REUSEADDR semantics (EN-TCP-062); exposure of urgent data and URG sending (EN-TCP-245); ARCH 00 §5.4 still says `dgram_tx`/`dgram_rx` (push) while IF-07 has `udp_sendto`/`udp_recvfrom` (pull). | As written in §3.2. | Systems Architect (IF-07 v0.2); Host Software Interface Engineer (SCE/API semantics) |
+| OI-TCP-03 | CSR/mailbox encoding of `TCP.*`/`UDP.*` parameters, counters (§17.1), snapshots (EN-TCP-562/563) and the `TCP_BOOT_QUIET` capability bit. | REG/MGT encode; XPT defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
+| OI-TCP-04 | IF-17 capacity and range: XPT 220 + NET 32 = 252 of 4 x `N_SOCKETS` = 256 timers, leaving 4 for TLS/SCE/MGT; `expiry_us` is u32 (~71.6 min), so keepalive and other long deadlines re-arm (EN-TCP-423). Option: PLT exposes a per-connection timer block or a larger capacity. | As computed. | Hardware Engineer (PLT); Systems Architect |
+| OI-TCP-05 | Keyed hash / PRF algorithms for demux (EN-TCP-061), ISN F() (EN-TCP-150), port selection (EN-TCP-080), SYN cookies (EN-TCP-072) and TFO cookies (EN-TCP-412): SipHash-2-4 vs Toeplitz vs AES-based; RTL cost vs security. | Keyed PRF with >= 128-bit key from IF-12; algorithm TBD. | Security Engineer; Hardware Engineer |
+| OI-TCP-06 | Hardware/firmware split vs EN-ARCH-004: per-ACK congestion-control work is split (RTL per-ACK accounting and RACK marking; firmware cwnd targets per RTT, §11.1). Also needed from hardware: per-segment transmit timestamps in the retransmit queue (RACK), TX pacing (EN-TCP-241), internal large-send segmentation (EN-TCP-242). | Split as §11.1. | Systems Architect; Hardware Engineer (confirm OI-ARCH-06 for XPT) |
+| OI-TCP-07 | Not provided: TCP-AO (RFC 5925) and protection against on-path RST/data injection below TLS; TFO cookie key handling. Need threat-model entries. | Out of v1. | Security Engineer |
+| OI-TCP-08 | `TCP.RTO_MIN_MS` default 1 s (RFC 6298) vs 200 ms (common practice, faster LAN recovery). | 1 s default, configurable to 200 ms. | Project Lead |
+| OI-TCP-09 | `TCP_BOOT_QUIET` default build OFF (deviation D2 from RFC 9293 §3.4.3 quiet time). | OFF. | Project Lead |
+| OI-TCP-10 | IW10 (experimental RFC 6928) as default instead of RFC 5681 IW (deviation D4). | IW10. | Project Lead |
+| OI-TCP-11 | MSL 30 s and TIME-WAIT eviction when the table is full (deviations D1, D5). | As written. | Project Lead |
+| OI-TCP-12 | Ephemeral port range 49152-65535 vs RFC 6056's 1024-65535 recommendation (deviation D8). | 49152-65535. | Project Lead |
+| OI-TCP-13 | TCP-to-TLS boundary (IFC OI-IFC-05 ruling, TLS OI-TLS-01): pull mapping of §3.3; TLS posts `recv_done` when ciphertext moves into TLS_REC (EN-TCP-022); TLS owns record coalescing and its flush timer; TLS-owned connections default NODELAY; TFO only for 0-RTT under FEAT_TFO. | As §3.3. | Security Engineer accept; Project Lead confirm |
+| OI-TCP-14 | Not in v1: MPTCP (RFC 8684), AccECN/L4S, UDP-Lite (RFC 3828), IPv6 UDP zero checksum (RFC 6935/6936), TCP User Timeout Option (RFC 5482), BBR. | Out of v1. | Project Lead |
+| OI-TCP-15 | Feature-tag spelling `FEAT_TFO`/`FEAT_10G` (charter) vs ARCH 00 §2 `TFO`/`10G` (same as OI-L3-17). | Charter spelling, ARCH meaning. | Systems Architect |
+| OI-TCP-16 | `N_INT_CONN` = 8 (OI-ARCH-23) confirmed: 2 DHCP per LIF + 4 DNS UDP + 1 DNS TCP + 1 spare at 1 LIF; more LIFs need a larger value. | Confirmed for 1 LIF. | Systems Architect (note dependency on `L3.LIF_MAX`) |
+| OI-TCP-17 | Default congestion control CUBIC vs NewReno for small embedded links; CUBIC adds firmware cube-root work per RTT. | CUBIC default. | Project Lead |
+| OI-TCP-18 | Device-wide drop-reason enumeration and IF-19 event-code space (§17.1, §17.2 are XPT-local proposals). | XPT codes as tabled. | Host Software Interface Engineer (MGT); Verification Engineer |
