@@ -1,16 +1,16 @@
 # 00 - System Architecture (ARCH)
 
-| Field | Value |
-|---|---|
-| Module ID | ARCH |
-| File | spec/00-architecture.md |
-| Owner | Systems Architect |
-| Reports to | Project Lead |
-| Status | Draft 2 (Project Lead rulings of 2026-12-04 folded in; see Section 12 for per-issue status) |
-| Version | 0.6 |
-| Last updated | 2026-12-04 |
-| Companion | spec/01-interfaces.md (IFC): interface conventions and the internal interface catalog |
-| Sibling state at last revision | Present: PHY (10), L3 (20), TCP (21, partial: through Section 9 at 2026-12-04 19:00 PT), TLS (30), SEC (31), VER (50). Not yet present: MAC (11), HIF (12), MEM (13), REG (40), API (41), MGT (42), SCE (43, newly assigned). ARCH adopts VER's feature tags and test-mode asks (Section 9); IFC 01 Section 4.3 maps provisional interface names in sibling drafts to IF IDs. |
+| Module | ARCH | Version | 0.7 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
+
+Companion: spec/01-interfaces.md (IFC). The Systems Architect also owns the living data sheet DS
+(spec/60-datasheet.md), which summarizes features, the block diagram, interfaces, capacity, performance and
+the register map; pinout, electrical, timing, power and package come from the Hardware Engineer. DS is not
+normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04.
+
+Sibling state at this revision: Present: PHY (10), L3 (20), TCP (21, complete enough to cite through later
+sections), TLS (30), SEC (31), VER (50, OI-ARCH-14 closed on VER's side). Charter module map now includes SCE
+(spec/43-socket-engine.md) and DS (spec/60-datasheet.md). Not yet present: MAC (11), HIF (12), MEM (13),
+REG (40), API (41), MGT (42), SCE (43), DS (60).
 
 This document is **specification only**; it contains no source code. Keywords MUST, MUST NOT, SHOULD,
 SHOULD NOT and MAY are used as defined in RFC 2119 / RFC 8174. Every MUST carries an ID `EN-ARCH-NNN`.
@@ -30,9 +30,11 @@ ARCH defines:
 5. Memory and buffering architecture, flow-control chain, scaling parameters (Section 7).
 6. Clock, reset and power domains at high level (Section 8).
 7. Cross-cutting design rules: test mode, security partitioning, error handling (Section 9).
-
-Status vocabulary used in Section 12: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, pending Scott** (Project Lead ruled provisionally on 2026-12-04; Scott to confirm), **Architect default** (decision delegated to the Systems Architect by the Project Lead on 2026-12-04; owners may object through their own Open issues), **OPEN** (needs another owner).
 8. Key design decisions with rationale (Section 10), glossary (Section 11), open issues (Section 12).
+
+The living data sheet DS (60) is an ARCH companion output, not a source of requirements.
+
+Status vocabulary used in Section 12: **RESOLVED** (ruled by Project Lead or closed with the named owner, with date), **PROVISIONAL, pending Scott** (Project Lead ruled provisionally on 2026-12-04; Scott to confirm), **Architect default** (decision delegated to the Systems Architect by the Project Lead on 2026-12-04; owners may object through their own Open issues), **OPEN** (needs another owner).
 
 ARCH does **not** define block internals, register addresses, wire formats on the host bus, or protocol
 behavior. Those belong to the module owners listed in Section 3. Interface contracts between blocks are in IFC (01).
@@ -45,20 +47,40 @@ Working assumptions from Project Lead (2026-12-04). Any disagreement is recorded
 
 | Item | Baseline | Option (feature tag) |
 |---|---|---|
-| Ethernet rate | 1000BASE-T / SGMII / RGMII, 1 Gb/s full duplex | 10 Gb/s (`10G`): XGMII/USXGMII/10GBASE-R |
-| Host attach | PCIe (`PCIE`) **and** SPI/QSPI (`QSPI`) on one die, strap-selected, one active per boot; identical queue/command model above the transport (EN-ARCH-015; OI-ARCH-03 resolved) | - |
+| Ethernet rate | 1000BASE-T / SGMII / RGMII, 1 Gb/s full duplex | 10 Gb/s (`FEAT_10G`): XGMII/USXGMII/10GBASE-R; Energy-Efficient Ethernet (`FEAT_EEE`) |
+| Host attach | PCIe (`FEAT_PCIE`) **and** SPI/QSPI (`FEAT_QSPI`) on one die, strap-selected, one active per boot; identical queue/command model above the transport (EN-ARCH-015; OI-ARCH-03 resolved) | - |
 | Network layer | IPv4 + IPv6 dual stack, ARP, NDP, ICMPv4/v6, DHCPv4, SLAAC (+ DHCPv6 SHOULD), DNS stub resolver | - |
-| Transport | TCP and UDP | TCP Fast Open (`TFO`) |
-| Security | TLS 1.3 client and server (required) | TLS 1.2 (`TLS12`) |
+| Transport | TCP and UDP | TCP Fast Open (`FEAT_TFO`) |
+| Security | TLS 1.3 client and server (required) | TLS 1.2 (`FEAT_TLS12`) |
 | Sockets | `N_SOCKETS` = 64 concurrent host-visible sockets (any mix of TCP/UDP/listen); build-time parameter | Scalable, 16 to 1024 (memory per Section 7.6) |
 | TLS sessions | `N_TLS_SESSIONS` = 32 concurrent TLS sessions; build-time parameter (provisional, pending Scott: OI-ARCH-04) | 0 to `N_SOCKETS` |
 
-`EN-ARCH-001` Every optional feature MUST be identified by a feature tag. A build configuration is the set of
-enabled feature tags plus numeric build-time parameters (`N_SOCKETS`, `N_TLS_SESSIONS`, `PKT_MEM_SIZE`, `CELL_SIZE`, `N_INT_CONN`, `N_HQ`; Section 7.5). Module files MUST
-mark requirements that apply only under a tag with that tag.
+The **canonical feature-tag list** is the table below. The Systems Architect owns it; new tags are requested here
+(charter: Document conventions). Module files and VER MUST use these names and MUST NOT invent unprefixed aliases
+(`TLS12`, `10G`, `EEE`, `JUMBO`, and so on) or other prefixes.
 
-Feature tags (shared with VER): `10G`, `PCIE`, `QSPI`, `TLS12`, `TFO`, `JUMBO`, `L2PT` (raw L2 pass-through; reserved,
-not in v1: OI-ARCH-09 provisional, pending Scott). Old parameter names `N_SOCK` and `N_TLS` are retired; module files and VER use `N_SOCKETS` and `N_TLS_SESSIONS`.
+| Tag | Meaning | v1 default | Notes |
+|---|---|---|---|
+| `FEAT_10G` | 10 Gb/s Ethernet (XGMII/USXGMII/10GBASE-R) | off (1 Gb/s baseline) | Memory and AEAD-lane consequences in Sections 7.5-7.6 and OI-ARCH-07 |
+| `FEAT_PCIE` | PCIe host-attach logic is present | on | Both `FEAT_PCIE` and `FEAT_QSPI` are on in the one-die design; a boot strap selects which is active (EN-ARCH-015) |
+| `FEAT_QSPI` | SPI/QSPI host-attach logic is present | on | Covers SPI and QSPI modes of the same target |
+| `FEAT_TLS12` | TLS 1.2 in addition to required TLS 1.3 | off | This is the only permitted name; do not write `TLS12` or any other alias |
+| `FEAT_TFO` | TCP Fast Open | off | Needed for TLS 1.3 0-RTT data with SYN (OI-ARCH-17) |
+| `FEAT_JUMBO` | Jumbo frames, MTU 9000 (frame 9018 B) | off | Section 7.6 sizing assumes this tag is off (OI-ARCH-12) |
+| `FEAT_EEE` | Energy-Efficient Ethernet, IEEE 802.3az | off | Behavior is specified in PHY (10); IF-01 already carries `rx_lpi` / `tx_lpi` |
+| `FEAT_L2PT` | Raw L2 pass-through to the host (IF-25) | reserved, not in v1 | OI-ARCH-09, provisional, pending Scott |
+| `FEAT_ZCOPY` | Host zero-copy send/receive, PCIe only | reserved, not in v1 | OI-ARCH-08 |
+
+Retired unprefixed names (`10G`, `PCIE`, `QSPI`, `TLS12`, `TFO`, `JUMBO`, `L2PT`, `ZCOPY`) and the capacity names
+`N_SOCK` / `N_TLS` MUST NOT be used in new text. Capacity parameters are `N_SOCKETS` (default 64) and
+`N_TLS_SESSIONS` (default 32).
+
+- **EN-ARCH-001** [MUST] Every optional feature MUST be identified by a tag from the canonical list in this section,
+  using the `FEAT_` prefix exactly. A build configuration is the set of enabled feature tags plus the numeric
+  build-time parameters (`N_SOCKETS`, `N_TLS_SESSIONS`, `PKT_MEM_SIZE`, `CELL_SIZE`, `N_INT_CONN`, `N_HQ`; Section 7.5).
+  Module files MUST mark requirements that apply only under a tag with that tag, and MUST NOT introduce unprefixed
+  or alternate tag names. *Ref:* charter Document conventions.
+
 
 ---
 
@@ -119,20 +141,20 @@ IF-26 `cpu_irq` (internal interrupts to firmware), IF-27 `i2c` (SFP/board manage
 
 ### 3.2 Block list and responsibilities
 
-`EN-ARCH-002` The device MUST be composed of exactly the blocks in the table below. A block MUST communicate with
+- **EN-ARCH-002** [MUST] The device MUST be composed of exactly the blocks in the table below. A block MUST communicate with
 another block only through an interface listed in the IFC (01) catalog. Adding, removing or splitting a block
 requires a change to this table by the Systems Architect.
 
 | Block | Name | Module (file) | Owner role | Responsibilities | Baseline realization |
 |---|---|---|---|---|---|
-| PHY | PHY / PCS / SerDes | PHY (10) | Hardware Engineer | Line coding (1000BASE-X/SGMII PCS, 10GBASE-R PCS for `10G`), RGMII/SGMII/USXGMII adaptation to external copper PHY, MDIO master (C22/C45), auto-negotiation, link-state detection, EEE (MAY) | RTL |
+| PHY | PHY / PCS / SerDes | PHY (10) | Hardware Engineer | Line coding (1000BASE-X/SGMII PCS, 10GBASE-R PCS for `FEAT_10G`), RGMII/SGMII/USXGMII adaptation to external copper PHY, MDIO master (C22/C45), auto-negotiation, link-state detection; EEE when `FEAT_EEE` is on | RTL |
 | MAC | Ethernet MAC | MAC (11) | Hardware Engineer | Framing, preamble/SFD, FCS gen/check, padding, IFG, unicast/multicast/broadcast filtering, VLAN tag insert/strip, 802.3x pause and PFC (MAY), RX/TX statistics, frame timestamps, writing RX frames into PBM and reading TX frames from PBM | RTL |
 | HIF | Host interface | HIF (12) | Hardware Engineer | PCIe endpoint (BARs, MSI-X, DMA engine) **or** SPI/QSPI target (framing, CRC, IRQ pin); host queue manager (submission/completion queues, socket data rings, doorbells); interrupt moderation; host-bus error handling | RTL |
 | PBM | Packet buffer manager | MEM (13) | Hardware Engineer | Packet memory (on-chip SRAM, optional external DRAM), fixed-size buffer cells, free lists per pool, reference counts, chaining, ECC, pool pressure signalling | RTL |
 | PLT | Platform | MEM (13) | Hardware Engineer | Clock generation and domains, reset sequencing, power states, internal CSR bus fabric, hardware timer wheel service and wall clock, NVM (QSPI flash) controller, generic I2C master (SFP, sensors), interrupt controller for firmware, strap latching, control CPU subsystem (CPU, ITCM/DTCM, IPC mailboxes) on which firmware blocks run | RTL (+ CPU HW) |
 | NET | Network layer | L3 (20) | Protocol Stack Engineer | IPv4/IPv6 header build/parse/validate, header checksum, fragmentation/reassembly, source address and route selection, neighbor cache (ARP/NDP), ICMPv4/v6 (echo, errors, PMTU), DHCPv4 client, SLAAC/DHCPv6, DAD, DNS stub resolver, multicast membership (MLD/IGMP as needed for ND). DHCP and DNS run as internal clients of XPT's UDP/TCP service (IF-07) from a reserved pool | Fast path RTL; control/ARP/ND/ICMP-gen/DHCP/DNS firmware |
 | XPT | Transport engine | TCP (21) | Protocol Stack Engineer | TCP state machine, connection table (`N_SOCKETS`), 5-tuple lookup, sequence/ACK processing, reassembly queue, send/receive buffers, segmentation (MSS), retransmission, RTO/delayed-ACK/keepalive/TIME_WAIT timers, congestion control, flow control (rwnd), UDP send/receive, L4 checksums, ephemeral port allocation, ISN generation | Established-state fast path RTL; setup/teardown, congestion control, timers firmware |
-| TLS | TLS engine | TLS (30) | Security Engineer | TLS 1.3 (and `TLS12`) handshake state machines (client/server), certificate chain validation, key schedule, record layer framing, sequence numbers, record protection via CRY, alerts, KeyUpdate, session tickets/PSK resumption, SNI/ALPN | Record layer RTL; handshake firmware |
+| TLS | TLS engine | TLS (30) | Security Engineer | TLS 1.3 (and `FEAT_TLS12`) handshake state machines (client/server), certificate chain validation, key schedule, record layer framing, sequence numbers, record protection via CRY, alerts, KeyUpdate, session tickets/PSK resumption, SNI/ALPN | Record layer RTL; handshake firmware |
 | CRY | Crypto engines (SEC sub-blocks CE, PKA, TRNG, DRBG) | SEC (31) | Security Engineer | AES-GCM, ChaCha20-Poly1305, SHA-256/384, HMAC, HKDF, X25519, ECDH/ECDSA P-256 (P-384 SHOULD), RSA-2048/3072 verify (RSA sign MAY), DRBG (SP 800-90A) seeded from TRNG (SP 800-90B) | RTL |
 | KEY | Key store (SEC sub-blocks KS, OTP) | SEC (31) | Security Engineer | OTP root-of-trust/lifecycle/anti-rollback fuses, key slots referenced by handle, key import/generate/derive, key usage policy, device identity key, trust-anchor store, sealed persistence via NVM; secret material never leaves KEY/CRY | RTL + firmware policy |
 | BOOT | Secure boot, lifecycle, debug gate (SEC sub-blocks SROM, SCTL) | SEC (31) | Security Engineer | Boot ROM, firmware image authentication and anti-rollback, measured boot record, A/B firmware update, lifecycle FSM, debug lockdown, tamper/fault sensors, zeroization, test-mode gating | ROM + RTL + firmware |
@@ -141,11 +163,9 @@ requires a change to this table by the Systems Architect.
 | MGT | Management agent | MGT (42) | Host Software Interface Engineer | Device configuration (persisted and runtime), management command handling, statistics/telemetry aggregation, error/event collection and escalation, link management policy, firmware update orchestration (with BOOT), debug trace | Firmware |
 
 Notes:
-- Owner roles are from the charter module map, extended by Project Lead rulings of 2026-12-04: SCE is owned by the
-  Host Software Interface Engineer in `spec/43-socket-engine.md` (OI-ARCH-01); the control CPU, firmware runtime,
-  task model, IPC and FW_MSG transport are specified in `spec/13-platform.md` by the Hardware Engineer
-  (OI-ARCH-02). The Project Lead is asked to add module `SCE | spec/43-socket-engine.md | Host Software Interface
-  Engineer` to the charter module map (ARCH does not edit PROJECT.md).
+- Owner roles follow the charter module map (which now includes SCE and DS). SCE is owned by the Host Software
+  Interface Engineer in `spec/43-socket-engine.md` (OI-ARCH-01 resolved). The control CPU, firmware runtime, task
+  model, IPC and FW_MSG transport are specified in `spec/13-platform.md` by the Hardware Engineer (OI-ARCH-02).
 - The Verification Engineer owns no device block. VER consumes every interface through monitors (IFC 01
   Section 3.10) and the `trace` interface IF-20.
 
@@ -161,7 +181,7 @@ Notes:
 | X-06 | Clocks, reset, straps, power pins | PLT | MEM (13) | Hardware Engineer |
 | X-07 | Debug: JTAG/SWD, trace pins (locked in production) | PLT, MGT | MEM (13), MGT (42), SEC (31) for locking | Hardware Engineer |
 
-`EN-ARCH-015` PCIe and SPI/QSPI host attach MUST be implemented on one die, selected by a boot strap (OI-ARCH-18), with
+- **EN-ARCH-015** [MUST] PCIe and SPI/QSPI host attach MUST be implemented on one die, selected by a boot strap (OI-ARCH-18), with
 exactly one active per boot. Above the host transport the two MUST present an identical queue and command model:
 the same SQ/CQ and socket data-ring semantics, the same command and completion encodings, the same register map
 and mailbox, the same status/error codes, and the same IF-13 / IF-14 / IF-23 behavior toward SCE, REG and MGT. Only
@@ -174,7 +194,7 @@ named deviation with the requirement ID that permits it.
 
 ## 4. Hardware / firmware partition (baseline)
 
-`EN-ARCH-003` Every block MUST behave identically at its IFC interfaces regardless of whether it is realized in RTL,
+- **EN-ARCH-003** [MUST] Every block MUST behave identically at its IFC interfaces regardless of whether it is realized in RTL,
 firmware on the control CPU, or a mix. The realization is a module-owner decision within the baseline below;
 deviations from the baseline that change an interface binding (IFC 01 Section 3.3) MUST be agreed with the Systems
 Architect.
@@ -197,14 +217,19 @@ infrequent work runs as firmware (the **slow path**) on the PLT control CPU.
 | Socket data steering (rings <-> XPT/TLS) | SCE | - |
 | Management, telemetry, configuration | - | MGT |
 
-`EN-ARCH-004` The fast path MUST sustain full-duplex line rate (1 Gb/s baseline; 10 Gb/s with `10G`) for plain TCP
-with MSS >= 1460 and for TLS 1.3 with TLS_AES_128_GCM_SHA256 and 16 KiB records, aggregated over all connections,
-without involving the control CPU per packet in the established state. Measured per RFC 6349 with 1, 16 and
-`N_SOCKETS` connections for 60 s at the design RTT of Section 7.6, the aggregate goodput MUST be >= 99% of the
-theoretical maximum for the MSS/record size in each direction simultaneously, with 0 frames dropped inside the
-device (adopts VER finding TF-ARCH-01).
+- **EN-ARCH-004** [MUST] The fast path MUST sustain full-duplex line rate (1 Gb/s baseline; 10 Gb/s when `FEAT_10G` is on)
+without involving the control CPU per packet in the established state, under every mix below. Measurement is per
+RFC 6349 at the design RTT of Section 7.6, after a documented ramp-up, for a sustained 60 s. In each direction the
+aggregate application goodput MUST be >= 99% of the theoretical maximum for that mix (RFC 6349 Section 8, subtracting
+L2/L3/L4 headers and, for TLS mixes, the TLS record header and AEAD expansion). Loss tolerance: zero frames dropped
+inside the device (every EN-ARCH-018 device-internal drop counter remains 0; the test does not apply network
+impairment). The mixes, each run at 1, 16 and (where enough capacity exists) `N_SOCKETS` or `N_TLS_SESSIONS`
+connections, are: (a) plain TCP, MSS 1460, IPv4, Ethernet frame 1514 B; (b) TLS 1.3 with TLS_AES_128_GCM_SHA256,
+16,384-byte application records; (c) a concurrent mix of floor(`N_SOCKETS`/2) plain-TCP flows as in (a) and
+min(`N_TLS_SESSIONS`, `N_SOCKETS`-floor(`N_SOCKETS`/2)) TLS flows as in (b). Mix (c) is run once at those counts.
+*Ref:* RFC 6349, VER TF-ARCH-01. *Verify:* PERF, RFC 6349, TOPO-6, 1G and `FEAT_10G`.
 
-`EN-ARCH-005` Packets that the fast path does not handle (exceptions: unknown protocol, IP options requiring
+- **EN-ARCH-005** [MUST] Packets that the fast path does not handle (exceptions: unknown protocol, IP options requiring
 processing, TCP segments for non-established connections, ICMP, ARP/ND, DHCP, DNS) MUST be steered to the owning
 block's slow path through the same IFC interface, using the interface's exception channel; the fast path MUST NOT
 drop them silently.
@@ -221,7 +246,7 @@ drop them silently.
   in Section 7.4.
 - Per-connection ordering is preserved end to end; there is no ordering guarantee across connections.
 
-`EN-ARCH-006` Payload data MUST NOT be copied between PBM buffers on the data path except where a transformation
+- **EN-ARCH-006** [MUST] Payload data MUST NOT be copied between PBM buffers on the data path except where a transformation
 requires it (TLS encryption/decryption output, IP reassembly coalescing, TCP coalescing of small writes). Each copy
 point MUST be identified in the owning module file.
 
@@ -387,8 +412,8 @@ sequenceDiagram
   MGT->>MGT: set READY in REG status; host may enable queues
 ```
 
-`EN-ARCH-007` No block other than BOOT, PLT and the CRY/KEY services it uses MUST leave reset before BOOT has authenticated
-the firmware image, except the HIF logic needed to expose the REG identity/status registers to the host.
+- **EN-ARCH-007** [MUST] Blocks other than BOOT, PLT and the CRY/KEY services it uses MUST NOT leave reset before BOOT has authenticated
+the firmware image, except the HIF logic needed to expose the REG identity/status registers to the host. *Ref:* VER TF-ARCH-02.
 
 ### 6.4 Error escalation
 
@@ -400,7 +425,7 @@ the firmware image, except the HIF logic needed to expose the REG identity/statu
 | Block uncorrectable, contained | ECC double-bit in one buffer | Poison descriptor, abort affected connection, `evt` ERROR |
 | Device fatal | Firmware watchdog, interconnect hang, BOOT failure | `evt` FATAL -> MGT -> REG fatal status + host IRQ; device enters FAULT state awaiting host reset |
 
-`EN-ARCH-008` Every detected hardware or firmware error MUST be either returned as a transaction status, delivered as a
+- **EN-ARCH-008** [MUST] Every detected hardware or firmware error MUST be either returned as a transaction status, delivered as a
 connection event, or reported on IF-19 `evt`. Silent discard of an error is not permitted.
 
 ---
@@ -411,7 +436,7 @@ connection event, or reported on IF-19 `evt`. Silent discard of an error is not 
 
 | Memory | Contents | Owner |
 |---|---|---|
-| Packet memory (`PKT_MEM_SIZE`, default 4 MiB on-chip SRAM from the Section 7.6 sizing; external DRAM option for larger builds and `10G`) | RX/TX packet buffers, socket send/receive buffers, TLS record buffers | PBM |
+| Packet memory (`PKT_MEM_SIZE`, default 4 MiB on-chip SRAM from the Section 7.6 sizing; external DRAM option for larger builds and `FEAT_10G`) | RX/TX packet buffers, socket send/receive buffers, TLS record buffers | PBM |
 | Connection table | XPT per-connection state (`N_SOCKETS` entries) | XPT |
 | TLS session table | Per-session record state; secrets held in KEY | TLS |
 | Key store SRAM | Key slots (not CPU-readable) | KEY |
@@ -435,7 +460,7 @@ payloads and frames) in separate pools. Default quotas for the 4 MiB build deriv
 Pool quotas are build-time defaults. MGT MAY retune the SOCK/TX/RX_INGRESS split at runtime within PBM-defined limits;
 the CTRL, REASM and TLS_REC quotas are fixed at build time.
 
-`EN-ARCH-009` PBM MUST guarantee a reserved CTRL pool such that exhaustion of RX_INGRESS, TX or SOCK pools cannot prevent
+- **EN-ARCH-009** [MUST] PBM MUST guarantee a reserved CTRL pool such that exhaustion of RX_INGRESS, TX or SOCK pools cannot prevent
 generation of ACK, RST, ARP/ND, ICMP error messages, TLS alerts, or management responses.
 
 ### 7.3 Flow-control chain
@@ -446,11 +471,13 @@ flowchart LR
   Peer -- ACK/rwnd/cwnd --> XPT -- IF-07 tx space --> TLS -- IF-08 credits --> SCE -- IF-13 credits --> HIF -- ring space --> HostTX[Host send]
 ```
 
-`EN-ARCH-010` Backpressure MUST propagate end to end without unbounded internal queuing: a slow host reader MUST result in a
+- **EN-ARCH-010** [MUST] Backpressure MUST propagate end to end without unbounded internal queuing: a slow host reader MUST result in a
 shrinking TCP receive window for that connection only, and a slow peer MUST result in host `send()` blocking or returning
-EAGAIN for that socket only. Per-connection device-internal buffering MUST NOT exceed that connection's SOCK-pool
-quota plus one maximum TLS record per direction, and the advertised receive window MUST reach zero when the
-receive buffer and, for TLS, the record buffer are full (adopts VER finding TF-ARCH-04, bound stated).
+EAGAIN for that socket only. The byte bound is: device-internal buffering of connection C MUST NOT exceed Q_sock(C) +
+I_tls(C) x 2 x CEIL_CELL(L_rec) bytes, where Q_sock(C) is C's SOCK-pool quota (guaranteed minimum plus any elastic
+share, Section 7.6) and I_tls(C) is 1 if C has a TLS session and 0 otherwise. After the host stops posting RX credits,
+once already-in-flight bytes have been absorbed, the advertised receive window MUST reach 0 within 2 x `RTT_d`
+(4 ms at the default). *Ref:* VER TF-ARCH-04.
 
 ### 7.4 Defined drop points
 
@@ -458,7 +485,7 @@ Frames/datagrams may be dropped only at: MAC RX (FCS error, filter miss, RX_INGR
 header, reassembly timeout/limit, no route for ICMP reply), XPT RX (out-of-window segments per RFC 9293, UDP no
 socket/no credit), and neighbor hold-queue overflow.
 
-`EN-ARCH-018` Every drop MUST be counted in a per-drop-point counter with a drop-reason code readable through IF-18, and
+- **EN-ARCH-018** [MUST] Every drop MUST be counted in a per-drop-point counter with a drop-reason code readable through IF-18, and
 MUST be reported on IF-19 at a rate-limited severity (EN-ARCH-008 applies; adopts VER finding TF-ARCH-05).
 
 ### 7.5 Scaling parameters
@@ -473,7 +500,7 @@ Capacity is a build-time parameter set (OI-ARCH-04: provisional, pending Scott f
 | `PKT_MEM_SIZE` | 4 MiB | 1 MiB - 64 MiB (DRAM above on-chip capacity) | PBM; derive with Section 7.6 |
 | `CELL_SIZE` | 256 B | 128-2048 (power of 2) | PBM |
 | `N_HQ` (host queue pairs) | 4 | PCIe 1-64, SPI/QSPI 1-2 | HIF, REG |
-| `N_AEAD_LANES` | 1 (1G), 2 (`10G`) | 1-4 | CRY bulk AEAD throughput (OI-ARCH-07) |
+| `N_AEAD_LANES` | 1 (1G), 2 (when `FEAT_10G` is on) | 1-4 | CRY bulk AEAD throughput (OI-ARCH-07) |
 
 ### 7.6 Packet memory sizing
 
@@ -555,20 +582,20 @@ PBM memory (Hardware Engineer, MEM 13).
 | N=128, T=64, 2 ms | 5.77 MiB | 8 MiB |
 | N=256, T=128, 2 ms | 10.42 MiB | 16 MiB or DRAM |
 | N=1024, T=256, 2 ms | 29.24 MiB | DRAM |
-| `10G`: R = 1,250,000,000 B/s, N=64, T=32, 2 ms | 9.83 MiB | 16 MiB on-chip or DRAM |
+| `FEAT_10G`: R = 1,250,000,000 B/s, N=64, T=32, 2 ms | 9.83 MiB | 16 MiB on-chip or DRAM |
 
 SRAM macros need not be power-of-two sized; the tier column is a convention. Hardware Engineer may choose any size at or
 above the formula result.
 
-`EN-ARCH-016` The packet memory provisioned for a build MUST be >= the Section 7.6 formula result for that build's `N_SOCKETS`,
+- **EN-ARCH-016** [MUST] The packet memory provisioned for a build MUST be >= the Section 7.6 formula result for that build's `N_SOCKETS`,
 `N_TLS_SESSIONS`, line rate and `RTT_d`, using the stated efficiencies. MEM (13) MUST publish the memory size of each build
 configuration, and any deviation from a Section 7.6 input MUST be recorded with its recomputed total.
 
-`EN-ARCH-017` XPT and TLS MUST account buffer occupancy in PBM cells held (truesize), not in payload bytes: the advertised TCP
+- **EN-ARCH-017** [MUST] XPT and TLS MUST account buffer occupancy in PBM cells held (truesize), not in payload bytes: the advertised TCP
 receive window, the per-socket send quota and the TLS record buffers MUST be computed from cells held, so that a stream of
 small segments cannot consume more than its share of SOCK.
 
-`EN-ARCH-019` Each socket's guaranteed minimum (`S_snd`, `S_rcv`) MUST be reserved in SOCK at socket creation and MUST NOT be
+- **EN-ARCH-019** [MUST] Each socket's guaranteed minimum (`S_snd`, `S_rcv`) MUST be reserved in SOCK at socket creation and MUST NOT be
 borrowed by other sockets; the elastic remainder MUST be allocated first-come within a per-socket cap set by XPT (TCP 21,
 `TCP.SNDBUF_MAX`, `TCP.RCVBUF_MAX`). Socket creation MUST fail with `ST_NO_BUF` when the guaranteed minimum cannot be
 reserved.
@@ -581,14 +608,14 @@ reserved.
 
 | Domain | Typical frequency | Blocks | Source |
 |---|---|---|---|
-| `clk_rx` / `clk_tx` (line) | 125 MHz (1G GMII/SGMII); 156.25 MHz (`10G`, 64-bit XGMII) | PHY, MAC line side | PHY recovered / reference clock |
-| `clk_core` | 250 MHz (128-bit datapath, sufficient for `10G`; 1G may run 125 MHz) | MAC core side, NET, XPT, TLS record, PBM, CRY | PLT PLL |
+| `clk_rx` / `clk_tx` (line) | 125 MHz (1G GMII/SGMII); 156.25 MHz (`FEAT_10G`, 64-bit XGMII) | PHY, MAC line side | PHY recovered / reference clock |
+| `clk_core` | 250 MHz (128-bit datapath, sufficient for `FEAT_10G`; 1G may run 125 MHz) | MAC core side, NET, XPT, TLS record, PBM, CRY | PLT PLL |
 | `clk_cpu` | 200-400 MHz | Control CPU, firmware blocks | PLT PLL |
 | `clk_pcie` | PCIe user clock (125/250 MHz) | HIF PCIe side | PCIe hard IP |
 | `clk_spi` | Host-driven SCLK, up to 50 MHz (QSPI: 4 lanes) | HIF SPI side | Host |
 | `clk_ao` | 32.768 kHz | Always-on: wake, RTC, reset sequencer | Crystal/internal RC |
 
-`EN-ARCH-011` Every clock-domain crossing MUST occur inside a block or at an IFC interface whose binding declares the
+- **EN-ARCH-011** [MUST] Every clock-domain crossing MUST occur inside a block or at an IFC interface whose binding declares the
 crossing (IFC 01 Section 3.3); no undeclared CDC is permitted.
 
 ### 8.2 Reset domains
@@ -601,7 +628,7 @@ crossing (IFC 01 Section 3.3); no undeclared CDC is permitted.
 | Link reset | PHY + MAC line side | Link down, MGT command |
 | Block soft reset | Single block | MGT via `cfg` (debug/recovery) |
 
-`EN-ARCH-012` Every reset MUST leave all interfaces of the reset block in their defined idle state (IFC 01 Section 3.9)
+- **EN-ARCH-012** [MUST] Every reset MUST leave all interfaces of the reset block in their defined idle state (IFC 01 Section 3.9)
 and MUST release all PBM buffers the block owned. PBM MUST expose per-owner and per-pool buffer counts through IF-18 so
 that release is observable on silicon (adopts VER finding TF-ARCH-07).
 
@@ -617,11 +644,22 @@ in MEM (13).
 ## 9. Cross-cutting design rules
 
 1. **Security partition.** Secret key material exists only in KEY and CRY (IF-11). Every other interface
-   carries key *handles*. `EN-ARCH-013` No interface other than IF-11 MUST carry secret key bytes, and no CSR readable
-   by the host or the control CPU MUST expose them.
-2. **Test mode (VER ask).** A SEC-gated test mode MAY enable deterministic RNG output (IF-12) and time acceleration
-   (IF-17). `EN-ARCH-014` Test mode MUST be unavailable in production lifecycle state unless enabled by an authenticated
-   BOOT/SEC procedure, and its state MUST be visible in a REG status register.
+   carries key *handles*.
+   - **EN-ARCH-013** [MUST] Secret key bytes MUST NOT be carried on any interface other than IF-11, and MUST NOT be
+     exposed by any CSR readable by the host or the control CPU. *Ref:* VER TF-ARCH-03.
+2. **Test mode.** "Test mode" is a runtime DFT state, distinct from the SEC (31) lifecycle state `TEST` (a factory
+   lifecycle value). The term is not renamed (OI-ARCH-21). Entry, authentication, zeroization, sticky taint and
+   attestation are specified by SEC; the interface operations are specified in IFC (IF-12, IF-17, and IF-10 for
+   ephemeral-key injection).
+   - **EN-ARCH-014** [MUST] Test mode MUST NOT be enterable in the production lifecycle state unless an authenticated BOOT/SEC
+   procedure has succeeded, and the active/tainted state MUST be visible in a REG status register. *Ref:* VER OI-VER-08.
+   - **EN-ARCH-020** [MUST] While test mode is active the following MUST hold, and when it is not active the test-mode operations
+   of IF-12, IF-17 and IF-10 MUST fail with `ST_PERM`: (a) IF-12 `get` is deterministic from the last `tm_seed` (a
+   `tm_seed` is required before the first `get`); (b) IF-17 time-acceleration, warp and freeze operations are
+   available; (c) IF-10 MAY import EPHEMERAL keys for RFC 8448 replay; (d) IF-20 MAY carry a full transaction trace
+   except key material and TLS plaintext (EN-IFC-026). Entering test mode MUST zeroize KEY ephemeral slots and set a
+   sticky taint, cleared only by power-on reset, that is reflected in attestation; identity and credential keys MUST
+   NOT be usable while the device is tainted. *Ref:* VER DFT-05, DFT-03, OI-VER-08.
 3. **Observability.** Every interface is monitorable (IFC 01 Section 3.10); the `trace` interface IF-20 exports
    transaction-level events for debug and post-silicon.
 4. **Configurability.** All runtime configuration flows through MGT; blocks do not read NVM directly except BOOT
@@ -665,7 +703,7 @@ in MEM (13).
 | Control CPU | Embedded processor in PLT running slow-path firmware for NET, XPT, TLS, SCE, MGT, BOOT stage 2. |
 | Fast path / slow path | Per-packet RTL processing / exception and per-connection firmware processing (Section 4). |
 | Exception channel | The part of an interface that carries packets the fast path hands to a slow path. |
-| Feature tag | Name of an optional feature (`10G`, `PCIE`, `QSPI`, `TLS12`, `TFO`, `JUMBO`, `L2PT`). |
+| Feature tag | Name of an optional feature (`FEAT_10G`, `FEAT_PCIE`, `FEAT_QSPI`, `FEAT_TLS12`, `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`, `FEAT_L2PT`, `FEAT_ZCOPY`). |
 | Build configuration | Feature tags + numeric parameters (Section 7.5). |
 | Drop point | A place where the device may discard a packet (Section 7.4). |
 | Poisoned descriptor | Descriptor whose `err` flag marks data known to be corrupt. |
@@ -691,26 +729,27 @@ Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, 
 
 | ID | Status | Issue | Ruling / default and rationale | Needs |
 |---|---|---|---|---|
-| OI-ARCH-01 | RESOLVED (Project Lead, 2026-12-04) | Owner of the device-side socket command engine (SCE). | SCE is owned by the Host Software Interface Engineer in `spec/43-socket-engine.md`. ARCH Section 3.2 updated. | Project Lead to add SCE to the charter module map |
+| OI-ARCH-01 | RESOLVED (Project Lead, 2026-12-04) | Owner of the device-side socket command engine (SCE). | SCE is owned by the Host Software Interface Engineer in `spec/43-socket-engine.md`. The charter module map now includes this row. | none |
 | OI-ARCH-02 | RESOLVED (Project Lead, 2026-12-04) | Owner of the control CPU and firmware platform. | Control CPU and firmware platform (runtime, task model, IPC, FW_MSG transport) are specified in `spec/13-platform.md`, Hardware Engineer. IFC Section 3.8 states only the interface-level behavior. | Hardware Engineer to include it in 13 |
 | OI-ARCH-03 | RESOLVED (Project Lead, 2026-12-04) | PCIe and SPI/QSPI: one die or separate products. | One die, strap-selected, one active per boot, identical queue/command model above the transport: `EN-ARCH-015`. | Hardware Engineer (HIF 12), Host SW Interface Engineer (REG 40) conform |
 | OI-ARCH-04 | PROVISIONAL, pending Scott (ruled by Project Lead, 2026-12-04) | Capacity: sockets, TLS sessions, memory. | Build-time parameters `N_SOCKETS` = 64 and `N_TLS_SESSIONS` = 32. Sizing formula and arithmetic in Section 7.6; default `PKT_MEM_SIZE` = 4 MiB on-chip (3.45 MiB required, 13.8% headroom). TLS (30) Section 16 assumed 64 sessions (needs 8 MiB at 2 ms RTT, Section 7.6 table); TLS to restate its limits as functions of `N_TLS_SESSIONS`. | Scott confirms defaults and `RTT_d`; TLS, MEM owners align |
 | OI-ARCH-05 | Architect default | Mandatory TLS algorithm set. | TLS 1.3: TLS_AES_128_GCM_SHA256 MUST (RFC 8446 Section 9.1); TLS_AES_256_GCM_SHA384 SHOULD; TLS_CHACHA20_POLY1305_SHA256 SHOULD, in CRY hardware if area permits, no firmware fallback required at line rate, capability bit in REG. Key exchange: X25519 and secp256r1 MUST. Signatures: ecdsa_secp256r1_sha256 and rsa_pss_rsae_sha256 verify MUST; rsa_pkcs1_sha256 verify (certificates) MUST; ECDSA P-384 SHOULD; RSA signing MAY. Rationale: the RFC 8446 mandatory set plus what real servers present; AES-GCM is the line-rate engine. Post-quantum hybrids are not decided here (TLS OI-TLS-04). | Security Engineer object via OI-TLS/OI-SEC |
 | OI-ARCH-06 | Architect default | Baseline HW/FW partition (Section 4). | As Section 4 until the owners object: per-packet work in RTL, per-connection and rare work in firmware. Rationale: line rate with bounded silicon and updatable corner cases. | Protocol Stack, Security, Hardware Engineers confirm |
-| OI-ARCH-07 | Architect default | TLS throughput at `10G`. | `EN-ARCH-004` applies at `10G` for AES-GCM suites (AES_128 and AES_256); ChaCha20-Poly1305 is not required at 10G rate. Build parameter `N_AEAD_LANES` = 2 at `10G`, 1 at 1G, where a lane is a fully pipelined 128-bit-per-cycle AES-GCM datapath at `clk_core` = 250 MHz (32 Gb/s per lane, so 10 Gb/s full duplex = 20 Gb/s needs 1 lane of throughput; the second lane gives independent TX/RX lanes and headroom). Packet memory for `10G`: Section 7.6 (9.83 MiB at 2 ms). | Security Engineer (CRY area), Hardware Engineer |
-| OI-ARCH-08 | Architect default | Host send/receive copy vs zero-copy. | v1 is copy: `send()` completes once bytes are in PBM, `recv()` copies into the host buffer (D-09). Zero-copy is not in v1; a `ZCOPY` tag is reserved for a PCIe-only option. Rationale: simple host buffer lifetime and SPI hosts cannot do zero-copy. | Host SW Interface Engineer (API 41, SCE 43) |
-| OI-ARCH-09 | PROVISIONAL, pending Scott (ruled by Project Lead, 2026-12-04) | Raw Ethernet (L2 pass-through) path to a PC host. | Out of v1. IF-25 `l2pt` stays reserved; feature tag `L2PT` reserved. Consequence: the device owns the IP addresses and ARP/ND of its interface; a PC host OS cannot share them. | Scott confirms |
+| OI-ARCH-07 | Architect default | TLS throughput at `FEAT_10G`. | `EN-ARCH-004` applies when `FEAT_10G` is on for AES-GCM suites (AES_128 and AES_256); ChaCha20-Poly1305 is not required at 10G rate. Build parameter `N_AEAD_LANES` = 2 when `FEAT_10G` is on, 1 at 1G, where a lane is a fully pipelined 128-bit-per-cycle AES-GCM datapath at `clk_core` = 250 MHz (32 Gb/s per lane, so 10 Gb/s full duplex = 20 Gb/s needs 1 lane of throughput; the second lane gives independent TX/RX lanes and headroom). Packet memory for `FEAT_10G`: Section 7.6 (9.83 MiB at 2 ms). | Security Engineer (CRY area), Hardware Engineer |
+| OI-ARCH-08 | Architect default | Host send/receive copy vs zero-copy. | v1 is copy: `send()` completes once bytes are in PBM, `recv()` copies into the host buffer (D-09). Zero-copy is not in v1; tag `FEAT_ZCOPY` is reserved for a PCIe-only option. Rationale: simple host buffer lifetime and SPI hosts cannot do zero-copy. | Host SW Interface Engineer (API 41, SCE 43) |
+| OI-ARCH-09 | PROVISIONAL, pending Scott (ruled by Project Lead, 2026-12-04) | Raw Ethernet (L2 pass-through) path to a PC host. | Out of v1. IF-25 `l2pt` stays reserved; feature tag `FEAT_L2PT` reserved. Consequence: the device owns the IP addresses and ARP/ND of its interface; a PC host OS cannot share them. | Scott confirms |
 | OI-ARCH-10 | Architect default | PTP / 802.1AS and hardware timestamps. | Out of v1. MAC keeps the 64-bit RX/TX timestamp field in descriptors (IF-03) for future use. Rationale: not in the working assumptions; field costs nothing. | none |
 | OI-ARCH-11 | Architect default | DTLS, QUIC, raw IP sockets. | Out of v1. UDP and TCP sockets only. Rationale: not in the working assumptions; QUIC and DTLS would need a separate engine. | none |
-| OI-ARCH-12 | Architect default | Jumbo frames. | Feature tag `JUMBO`, off by default, MTU 1500; when enabled MTU 9000 (frame 9018 B). Cell chaining carries it with no PBM change. The Section 7.6 sizing assumes `JUMBO` off. | Hardware Engineer (MAC) |
+| OI-ARCH-12 | Architect default | Jumbo frames. | Feature tag `FEAT_JUMBO`, off by default, MTU 1500; when enabled MTU 9000 (frame 9018 B). Cell chaining carries it with no PBM change. The Section 7.6 sizing assumes `FEAT_JUMBO` off. | Hardware Engineer (MAC) |
 | OI-ARCH-13 | Architect default | Clock frequencies in Section 8.1. | Indicative only; final values in MEM (13). | Hardware Engineer |
-| OI-ARCH-14 | OPEN | VER (50) Section 1.3 provisional block diagram. | ARCH Section 3 supersedes it, as VER states. VER has since recorded review findings TF-ARCH-01..07 against this file; 01, 02, 03, 04, 05 and 07 are adopted in v0.6 (EN-ARCH-004, 007, 010, 012, 013, 018); 06 is OI-ARCH-21. | Verification Engineer to realign |
+| OI-ARCH-14 | RESOLVED (Verification Engineer aligned 2026-12-04; closed by Systems Architect in v0.7) | VER (50) Section 1.3 used a provisional block diagram and placeholder interface names. | VER Section 1.3 now points to ARCH Section 3, uses IF-xx IDs, the BFM table in VER Section 5.2.3 covers IF-01..27, and EN-VER-067 states that VER owns no interfaces. Remaining VER Section 16.2 / OI-VER-03/08/23 asks are addressed in v0.7: measurable EN-ARCH-004, MUST NOT wording in EN-ARCH-007/013 and EN-IFC-016, byte and time bound in EN-ARCH-010, drop counts already EN-ARCH-018 (no new ID), EN-IFC-023 MUST, IF-12/IF-17 test-mode IDL, latency classes in EN-IFC-017, canonical `FEAT_*` tags including `FEAT_EEE` and `FEAT_TLS12`. | none |
 | OI-ARCH-15 | RESOLVED (Project Lead, 2026-12-04) | Trusted wall-clock time. | The host sets time through MGT (IF-17 `utc_set`); on-device SNTP is a MAY and, if built, disabled by default and enabled only by MGT policy. | none |
 | OI-ARCH-16 | OPEN | SEC (31) sub-block names (CE, PKA, TRNG, DRBG, KS, OTP, SROM, SCTL) vs ARCH blocks. | ARCH keeps CRY, KEY, BOOT as architectural blocks that contain those sub-blocks (Section 3.2). | Security Engineer confirm |
-| OI-ARCH-17 | Architect default | TLS 0-RTT and TCP data with SYN. | `TFO` is an optional tag; the 0-RTT client is available only with `TFO` or after ESTABLISHED. Keys by handle only (EN-ARCH-013 agrees with TLS EN-TLS-142). | Protocol Stack Engineer |
+| OI-ARCH-17 | Architect default | TLS 0-RTT and TCP data with SYN. | `FEAT_TFO` is an optional tag; the 0-RTT client is available only with `FEAT_TFO` or after ESTABLISHED. Keys by handle only (EN-ARCH-013 agrees with TLS EN-TLS-142). | Protocol Stack Engineer |
 | OI-ARCH-18 | Architect default | Strap/fuse selection of host interface and PHY `IF_MODE`. | PLT latches `HOST_SEL[1:0]` (00 PCIe, 01 SPI, 10 QSPI, 11 reserved) and `IF_MODE[2:0]` (PHY 10 enumeration) from straps at POR. In lifecycle state production, a programmed OTP strap-override field (lockable, defined by SEC) takes precedence over the pins. The values are readable in a REG status register. Rationale: straps work in bring-up without OTP; OTP stops pin tampering in the field. | Hardware Engineer (13 bring-up table), Security Engineer (OTP map) |
 | OI-ARCH-19 | Architect default | `CELL_SIZE`. Changes the earlier 2048 B assumption. | 256 B with chaining (D-10, Section 7.6). Data ports (DMA, CRY, MAC) MUST accept chained buffers. Rationale: storage efficiency and small-frame floods. | Hardware Engineer (PBM), Security Engineer (CRY scatter-gather) |
 | OI-ARCH-20 | Architect default | Where TLS handshake memory lives. | In control-CPU SRAM, not packet memory: `TLS_MAX_HANDSHAKES` 8 x 24 KiB = 192 KiB (TLS 30 Section 16). MEM (13) CPU SRAM budget MUST include it. | Hardware Engineer |
 | OI-ARCH-21 | Architect default | "Test mode" (runtime DFT state, ARCH) vs lifecycle state `TEST` (SEC) are confusable (VER TF-ARCH-06). | Keep the ARCH/VER term "test mode" for the runtime DFT state and qualify it in the glossary; SEC defines its entry protocol, scope (deterministic DRBG, key injection, error injection, time acceleration), zeroization on entry and sticky taint. Rationale: renaming would break VER and IFC references. | Security Engineer |
 | OI-ARCH-22 | Architect default | Socket buffer defaults in TCP (21) Section 8 (64 KiB send and 64 KiB receive default x 64 sockets = 8 MiB) exceed the SOCK pool. | Treat `TCP.SNDBUF_*` / `RCVBUF_*` as per-socket caps on an elastic share, with a guaranteed 8 KiB + 8 KiB per socket (EN-ARCH-019); SOCK pool is the `TCP.MEM_POOL_BYTES` value (2656 KiB at the 4 MiB default); `L3.REASM_BYTES_MAX` = 32 KiB adopted. Answers TCP OI-TCP-01 and L3 OI-L3-01. | Protocol Stack Engineer confirm |
 | OI-ARCH-23 | Architect default | Internal (non-host-visible) connections. | `N_INT_CONN` = 8 (DHCPv4, DHCPv6 per LIF, `DNS_INFLIGHT_MAX` 4, one DNS-over-TCP), outside `N_SOCKETS`, buffers from CTRL (L3 EN-L3-503). | Protocol Stack Engineer confirm |
+| OI-ARCH-24 | Architect default | Energy-Efficient Ethernet tag (VER TF-PHY-01, OI-VER-23). | `FEAT_EEE` is in the canonical list, default off. PHY (10) already specifies EEE behavior and used `FEAT_EEE`; that name is now official. | Hardware Engineer (PHY, MAC) |

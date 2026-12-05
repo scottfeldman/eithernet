@@ -78,8 +78,8 @@ Systems Architect and Hardware Engineer). Management events (Section 12) reach t
 IF-15 `async_event`, REG formats the event CQE and HIF posts it to the selected event CQ.
 
 Capacity parameters used throughout REG, API, MGT and SCE: `N_SOCKETS` (socket handles, default 64) and
-`N_TLS_SESSIONS` (concurrent TLS sessions, default 32), reported in CAP2. ARCH 7.5 names these `N_SOCK` and `N_TLS`
-(baseline 16 for `N_TLS`); OI-REG-09 asks the Systems Architect to align names and the TLS default.
+`N_TLS_SESSIONS` (concurrent TLS sessions, default 32), as in ARCH 2 and 7.5, reported in CAP2. TLS 30 Section 16 still
+assumes 64 sessions (OI-REG-09).
 
 ---
 
@@ -331,9 +331,11 @@ replication rule in the Description.
 | MAC_ADDR_LO | 31:24 | OCTET3 | RO | IMPL | MAC octet 3. |
 | MAC_ADDR_HI | 7:0 | OCTET4 | RO | IMPL | MAC octet 4. |
 | MAC_ADDR_HI | 15:8 | OCTET5 | RO | IMPL | MAC octet 5. |
-| HOSTIF | 1:0 | ACTIVE | RO | STRAP | Active host interface: 0 PCIe, 1 SPI (1 lane), 2 QSPI (4 lanes), 3 reserved. |
+| HOSTIF | 1:0 | ACTIVE | RO | STRAP | Active host interface: 0 PCIe, 1 SPI (1 lane), 2 QSPI (4 lanes), 3 reserved. Same encoding as ARCH `HOST_SEL[1:0]` (OI-ARCH-18). |
+| HOSTIF | 6:4 | PHY_IF_MODE | RO | STRAP | PHY interface mode latched at POR (`IF_MODE[2:0]`, PHY 10 enumeration). |
 | HOSTIF | 8 | PCIE_PRESENT | RO | IMPL | PCIe endpoint present in this build. |
 | HOSTIF | 9 | QSPI_PRESENT | RO | IMPL | SPI/QSPI target present in this build. |
+| HOSTIF | 10 | OTP_OVERRIDE | RO | STRAP | 1 = ACTIVE and PHY_IF_MODE come from the SEC OTP strap-override field, not the pins (OI-ARCH-18). |
 | CAP0 | 0 | PCIE | RO | IMPL | Feature tag `PCIE` built. |
 | CAP0 | 1 | QSPI | RO | IMPL | Feature tag `QSPI` built. |
 | CAP0 | 2 | IPV6 | RO | IMPL | IPv6 supported (baseline: 1). |
@@ -342,7 +344,7 @@ replication rule in the Description.
 | CAP0 | 5 | TFO | RO | IMPL | Feature tag `TFO`. |
 | CAP0 | 6 | JUMBO | RO | IMPL | Feature tag `JUMBO`. |
 | CAP0 | 7 | ETH10G | RO | IMPL | Feature tag `10G`. |
-| CAP0 | 8 | ZEROCOPY | RO | IMPL | Zero-copy RX buffer pools (Section 10.4.4). PCIe only; 0 when HOSTIF.ACTIVE != 0. (Zero-copy TX is a host-library mode needing no device support, API 41 Section 7.) |
+| CAP0 | 8 | ZEROCOPY | RO | IMPL | Feature tag `ZCOPY` (reserved, not in v1 per ARCH OI-ARCH-08; reads 0 in v1): zero-copy RX buffer pools (Section 10.4.4). PCIe only; 0 when HOSTIF.ACTIVE != 0. (Zero-copy TX is a host-library mode needing no device support, API 41 Section 7.) |
 | CAP0 | 9 | INLINE | RO | IMPL | Inline SQE data (Section 8.4). |
 | CAP0 | 10 | SGL | RO | IMPL | Scatter-gather buffer lists (Section 8.5). |
 | CAP0 | 11 | MSIX | RO | IMPL | MSI-X supported (PCIe). |
@@ -1055,7 +1057,11 @@ Precise conditions are in SCE (43).
 
 - **EN-REG-103** (MUST) When a socket enters an error state (RST received, TCP user timeout, TLS fatal alert), every outstanding SEND/RECV on that socket MUST complete with the socket's error status, and later data-path commands MUST complete with the same status until the error is read once (SO_ERROR semantics, SCE 43) and thereafter with `NOT_CONNECTED`.
 
-#### 10.4.4 Zero-copy RX buffer pools (`PCIE`, CAP0.ZEROCOPY)
+#### 10.4.4 Zero-copy RX buffer pools (`ZCOPY`, `PCIE`; reserved, not in v1)
+
+ARCH OI-ARCH-08 keeps v1 copy-only and reserves tag `ZCOPY`. The encoding below is fixed now so the option can be
+added in a minor version without changing the command model; a v1 device reports CAP0.ZEROCOPY = 0 and completes
+these opcodes with `NOT_SUPPORTED`. Requirements in this subsection apply only under `ZCOPY`.
 
 | Opcode | SQE fields | CQE fields | Errors |
 |---|---|---|---|
@@ -1295,10 +1301,10 @@ Assumptions are labelled `A-REG-NN` in the text and tracked here.
 | OI-REG-06 | Host privilege model (SEC EN-SEC-039/084, OI-SEC-03): REG treats mailbox + admin SQ as privileged (CRED_ADMIN, FW_ADMIN) and I/O SQs as unprivileged (A-REG-05), plus `ADMIN_LOCK`. PCIe has one function, so isolation relies on the host OS mapping only the doorbell page / I/O queues to unprivileged software. | As stated. A PCIe SR-IOV or second-BAR split is not in baseline. | Security Engineer, Hardware Engineer |
 | OI-REG-07 | `FW_STATUS.BOOT_ERROR` codes, SEC detail codes in FWUP CQEs, attestation report format (SEC_ATTEST), key usage flag encoding (KEY_GENERATE P1). | Owned by SEC 31; REG carries them opaquely. | Security Engineer |
 | OI-REG-08 | Routing of management opcodes received on the admin SQ (A-REG-04): IFC lists only SCE as consumer of IF-13 `cmd`, and IF-15 `async_event` has no path to host CQs except via REG -> HIF. | HIF steers SQEs by opcode range; REG is a second IF-13 consumer/producer for management ranges. Alternative: new interface `hif_mgt`. | Systems Architect, Hardware Engineer |
-| OI-REG-09 | Capacity parameter names and defaults: Project Lead set `N_SOCKETS` (64) and `N_TLS_SESSIONS` (32); ARCH 7.5 uses `N_SOCK`/`N_TLS` with `N_TLS` = 16; TLS 30 Section 16 assumes 64 sessions. | REG/API/MGT/SCE use `N_SOCKETS`/`N_TLS_SESSIONS`; CAP2 reports actual values. | Systems Architect, Security Engineer, Project Lead |
+| OI-REG-09 | `N_TLS_SESSIONS` default: ARCH and Project Lead set 32 (provisional, ARCH OI-ARCH-04); TLS 30 Section 16 assumes 64 concurrent sessions (`TLS_MAX_SESSIONS`). | REG/API/MGT/SCE use `N_SOCKETS` (64) and `N_TLS_SESSIONS` (32); CAP2 reports actual build values. | Security Engineer |
 | OI-REG-10 | Machine-readable register map (VER EN-VER-012, OI-VER-20): Tables 4.2/4.3 are designed to be parsed as-is. A separate data file (e.g. IP-XACT or a YAML schema) may be preferred by VER. | Markdown tables are the source of truth. | Verification Engineer, Project Lead |
 | OI-REG-11 | IFC IF-05 maps both NXDOMAIN and NODATA to `ST_NOT_FOUND` and SERVFAIL to `ST_PROTO`; the host API needs the distinct L3 results (Table 11.1 class 0x03). | IF-05 returns L3's `dns_answer.s` detail alongside `Status`. | Protocol Stack Engineer, Systems Architect |
-| OI-REG-12 | Copy vs zero-copy (ARCH OI-ARCH-08). | Position: copy semantics are the baseline on both host interfaces (SEND completes when bytes are in device memory; host buffer reusable). Zero-copy is an optional `PCIE`-only feature: RX into host-registered buffer pools (Section 10.4.4) and TX from application buffers the library registers for DMA (no device change). SPI/QSPI is copy-only. | Project Lead confirm |
+| OI-REG-12 | Copy vs zero-copy (ARCH OI-ARCH-08). | Agree with ARCH: v1 is copy-only on both host interfaces (SEND completes when bytes are in device memory; RECV copies into the posted host buffer). REG reserves the `ZCOPY` encoding (CAP0 bit 8, BUF_POOL_*, ZC_RELEASE, SOCK_ZC_RX) for a later PCIe-only option; TX zero-copy needs no device change (the library DMAs from registered application buffers). | Project Lead confirm reservation |
 | OI-REG-13 | Raw L2 pass-through (ARCH OI-ARCH-09, IFC IF-25). | Register range 0x0700-0x07FF, opcode range 0x90-0x9F and CAP0 bit 20 reserved; no behavior defined. | Project Lead / Scott |
 | OI-REG-14 | Fixed doorbell stride (8 bytes, all doorbells in one 4 KiB page) prevents per-queue page isolation for user-space queue mapping. | Acceptable for embedded hosts; a `DB_STRIDE` capability can be added in a minor version. | Hardware Engineer |
 | OI-REG-15 | TLS 30 code 0x10 `EN_TLS_ERR_CRED_MISMATCH` is surfaced on the host interface as `CRED_KEY_MISMATCH` (0x0505) with RESULT1 = 0x10, not as 0x0410. | As stated. | Security Engineer |
