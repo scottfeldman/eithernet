@@ -1,9 +1,9 @@
 # 41 - Socket API, Host Library Contract and Driver Model (API)
 
-| Module | API | Version | 0.2 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, SCE, MGT, TLS, TCP, L3, SEC, HIF |
+| Module | API | Version | 0.3 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, REG, SCE, MGT, PKT, TLS, TCP, L3, SEC, HIF |
 
 File spec/41-socket-api.md. Requirement IDs `EN-API-NNN`, open issues `OI-API-NN`. Reports to Project Lead. Aligned with
-ARCH (00) v0.9 and IFC (01) v0.9. Consumed by host library and driver implementers, application developers and VER (50)
+ARCH (00) v0.12.2, IFC (01) v0.12.2, REG (40) v0.6.1, MGT (42) v0.3, SCE (43) v0.4, PKT (44) v0.2, SEC (31) v0.3.3, TLS (30) v0.3.3, TCP (21) v0.7 and L3 (20) v0.7. Consumed by host library and driver implementers, application developers and VER (50)
 (HDRV level, DEMU, oracle O8). Capacity parameters `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are
 build-time values that the library reads from REG `CAP2` at run time; no count is hard-coded here. Last updated 2026-12-04.
 
@@ -17,6 +17,12 @@ group list (TLS 30 OI-TLS-26, OI-TLS-18); ownership, test-mode and L2_ADMIN wrap
 coexistence with a packet driver (Section 9.9, PKT 44); plaintext PSK import rule (SEC EN-SEC-044, OI-API-06 closed).
 TLS 30 confirmed the option ids and the Section 8.2 error map (OI-TLS-02) and the host TLS bypass over a plain TCP
 socket (OI-TLS-11).
+
+v0.3 (2026-12-04): upstream batch folded in (VER TF-API-01 to TF-API-04, Project Lead rulings, ARCH/IFC v0.12.2, REG v0.6.1, SEC v0.3.3, PKT v0.2). Header rebased (TF-API-01); every requirement carries a `*Verify:*` line (TF-API-02);
+EN-API-007 split, the lower-strength part is the new EN-API-047 (TF-API-03); EN-API-004 reworded (TF-API-04); TF-API-05 (budgets) and OI-API-01, OI-API-02, OI-API-05 closed by the Project Lead rulings of 2026-12-04 (EN-API-053, EN-API-054,
+Section 9.6); TF-API-08 and OI-API-04 closed (`IPV6_V6ONLY` rules in Section 6.4); multicast socket options bound to IF-07 v0.3 `mcast` and SCE EN-SCE-053 (Section 6.3, 6.4, EN-API-051); `DnsOutcome` mapping confirmed in Sections 5.4 and
+8.2 (SCE EN-SCE-054); rows for the REG statuses 0x0801-0x0805 and 0x0901-0x0904 added to Section 8.2; link-independent link wrappers (REG 40 Section 10.9, MGT 42 Section 4.11, EN-API-048); `en_l2_admin` covers opcode 0x99
+(`L2_PORT_RESERVE`); the device-owner duties for the shared modes under `FEAT_SHARED_MAC` and the ephemeral port range (Section 9.9, EN-API-049, EN-API-050) follow PKT 44 and SEC EN-SEC-238 to EN-SEC-244.
 
 Scope split: this file is the **host side** (application API, host library, driver, transport abstraction).
 Device behaviour behind each call is in SCE (43); encodings are in REG (40); management semantics are in MGT (42).
@@ -52,7 +58,7 @@ callback <Name>(<Type> <arg>, ...);
 
 - `-> EnErr` is the function result: 0 on success or a negative error (Section 8). Out parameters are valid only when
   the result is 0 unless stated.
-- `blocking` = may wait (honours timeouts), `nonblocking` = never waits on the device beyond the class I bound
+- `blocking` = can wait (honours timeouts), `nonblocking` = never waits on the device beyond the class I bound
   (REG 40 Section 9.1), `async` = returns after submission; completion via callback.
 - `ctx task` = callable only from a thread/task (not from an ISR or a callback); `ctx any` = callable also from
   completion callbacks; nothing is callable from ISR context except `en_isr` (Section 9.4).
@@ -86,8 +92,8 @@ type EnDetail   struct { u16 dev_status; u16 rsvd; u32 result1; u32 result2; }  
 
 Flag bits not listed are reserved: callers pass 0.
 
-- **EN-API-001** [MUST] The library MUST reject any call whose reserved flag bits are non-zero with `EN_EINVAL` before submitting anything to the device.
-- **EN-API-002** [MUST] Every function that can fail because of a device status MUST make the `EnDetail` of that failure retrievable: through the completion info for async calls, and through `en_last_detail(dev, sock)` for the most recent failed call on that socket (or on the device, `sock` = EN_INVALID) for synchronous calls.
+- **EN-API-001** [MUST] The library MUST reject any call whose reserved flag bits are non-zero with `EN_EINVAL` before submitting anything to the device. *Verify:* T at HDRV (DEMU): call every flag-bearing function with each reserved bit set: `EN_EINVAL` and no command reaches the DEMU transport log (VT-HDRV-API-0001).
+- **EN-API-002** [MUST] Every function that can fail because of a device status MUST make the `EnDetail` of that failure retrievable: through the completion info for async calls, and through `en_last_detail(dev, sock)` for the most recent failed call on that socket (or on the device, `sock` = EN_INVALID) for synchronous calls. *Verify:* T at HDRV (DEMU status injection): fail an async call and a synchronous call with each status family: `EnDetail` is available from the completion info and from `en_last_detail` for the socket and for `EN_INVALID` (VT-HDRV-API-0002).
 
 ---
 
@@ -117,8 +123,8 @@ flowchart TB
 | Transport | Register access, window/burst access, DMA memory, interrupts, barriers | Yes |
 | OSAL | Locks, semaphores, time, optional threads | Per OS |
 
-- **EN-API-003** [MUST] The library core and driver core MUST use the device only through `EnTransport` and the system only through `EnOsal`, so that the same core runs unchanged over PCIe and SPI/QSPI and on an RTOS, a general-purpose OS or bare metal.
-- **EN-API-004** [MUST] The socket API semantics (results, errors, ordering) MUST be identical on all transports; only performance and the availability of `FEAT_ZCOPY` features (reserved, not in v1) may differ (ARCH D-08, EN-ARCH-015).
+- **EN-API-003** [MUST] The library core and driver core MUST use the device only through `EnTransport` and the system only through `EnOsal`, so that the same core runs unchanged over PCIe and SPI/QSPI and on an RTOS, a general-purpose OS or bare metal. *Verify:* I of the library and driver core build (link map and source scan) plus T at HDRV: the same core binary logic runs over the PCIe, SPI and QSPI `EnTransport` models and over two `EnOsal` implementations; no direct register, DMA or OS call outside the two interfaces (VT-HDRV-API-0003).
+- **EN-API-004** [MUST] The socket API semantics (results, errors, ordering) MUST be identical on all transports; only performance and the availability of `FEAT_ZCOPY` features (reserved, not in v1) are permitted to differ (ARCH D-08, EN-ARCH-015). *Verify:* T at HDRV (O8 oracle): run one scripted socket scenario over each transport model: identical results, errors and ordering; only timing differs (VT-HDRV-API-0004).
 
 ### 3.2 Transport abstraction
 
@@ -152,9 +158,10 @@ type EnDmaBuf struct { u8* host_ptr; u64 iova; u32 len; }
 callback EnIsr(opaque ctx);
 ```
 
-- **EN-API-005** [MUST] A transport MUST implement every op of `EnTransport` except `dma_*` (required only when `caps.dma` = 1), `dma_map`/`dma_unmap` (only when `direct_map` = 1) and `hw_reset` (optional), and MUST return `EN_EIO` for a bus-level failure (PCIe master abort/UR, SPI CRC failure after the transport's own retries).
-- **EN-API-006** [MUST] The SPI/QSPI transport MUST retry a register read that fails its CRC at least twice before returning `EN_EIO`, and MUST NOT retry writes whose outcome is unknown unless the register is idempotent (REG 40 Section 2.1 guarantees reads have no side effects except UPTIME_LO).
-- **EN-API-007** [MUST] The driver core MUST place all rings and buffers in DEV location when `caps.dma` = 0 (SPI/QSPI) and SHOULD place them in HOST location when `caps.dma` = 1 (REG 40 Section 3.3).
+- **EN-API-005** [MUST] A transport MUST implement every op of `EnTransport` except `dma_*` (required only when `caps.dma` = 1), `dma_map`/`dma_unmap` (only when `direct_map` = 1) and `hw_reset` (optional), and MUST return `EN_EIO` for a bus-level failure (PCIe master abort/UR, SPI CRC failure after the transport's own retries). *Verify:* I of each transport against the op list and T at HDRV: a missing optional op (`dma_*` when `caps.dma` = 0, `dma_map`, `hw_reset`) is tolerated; PCIe master abort and SPI CRC failure after retries return `EN_EIO` (VT-HDRV-API-0005).
+- **EN-API-006** [MUST] The SPI/QSPI transport MUST retry a register read that fails its CRC at least twice before returning `EN_EIO`, and MUST NOT retry writes whose outcome is unknown unless the register is idempotent (REG 40 Section 2.1 guarantees reads have no side effects except UPTIME_LO). *Verify:* T at HDRV (SPI model with CRC fault knob): a read fails twice then succeeds (two retries seen); a third failure returns `EN_EIO`; a write of unknown outcome is not repeated (VT-HDRV-API-0006).
+- **EN-API-007** [MUST] The driver core MUST place all rings and buffers in DEV location when `caps.dma` = 0 (SPI/QSPI). *Ref:* REG 40 Section 3.3. *Verify:* T at HDRV: with `caps.dma` = 0 every ring and buffer address allocated by the driver core lies in DEV location (transport log); VT-HDRV-API-0007.
+- **EN-API-047** [SHOULD] The driver core SHOULD place all rings and buffers in HOST location when `caps.dma` = 1. *Ref:* REG 40 Section 3.3; split from EN-API-007 (VER TF-API-03). *Verify:* T at HDRV (PCIe model): with `caps.dma` = 1 the default placement is HOST location; VT-HDRV-API-0047.
 
 ### 3.3 OS abstraction
 
@@ -190,20 +197,19 @@ callback EnCompletion(EnOp op, EnErr err, u32 result, RecvInfo info, EnDetail de
 op en_op_cancel(in EnDevice d, in EnOp op) -> EnErr  nonblocking ctx any;    // REG ABORT
 ```
 
-- **EN-API-008** [MUST] A blocking call MUST return no later than its timeout plus the device's class I bound plus 100 ms of library overhead, with `EN_ETIMEDOUT` if the device reported `TIMEOUT`; the operation MUST then have had no effect beyond what the error defines (e.g. partial send reports the bytes sent).
-- **EN-API-009** [MUST] A non-blocking call MUST NOT wait for network events; it MAY wait for the device's class I completion of its own command (bounded by `CAP3.CMD_TIMEOUT_MS`).
-- **EN-API-010** [MUST] For every successfully submitted async operation the library MUST invoke the callback exactly once, including on cancellation (`EN_ECANCELED`), socket close (`EN_EBADF`) and device reset (`EN_EDEVRESET`).
-- **EN-API-011** [MUST] Completion callbacks MUST be invoked only from `en_dispatch` (called by the application) or from the library's dispatcher thread, never from interrupt context and never from inside the API call that submitted the operation.
-- **EN-API-012** [MUST] `en_op_cancel` MUST return `EN_EALREADY` if the operation already completed (the callback has run or is scheduled) and otherwise MUST result in the callback being invoked with either the operation's real result (if it completed first) or `EN_ECANCELED`.
-- The library MAY satisfy a non-blocking `en_recv`/`en_send` locally with `EN_EAGAIN` when its cached readiness
-  (from events or SOCK_STATUS) proves the call would block, saving a bus round trip on SPI hosts.
+- **EN-API-008** [MUST] A blocking call MUST return no later than its timeout plus the device's class I bound plus 100 ms of library overhead, with `EN_ETIMEDOUT` if the device reported `TIMEOUT`; the operation MUST then have had no effect beyond what the error defines (e.g. partial send reports the bytes sent). *Verify:* T at HDRV (DEMU delay knob): a blocking call under a stalled device returns within timeout + class I bound + 100 ms with `EN_ETIMEDOUT` and a partial send reports its byte count (VT-HDRV-API-0008).
+- **EN-API-009** [MUST] A non-blocking call MUST NOT wait for network events; it MAY wait for the device's class I completion of its own command (bounded by `CAP3.CMD_TIMEOUT_MS`). *Verify:* T at HDRV: a non-blocking call with a stalled network returns at once; with a slow class I completion it returns within `CAP3.CMD_TIMEOUT_MS` (VT-HDRV-API-0009).
+- **EN-API-010** [MUST] For every successfully submitted async operation the library MUST invoke the callback exactly once, including on cancellation (`EN_ECANCELED`), socket close (`EN_EBADF`) and device reset (`EN_EDEVRESET`). *Verify:* T at HDRV: submit async operations then cancel, close and reset: exactly one callback per operation with `EN_ECANCELED`, `EN_EBADF` and `EN_EDEVRESET` respectively (VT-HDRV-API-0010).
+- **EN-API-011** [MUST] Completion callbacks MUST be invoked only from `en_dispatch` (called by the application) or from the library's dispatcher thread, never from interrupt context and never from inside the API call that submitted the operation. *Verify:* T at HDRV with callback-context instrumentation: callbacks run only on the `en_dispatch` caller or dispatcher thread, never in the ISR context or inside the submitting call (VT-HDRV-API-0011).
+- **EN-API-012** [MUST] `en_op_cancel` MUST return `EN_EALREADY` if the operation already completed (the callback has run or is scheduled) and otherwise MUST result in the callback being invoked with either the operation's real result (if it completed first) or `EN_ECANCELED`. *Verify:* T at HDRV: cancel before completion, after completion and at the race point: `EN_EALREADY` or exactly one callback with the real result or `EN_ECANCELED` (VT-HDRV-API-0012).
+- **EN-API-056** [MAY] The library MAY satisfy a non-blocking `en_recv`/`en_send` locally with `EN_EAGAIN` when its cached readiness (from events or SOCK_STATUS) proves the call would block, saving a bus round trip on SPI hosts. *Verify:* T at HDRV: with cached not-ready state the call returns `EN_EAGAIN` with or without a device command, and never when the condition holds (EN-API-022); VT-HDRV-API-0056.
 
 ---
 
 ## 5. API reference
 
 Notation: every function takes the device or a socket handle first. "Maps to" names the REG opcode(s) (full table in
-Section 10). Errors listed are the call-specific ones; any call may also return the generic errors of Section 8.3
+Section 10). Errors listed are the call-specific ones; any call can also return the generic errors of Section 8.3
 (`EN_EBADF`, `EN_EINVAL`, `EN_EIO`, `EN_EDEVRESET`, `EN_EDEVFATAL`, `EN_ENOTREADY`).
 
 ### 5.1 Device lifecycle
@@ -245,9 +251,9 @@ op en_last_detail(in EnDevice d, in EnSocket s, out EnDetail det) -> EnErr nonbl
 - `en_dispatch` drains all CQs, completes operations and runs callbacks; it returns after `max_wait` or as soon as at
   least one CQE was processed.
 
-- **EN-API-013** [MUST] `en_dev_open` MUST fail with `EN_EVERSION` if `SPEC_VER.MAJOR` differs from the major version the library implements, with `EN_EIO` if `ENDIAN_PATTERN` is not 0x12345678 after the transport's retries, and with `EN_ETIMEDOUT` if READY is not reached within `CAP3.READY_TIMEOUT`. *Ref:* REG EN-REG-014. *Verify:* DEMU fault knobs.
-- **EN-API-014** [MUST] The library MUST take every capacity limit (`N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, queue sizes, `CAP4.MDTS_LOG2`, `CAP7` limits) from the device registers at `en_dev_open` and MUST NOT assume default values. *Ref:* REG EN-REG-117.
-- **EN-API-015** [MUST] On SPI/QSPI `en_isr` MUST NOT perform any transport operation; on PCIe it MUST perform at most two register accesses (`INT_STATUS` read, `INT_MASK_SET` write). In both cases it MUST leave all remaining work to `en_dispatch`, signalled by `EnOsal.sem_give`. Rationale: SPI buses are usually not usable from ISR context.
+- **EN-API-013** [MUST] `en_dev_open` MUST fail with `EN_EVERSION` if `SPEC_VER.MAJOR` differs from the major version the library implements, with `EN_EIO` if `ENDIAN_PATTERN` is not 0x12345678 after the transport's retries, and with `EN_ETIMEDOUT` if READY is not reached within `CAP3.READY_TIMEOUT`. *Ref:* REG EN-REG-014. *Verify:* T at HDRV (DEMU): DEMU fault knobs; VT-HDRV-API-0013.
+- **EN-API-014** [MUST] The library MUST take every capacity limit (`N_SOCKETS`, `N_TLS_SESSIONS`, `N_HQ`, queue sizes, `CAP4.MDTS_LOG2`, `CAP7` limits) from the device registers at `en_dev_open` and MUST NOT assume default values. *Ref:* REG EN-REG-117. *Verify:* T at HDRV (DEMU with N = 4, 8, 16 and different queue sizes): the library uses the register values and fails an operation that would exceed them; no default is used when a register differs (VT-HDRV-API-0014).
+- **EN-API-015** [MUST] On SPI/QSPI `en_isr` MUST NOT perform any transport operation; on PCIe it MUST perform at most two register accesses (`INT_STATUS` read, `INT_MASK_SET` write). In both cases it MUST leave all remaining work to `en_dispatch`, signalled by `EnOsal.sem_give`. Rationale: SPI buses are usually not usable from ISR context. *Verify:* T at HDRV (transport log): `en_isr` makes no transport op on SPI/QSPI and at most two register accesses on PCIe; the remaining work runs from `en_dispatch` after `sem_give` (VT-HDRV-API-0015).
 
 ### 5.2 Sockets
 
@@ -287,12 +293,12 @@ Semantics (device behaviour per SCE 43 Section 4; only host-visible results are 
 | en_recv | Stream: 1..len bytes (len with `EN_MSG_WAITALL` unless EOF/error); `got` = 0 and `ri.EOF` = 1 at orderly EOF. Dgram: one datagram, `ri.TRUNC` if larger than buf | Until data, EOF, error or SO_RCVTIMEO | `EN_EAGAIN` if no data |
 | en_getsockopt | `len` = bytes written | - | - |
 
-- **EN-API-016** [MUST] On a stream socket the library MUST deliver the bytes of successive `en_send` calls to the device in call order and MUST split a send larger than `2^CAP4.MDTS_LOG2` into several SEND commands submitted on the same SQ in order, so that the byte stream on the wire equals the concatenation of the calls. *Ref:* SCE EN-SCE-022.
-- **EN-API-017** [MUST] When two threads call `en_send` (or `en_recv`) on the same stream socket concurrently, the library MUST serialize the calls so that the bytes of one call are never interleaved with those of another.
-- **EN-API-018** [MUST] A blocking `en_send` that has transferred some bytes and then hits SO_SNDTIMEO or a later error MUST return `EN_OK` with `sent` = bytes transferred; the error, if persistent, is returned by the next call. A call that transferred nothing MUST return the error.
-- **EN-API-019** [MUST] `en_recv` MUST return `EN_OK`, `got` = 0 and `ri.EOF` = 1 for an orderly end of stream (TCP FIN, or TLS close_notify), and MUST return `EN_ETLS` with TLS detail `TRUNCATED` (Section 8) for a TLS connection closed without close_notify. *Ref:* TLS EN-TLS-121.
-- **EN-API-020** [MUST] Any call made with a handle whose generation is stale (closed socket, or any handle after a device reset) MUST return `EN_EBADF` without contacting the device when the library can detect it, and otherwise MUST map the device's `INVALID_HANDLE` to `EN_EBADF`.
-- **EN-API-021** [MUST] `en_sock_close` MUST release the library's per-socket state only after the device's SOCK_CLOSE completion, and MUST complete every outstanding async operation of that socket with `EN_EBADF` before returning (blocking) or before its own callback (async).
+- **EN-API-016** [MUST] On a stream socket the library MUST deliver the bytes of successive `en_send` calls to the device in call order and MUST split a send larger than `2^CAP4.MDTS_LOG2` into several SEND commands submitted on the same SQ in order, so that the byte stream on the wire equals the concatenation of the calls. *Ref:* SCE EN-SCE-022. *Verify:* T at HDRV: send a buffer larger than `2^CAP4.MDTS_LOG2` and interleaved calls: the SEND SQEs are on one SQ in order and the stream equals the concatenation (VT-HDRV-API-0016).
+- **EN-API-017** [MUST] When two threads call `en_send` (or `en_recv`) on the same stream socket concurrently, the library MUST serialize the calls so that the bytes of one call are never interleaved with those of another. *Verify:* T at HDRV with two threads sending patterns on one stream socket: no interleaving within a call (VT-HDRV-API-0017).
+- **EN-API-018** [MUST] A blocking `en_send` that has transferred some bytes and then hits SO_SNDTIMEO or a later error MUST return `EN_OK` with `sent` = bytes transferred; the error, if persistent, is returned by the next call. A call that transferred nothing MUST return the error. *Verify:* T at HDRV: a blocking send interrupted by SO_SNDTIMEO or an error after partial transfer returns `EN_OK` with the byte count, the error comes with the next call; with nothing sent the error is returned (VT-HDRV-API-0018).
+- **EN-API-019** [MUST] `en_recv` MUST return `EN_OK`, `got` = 0 and `ri.EOF` = 1 for an orderly end of stream (TCP FIN, or TLS close_notify), and MUST return `EN_ETLS` with TLS detail `TRUNCATED` (Section 8) for a TLS connection closed without close_notify. *Ref:* TLS EN-TLS-121. *Verify:* T at HDRV: orderly FIN and close_notify give `got` = 0 and `ri.EOF` = 1; a TLS close without close_notify gives `EN_ETLS` with `TRUNCATED` (VT-HDRV-API-0019).
+- **EN-API-020** [MUST] Any call made with a handle whose generation is stale (closed socket, or any handle after a device reset) MUST return `EN_EBADF` without contacting the device when the library can detect it, and otherwise MUST map the device's `INVALID_HANDLE` to `EN_EBADF`. *Verify:* T at HDRV: use a closed handle and any handle after a reset: `EN_EBADF`, with no device command when the library can detect it, else the device `INVALID_HANDLE` maps to `EN_EBADF` (VT-HDRV-API-0020).
+- **EN-API-021** [MUST] `en_sock_close` MUST release the library's per-socket state only after the device's SOCK_CLOSE completion, and MUST complete every outstanding async operation of that socket with `EN_EBADF` before returning (blocking) or before its own callback (async). *Verify:* T at HDRV: close with outstanding async operations: they complete with `EN_EBADF` before the close returns or calls back, and per-socket state is released only after the device completion (VT-HDRV-API-0021).
 
 ### 5.3 Readiness: poll and event queues
 
@@ -322,8 +328,8 @@ op en_evq_destroy(in EnEvq q) -> EnErr blocking ctx task;
   that CQ and arms `interest`. Without `oneshot` the library re-arms after delivering each event (level-triggered
   emulation); with `oneshot` the caller re-arms by calling `en_evq_add` again.
 
-- **EN-API-022** [MUST] `en_poll` MUST NOT report a socket ready for a condition that does not hold according to a SOCK_STATUS or event received after the call began, and MUST NOT miss a condition that held when the call began. *Verify:* HDRV race tests with DEMU.
-- **EN-API-023** [MUST] The library MUST size every event CQ it creates by the REG 40 Section 12.1 `EVT_RESERVE` formula for the sockets attached to it, and MUST report `EN_ENOBUFS` from `en_evq_add` rather than attach a socket that would make overflow possible.
+- **EN-API-022** [MUST] `en_poll` MUST NOT report a socket ready for a condition that does not hold according to a SOCK_STATUS or event received after the call began, and MUST NOT miss a condition that held when the call began. *Verify:* T at HDRV (DEMU): race tests: concurrent completions and status events against `en_poll`, no false or missed readiness; VT-HDRV-API-0022.
+- **EN-API-023** [MUST] The library MUST size every event CQ it creates by the REG 40 Section 12.1 `EVT_RESERVE` formula for the sockets attached to it, and MUST report `EN_ENOBUFS` from `en_evq_add` rather than attach a socket that would make overflow possible. *Verify:* T at HDRV: attach sockets to an event CQ until the `EVT_RESERVE` formula would be violated: `en_evq_add` returns `EN_ENOBUFS` and no event is ever dropped (VT-HDRV-API-0023).
 
 ### 5.4 DNS
 
@@ -377,8 +383,8 @@ op en_tls_exporter  (in EnSocket s, in opaque<255> label, in ConstBytes context,
 Resumption: `en_setsockopt(SOL_TLS, TLS_SESSION, sess)` before connect. A missing or expired session silently falls back
 to a full handshake (SCE EN-SCE-035); `en_tls_info` reports whether resumption happened.
 
-- **EN-API-024** [MUST] `en_cred_set_put`, `en_trust_anchor_add`, `en_crl_add`, `en_ocsp_staple_put` and `en_psk_put` MUST each be executed as one CRED_BEGIN, one or more CRED_WRITE and one CRED_COMMIT on the privileged path, MUST NOT interleave with another credential upload of the same device (the library serializes them), and on any failure MUST issue CRED_DELETE of the partial object (or rely on the device discarding an uncommitted object) so that no partial object remains visible. *Ref:* REG 40 Section 10.5.
-- **EN-API-025** [MUST] The library MUST NOT keep a copy of PSK or key bytes passed to `en_psk_put` / `en_key_import_wrapped` after the call returns: it MUST overwrite any staging copy it made, including staging buffers in device memory it controls.
+- **EN-API-024** [MUST] `en_cred_set_put`, `en_trust_anchor_add`, `en_crl_add`, `en_ocsp_staple_put` and `en_psk_put` MUST each be executed as one CRED_BEGIN, one or more CRED_WRITE and one CRED_COMMIT on the privileged path, MUST NOT interleave with another credential upload of the same device (the library serializes them), and on any failure MUST issue CRED_DELETE of the partial object (or rely on the device discarding an uncommitted object) so that no partial object remains visible. *Ref:* REG 40 Section 10.5. *Verify:* T at HDRV (privileged-path trace): each credential call issues CRED_BEGIN, one or more CRED_WRITE and CRED_COMMIT; two concurrent uploads serialize; a failure issues CRED_ABORT (VT-HDRV-API-0024).
+- **EN-API-025** [MUST] The library MUST NOT keep a copy of PSK or key bytes passed to `en_psk_put` / `en_key_import_wrapped` after the call returns: it MUST overwrite any staging copy it made, including staging buffers in device memory it controls. *Verify:* T at HDRV with a memory scan: after `en_psk_put` or `en_key_import_wrapped` returns, no copy of the bytes remains in library staging or device-memory staging (VT-HDRV-API-0025).
 
 ### 5.6 Management
 
@@ -403,12 +409,17 @@ op en_attest        (in EnDevice d, in opaque<32> nonce, in MutBytes report, out
 op en_sec_challenge (in EnDevice d, in u8 kind /*1 UNLOCK, 2 CLAIM, 3 TM_ENTER*/, out opaque<72> challenge) -> EnErr blocking;   // SUBOP 0
 op en_sec_submit    (in EnDevice d, in u8 kind, in ConstBytes sec_token) -> EnErr blocking;   // SUBOP 1; UNLOCK/CLAIM end with R3 (EN_EDEVRESET on pending ops)
 op en_tm_exit       (in EnDevice d) -> EnErr blocking;
-op en_l2_admin      (in EnDevice d, in u8 opcode /*0x90-0x98*/, in u32 p0, in u32 p1, in u32 p2, in u32 p3, in ConstBytes in, in MutBytes out, out u32 r0, out u32 r1) -> EnErr blocking;
+op en_link_get      (in EnDevice d, in u8 link, in MutBytes record /*64-byte LinkRecord*/, out u32 len) -> EnErr blocking;
+op en_link_set      (in EnDevice d, in u8 link, in u8 op /*REG 40 Section 10.9*/, in u32 p1, in u32 p2, in ConstBytes in, out u32 previous) -> EnErr blocking;
+op en_phy_mdio      (in EnDevice d, in u8 link, in bool write, in u8 clause, in u8 devad, in u8 port, in u16 reg, in u16 value, out u16 result) -> EnErr blocking;
+op en_phy_ctrl      (in EnDevice d, in u8 link, in u8 op /*0 RESET, 1 RESTART_AN, 2 LOOPBACK*/, in u32 p1) -> EnErr blocking;
+op en_l2_admin      (in EnDevice d, in u8 opcode /*0x90-0x99*/, in u32 p0, in u32 p1, in u32 p2, in u32 p3, in ConstBytes in, in MutBytes out, out u32 r0, out u32 r1) -> EnErr blocking;
 callback EnImageReader(u32 offset, MutBytes dst, out u32 got, opaque ctx) -> EnErr;
 callback EnProgressCb(u32 done, u32 total, opaque ctx);
 ```
 
-- **EN-API-026** [MUST] `en_fw_update` MUST implement the host flow of MGT 42 Section 10 (FWUP_BEGIN, FWUP_DATA chunks no larger than the size returned by FWUP_BEGIN at strictly increasing offsets, FWUP_END) and MUST issue FWUP_ABORT on any reader or device error, leaving the running firmware unchanged.
+- **EN-API-026** [MUST] `en_fw_update` MUST implement the host flow of MGT 42 Section 10 (FWUP_BEGIN, FWUP_DATA chunks no larger than the size returned by FWUP_BEGIN at strictly increasing offsets, FWUP_END) and MUST issue FWUP_ABORT on any reader or device error, leaving the running firmware unchanged. *Verify:* T at HDRV (DEMU flow trace): a full update follows FWUP_BEGIN, chunked FWUP_DATA at increasing offsets, FWUP_END; a reader or device error issues FWUP_ABORT and the running image is unchanged (VT-HDRV-API-0026).
+- **EN-API-048** [MUST] `en_link_get`, `en_link_set`, `en_phy_mdio` and `en_phy_ctrl` MUST pass the operation to the device unchanged as LINK_GET, LINK_SET, PHY_MDIO and PHY_CTRL for the link id given (default link 0), MUST NOT interpret `LinkRecord` fields beyond range checks (EN-API-044), MUST work on every link type with the Table 4.11 operations of MGT 42 and MUST return `EN_EOPNOTSUPP` for a device `NOT_SUPPORTED`; a caller that uses only these wrappers MUST need no link-type-specific code. *Ref:* ARCH EN-ARCH-037; REG EN-REG-160; MGT 42 EN-MGT-039. *Verify:* T at HDRV (DEMU Ethernet and stub link types): each wrapper's SQE fields on the wire; `NOT_SUPPORTED` maps to `EN_EOPNOTSUPP`; privilege failure maps to `EN_EPERM`; VT-HDRV-API-0048.
 ---
 
 ## 6. Socket options
@@ -461,6 +472,8 @@ are little-endian on the API and in commands. Options not listed return `EN_ENOP
 | 6 | IP_DROP_MEMBERSHIP | as 5 | S | - | D |
 | 7 | IP_MULTICAST_LOOP | u32 bool | S G | 1 | D |
 
+The membership options 5 and 6 apply to DGRAM sockets only (a STREAM socket returns `EN_ENOPROTOOPT`); `iface_addr` = 0 selects the default interface, any other value has to be an address of an interface, else `EN_EADDRNOTAVAIL`; a non-multicast group gives `EN_EINVAL`; more groups than the device allows (`L3.MCAST_GROUPS_MAX` per interface) give `EN_ENOBUFS`. Memberships end when the socket closes and at a device reset (EN-API-051).
+
 ### 6.4 EN_IPPROTO_IPV6
 
 | Id | Name | Type | Access | Default | Where |
@@ -471,6 +484,10 @@ are little-endian on the API and in commands. Options not listed return `EN_ENOP
 | 4 | IPV6_JOIN_GROUP | {opaque<16> group; u32 ifindex} | S | - | D |
 | 5 | IPV6_LEAVE_GROUP | as 4 | S | - | D |
 | 6 | IPV6_MULTICAST_HOPS | u32 | S G | 1 | D |
+
+The options 4 and 5 follow the rules given for 5 and 6 of Section 6.3 with `ifindex` = 0 for the default interface, otherwise the interface index of `SO_BINDTODEVICE`. `IPV6_V6ONLY` defaults to 1 and can be changed to 0 only before bind; a set after bind returns `EN_EINVAL` (TCP 21 EN-TCP-591; VER TF-API-08).
+
+- **EN-API-051** [MUST] The library MUST pass IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP to the device as D options unchanged, MUST NOT track memberships itself, and MUST report the device result per Section 8.2 (SCE EN-SCE-053: `OPT_NOT_SUPPORTED` on a stream socket, `INVALID_FIELD` for a non-multicast group, `ADDR_NOT_AVAIL` for an unknown interface, `NO_RESOURCES` above the limit). *Ref:* SCE EN-SCE-053; IFC IF-07 v0.3 `mcast`. *Verify:* T at HDRV (DEMU with the SCE statuses): each option and each status maps as stated and the join and leave SQEs carry the group and interface unchanged; VT-HDRV-API-0051.
 
 ### 6.5 EN_IPPROTO_TCP
 
@@ -525,7 +542,7 @@ supported, mandatory per TLS EN-TLS-210), 0x11EB SecP256r1MLKEM768 (only if `CAP
 the first entry gets the initial key_share. A list naming an unsupported group fails with `EN_EOPNOTSUPP`; with
 `TLS_REQUIRE_PQ` = 1 a handshake that does not negotiate a hybrid group fails with `EN_ETLS`.
 
-- **EN-API-027** [MUST] The library MUST handle every option marked L locally without a device command, MUST pass every option marked D to the device unchanged in level, id and value, and MUST return the device's effective value for D options on get. *Ref:* SCE EN-SCE-031.
+- **EN-API-027** [MUST] The library MUST handle every option marked L locally without a device command, MUST pass every option marked D to the device unchanged in level, id and value, and MUST return the device's effective value for D options on get. *Ref:* SCE EN-SCE-031. *Verify:* T at HDRV: set and get each L option (never in the transport log) and each D option (unchanged level, id and value on the wire; effective value on get) (VT-HDRV-API-0027).
 
 ---
 
@@ -549,9 +566,9 @@ Buffer lifetime rules:
 `FEAT_ZCOPY` (PCIe-only zero-copy, reserved, not in v1) reserves the names `EN_SOCK_ZC_RX`, `en_zc_pool_create`,
 `en_zc_recv` and `en_zc_release`; in v1 they are not defined and the flag is rejected.
 
-- **EN-API-028** [MUST] A send completion (return of a blocking or non-blocking `en_send`, or its async callback) MUST occur only after the device's SEND completion, so that the caller may reuse or free the buffer at once; data accepted is then delivered or the connection fails with an error, never silently lost. *Ref:* REG 40 Section 10.4.1.
-- **EN-API-029** [MUST] On SPI/QSPI the library MUST hold the window lock for the whole sequence "write `DMW_BASE`, access WIN" so that no other thread re-pages the window in between. *Ref:* REG EN-REG-016.
-- **EN-API-030** [MUST] In v1 `en_socket` with `EN_SOCK_ZC_RX` MUST fail with `EN_EOPNOTSUPP` unless `CAP_FEAT.FEAT_ZCOPY` = 1 (which a v1 device never reports).
+- **EN-API-028** [MUST] A send completion (return of a blocking or non-blocking `en_send`, or its async callback) MUST occur only after the device's SEND completion, so that the caller can reuse or free the buffer at once; data accepted is then delivered or the connection fails with an error, never silently lost. *Ref:* REG 40 Section 10.4.1. *Verify:* T at HDRV: a send returns only after the device SEND completion; the buffer is poisoned on return and the delivered bytes are unaffected (VT-HDRV-API-0028).
+- **EN-API-029** [MUST] On SPI/QSPI the library MUST hold the window lock for the whole sequence "write `DMW_BASE`, access WIN" so that no other thread re-pages the window in between. *Ref:* REG EN-REG-016. *Verify:* T at HDRV with two threads (SPI model): `DMW_BASE` write and `WIN` access of one thread are never separated by another thread's re-page (VT-HDRV-API-0029).
+- **EN-API-030** [MUST] In v1 `en_socket` with `EN_SOCK_ZC_RX` MUST fail with `EN_EOPNOTSUPP` unless `CAP_FEAT.FEAT_ZCOPY` = 1 (which a v1 device never reports). *Verify:* T at HDRV: `en_socket` with `EN_SOCK_ZC_RX` returns `EN_EOPNOTSUPP` on a device with `FEAT_ZCOPY` = 0 (VT-HDRV-API-0030).
 
 ---
 
@@ -674,6 +691,15 @@ there. Every failing call also records the raw `EnDetail` (status, RESULT1, RESU
 | 0x0702 | CFG_INVALID_VALUE | EN_EINVAL | |
 | 0x0703 | CFG_READ_ONLY | EN_EPERM | |
 | 0x0704-0x0706 | CFG_REQUIRES_NET_DOWN, CFG_PERSIST_FAILED, CFG_CONFLICT | EN_ECFG | Detail = REG status |
+| 0x0801 | SEC_AUTH_FAILED | EN_EPERM | Detail = REG status, RESULT1 = SEC detail |
+| 0x0802 | SEC_NONCE_INVALID | EN_EINVAL | |
+| 0x0803 | SEC_RATE_LIMITED | EN_EBUSY | RESULT1 = retry-after in ms |
+| 0x0804 | SEC_LIMIT_REACHED | EN_EPERM | RESULT1 = counter id |
+| 0x0805 | SEC_WRONG_STATE | EN_EPERM | |
+| 0x0901 | L2_RULE_CONFLICT | EN_EPERM | RESULT1 = offending field index |
+| 0x0902 | L2_MAC_INVALID | EN_EINVAL | |
+| 0x0903 | L2_RING_BUSY | EN_EBUSY | RESULT1 = ring id |
+| 0x0904 | L2_REGION_INVALID | EN_EINVAL | RESULT1 = region index |
 | 0x0F01 | DEVICE_NOT_READY | EN_ENOTREADY | |
 | 0x0F02 | DEVICE_FATAL | EN_EDEVFATAL | |
 | any other | (reserved) | EN_EIO | Logged by the library as a protocol anomaly |
@@ -682,12 +708,12 @@ Errors raised by the library without a device status: `EN_EINVAL` (argument chec
 `EN_EDEADLK`, `EN_EIO` (transport failure), `EN_EDEVRESET` / `EN_EDEVFATAL` (Section 9.7), `EN_ETIMEDOUT` (library
 wait expired, Section 4).
 
-- **EN-API-031** [MUST] The library MUST translate every REG status to `EnErr` exactly as in the table of this section, and every other module, test oracle and language binding MUST reference this table instead of defining another mapping. *Ref:* VER OI-VER-13, oracle O8. *Verify:* HDRV: DEMU returns each status code; check the EnErr and EnDetail.
-- **EN-API-032** [MUST] For `EN_ETLS`, `EN_ECRED`, `EN_EFW` and `EN_ECFG` the library MUST make the device status and RESULT1/RESULT2 available through `EnDetail` (Section 2.2), and for TLS sockets also through option TLS_ERROR, until the next failing call on the same socket.
+- **EN-API-031** [MUST] The library MUST translate every REG status to `EnErr` exactly as in the table of this section, and every other module, test oracle and language binding MUST reference this table instead of defining another mapping. *Ref:* VER OI-VER-13, oracle O8. *Verify:* T at HDRV (DEMU): DEMU returns each status code; check the EnErr and EnDetail; VT-HDRV-API-0031.
+- **EN-API-032** [MUST] For `EN_ETLS`, `EN_ECRED`, `EN_EFW` and `EN_ECFG` the library MUST make the device status and RESULT1/RESULT2 available through `EnDetail` (Section 2.2), and for TLS sockets also through option TLS_ERROR, until the next failing call on the same socket. *Verify:* T at HDRV: inject `EN_ETLS`, `EN_ECRED`, `EN_EFW`, `EN_ECFG` statuses with RESULT1 and RESULT2: `EnDetail` and TLS_ERROR carry them until the next failing call on the socket (VT-HDRV-API-0032).
 
 ### 8.3 Generic errors
 
-Any call may return `EN_EINVAL` (bad argument), `EN_EBADF` (bad handle), `EN_EIO` (transport failure),
+Any call can return `EN_EINVAL` (bad argument), `EN_EBADF` (bad handle), `EN_EIO` (transport failure),
 `EN_EDEVRESET` (device reset since the handle was created), `EN_EDEVFATAL` (device in FAULT) or `EN_ENOTREADY`
 (device not in RUN, for example during firmware activation).
 ---
@@ -703,9 +729,11 @@ Any call may return `EN_EINVAL` (bad argument), `EN_EBADF` (bad handle), `EN_EIO
 | I/O SQ/CQ pairs (qid 1..`N_HQ`) | Socket control and data path. Socket with index i uses I/O pair 1 + (i mod io_queues) for its whole life |
 | Event CQs | One default event CQ created at open, plus one per `en_evq_create` |
 
-- **EN-API-033** [MUST] The library MUST submit every command for a given socket on the same SQ for the life of the socket, so that the device's per-SQ ordering gives per-socket ordering. *Ref:* REG 40 Section 7.7, SCE EN-SCE-012.
-- **EN-API-034** [MUST] The library MUST keep at most one mailbox command outstanding, protected by a lock in RTOS mode, and MUST NOT use the mailbox for socket or data-path opcodes.
-- **EN-API-035** [MUST] The library MUST NOT submit to an SQ more commands than leave room in its CQ for their completions plus the event reservation of REG 40 Section 7.6.
+- **EN-API-053** [MUST] The library MUST map each EnErr value to the native error of the same name 1:1 in any POSIX compatibility layer it provides, MUST NOT merge, split or renumber EnErr values (including the EN_EAI_* and device-specific values, which have no native counterpart and are passed through), and MUST keep Section 8.1 the only definition of EnErr values. *Ref:* Project Lead ruling 2026-12-04 (OI-API-01). *Verify:* I of the shim mapping table against Section 8.1 and T at HDRV: every value converts to the native name and back; no two values share a native value; VT-HDRV-API-0053.
+- **EN-API-054** [MUST] A socket with index i MUST use I/O pair 1 + (i mod `io_queues`) for its whole life, where `io_queues` is the number of I/O pairs the library created at `en_dev_open` (at most `N_HQ`), and no API call MUST change that binding. Explicit queue binding is a possible future extension and is not part of v1 (non-normative). *Ref:* Project Lead ruling 2026-12-04 (OI-API-05); EN-API-033. *Verify:* T at HDRV (DEMU SQ log): open 2 x `io_queues` sockets: each socket's commands use pair 1 + (i mod `io_queues`); VT-HDRV-API-0054.
+- **EN-API-033** [MUST] The library MUST submit every command for a given socket on the same SQ for the life of the socket, so that the device's per-SQ ordering gives per-socket ordering. *Ref:* REG 40 Section 7.7, SCE EN-SCE-012. *Verify:* T at HDRV (DEMU SQ log): all commands of one socket use the SQ of the socket's index rule for its whole life (VT-HDRV-API-0033).
+- **EN-API-034** [MUST] The library MUST keep at most one mailbox command outstanding, protected by a lock in RTOS mode, and MUST NOT use the mailbox for socket or data-path opcodes. *Verify:* T at HDRV: concurrent mailbox users: at most one command outstanding and no socket or data opcode on the mailbox (VT-HDRV-API-0034).
+- **EN-API-035** [MUST] The library MUST NOT submit to an SQ more commands than leave room in its CQ for their completions plus the event reservation of REG 40 Section 7.6. *Verify:* T at HDRV with small CQs: the library never submits more commands than the CQ can complete plus the event reservation (VT-HDRV-API-0035).
 
 ### 9.2 Privileged path
 
@@ -718,11 +746,11 @@ purpose OS the driver owns those; unprivileged processes get only I/O queues (RE
 | Mode | Rules |
 |---|---|
 | EN_THREAD_SINGLE (bare metal) | All API calls, `en_dispatch` and callbacks run in one context. Blocking calls run `en_dispatch` internally while waiting. No locks. |
-| EN_THREAD_RTOS | Any task may call any `ctx task` function concurrently. Internal state is protected by OSAL mutexes; waits use OSAL semaphores. Callbacks run in the dispatcher thread or in the task calling `en_dispatch`. |
+| EN_THREAD_RTOS | Any task can call any `ctx task` function concurrently. Internal state is protected by OSAL mutexes; waits use OSAL semaphores. Callbacks run in the dispatcher thread or in the task calling `en_dispatch`. |
 
-- **EN-API-036** [MUST] In RTOS mode every API function MUST be safe to call concurrently from different tasks, including concurrent calls on the same socket (serialized as in Section 5.2) and `en_sock_close` racing other calls on the socket (those calls return `EN_EBADF` or complete normally).
-- **EN-API-037** [MUST] A blocking function called from a completion callback MUST return `EN_EDEADLK` immediately without submitting anything.
-- **EN-API-038** [MUST] The library MUST NOT hold an internal lock while invoking an application callback.
+- **EN-API-036** [MUST] In RTOS mode every API function MUST be safe to call concurrently from different tasks, including concurrent calls on the same socket (serialized as in Section 5.2) and `en_sock_close` racing other calls on the socket (those calls return `EN_EBADF` or complete normally). *Verify:* T at HDRV with multi-task stress and a close race: no data race (sanitizer), racing calls return `EN_EBADF` or complete normally (VT-HDRV-API-0036).
+- **EN-API-037** [MUST] A blocking function called from a completion callback MUST return `EN_EDEADLK` immediately without submitting anything. *Verify:* T at HDRV: a blocking call from a callback returns `EN_EDEADLK` at once with nothing submitted (VT-HDRV-API-0037).
+- **EN-API-038** [MUST] The library MUST NOT hold an internal lock while invoking an application callback. *Verify:* T at HDRV with lock instrumentation: no internal lock is held during any callback (VT-HDRV-API-0038).
 
 ### 9.4 Interrupt and completion processing
 
@@ -736,8 +764,8 @@ purpose OS the driver owns those; unprivileged processes get only I/O queues (RE
 
 Polling mode (no IRQ): the application calls `en_dispatch` periodically; steps 2-6 apply.
 
-- **EN-API-039** [MUST] The driver MUST read a CQE's PHASE byte before any other byte of the CQE and MUST treat the CQE as valid only if the phase matches; on SPI it MUST read the whole 32-byte CQE in one burst. *Ref:* REG 40 Sections 7.2 and 7.4, EN-REG-017.
-- **EN-API-040** [MUST] The driver MUST complete an outstanding operation only from its matching CQE (SQ_ID and CMD_ID), and MUST log and ignore a CQE whose CMD_ID matches no outstanding command.
+- **EN-API-039** [MUST] The driver MUST read a CQE's PHASE byte before any other byte of the CQE and MUST treat the CQE as valid only if the phase matches; on SPI it MUST read the whole 32-byte CQE in one burst. *Ref:* REG 40 Sections 7.2 and 7.4, EN-REG-017. *Verify:* T at HDRV (DEMU CQE with stale phase and partial writes): the PHASE byte is read first, a mismatched phase is ignored, and on SPI the CQE is read in one 32-byte burst (VT-HDRV-API-0039).
+- **EN-API-040** [MUST] The driver MUST complete an outstanding operation only from its matching CQE (SQ_ID and CMD_ID), and MUST log and ignore a CQE whose CMD_ID matches no outstanding command. *Verify:* T at HDRV: inject a CQE with an unknown CMD_ID: it is logged and ignored and no outstanding operation completes (VT-HDRV-API-0040).
 
 ### 9.5 Buffer placement
 
@@ -747,7 +775,7 @@ library runs a first-fit allocator over the staging region, sized at open from `
 
 ### 9.6 Memory and CPU budget (VER OI-VER-17)
 
-Proposed budgets on the reference MCU (Cortex-M4 class, SPI host), pending Scott via Project Lead (OI-API-02):
+v1 targets on the reference MCU (Cortex-M4 class, SPI host), adopted by the Project Lead ruling of 2026-12-04 (OI-API-02, VER TF-API-05); the numbers are revisable:
 
 | Item | Budget |
 |---|---|
@@ -759,7 +787,8 @@ Proposed budgets on the reference MCU (Cortex-M4 class, SPI host), pending Scott
 | Stack per API call | <= 512 B |
 | Host CPU at PM-04 goodput | VER PM-11 targets |
 
-- **EN-API-041** [MUST] After `en_dev_open` returns, the library MUST NOT allocate memory (all state comes from the arena or the single allocation made at open), so that memory use is bounded and known at open. *Verify:* HDRV with an allocator that fails after open.
+- **EN-API-041** [MUST] After `en_dev_open` returns, the library MUST NOT allocate memory (all state comes from the arena or the single allocation made at open), so that memory use is bounded and known at open. *Verify:* T at HDRV with an allocator that fails after open: every API call still succeeds; VT-HDRV-API-0041.
+- **EN-API-055** [MUST] The library build for the reference MCU MUST stay within the budgets of this table (code, static RAM, per-socket and per-operation RAM, stack per call); a build that exceeds a budget is a defect against this specification until the Project Lead revises the number. *Ref:* Project Lead ruling 2026-12-04 (OI-API-02); VER PM-11. *Verify:* A at HDRV footprint test (map file and stack-depth analysis) on the reference MCU build; VT-HDRV-API-0055.
 
 ### 9.7 Device reset and fault handling
 
@@ -770,8 +799,8 @@ Proposed budgets on the reference MCU (Cortex-M4 class, SPI host), pending Scott
 | R1 (link reset) | No handle change; NET events report link state |
 | Firmware activation (`FW_ACTIVATE` state) | Calls return `EN_ENOTREADY` until RUN; then as R3 |
 
-- **EN-API-042** [MUST] After a device reset or fault the library MUST complete every outstanding operation exactly once with `EN_EDEVRESET` or `EN_EDEVFATAL`, and every later call on a handle created before the event MUST return `EN_EBADF`. *Ref:* SCE EN-SCE-043.
-- **EN-API-043** [MUST] When the host watchdog is enabled (MGT 42 Section 7), the library MUST write `HOST_HEARTBEAT` at least every TIMEOUT/2 from `en_dispatch` or the dispatcher thread.
+- **EN-API-042** [MUST] After a device reset or fault the library MUST complete every outstanding operation exactly once with `EN_EDEVRESET` or `EN_EDEVFATAL`, and every later call on a handle created before the event MUST return `EN_EBADF`. *Ref:* SCE EN-SCE-043. *Verify:* T at HDRV: R2, R3 and a fault with operations outstanding: each completes once with `EN_EDEVRESET` or `EN_EDEVFATAL` and later calls on old handles give `EN_EBADF` (VT-HDRV-API-0042).
+- **EN-API-043** [MUST] When the host watchdog is enabled (MGT 42 Section 7), the library MUST write `HOST_HEARTBEAT` at least every TIMEOUT/2 from `en_dispatch` or the dispatcher thread. *Verify:* T at HDRV with the watchdog enabled: `HOST_HEARTBEAT` is written at least every TIMEOUT/2, including while the application is blocked elsewhere (VT-HDRV-API-0043).
 
 ### 9.8 Coding rules for library implementations (VER OI-VER-16)
 
@@ -781,7 +810,7 @@ bounded by a register value, queue depth or timeout; no blocking in ISR; all dev
 range-checked before use. The specific rule set (MISRA C:2012 with Amendment 4, required + mandatory rules, documented
 deviations) is proposed in OI-API-03.
 
-- **EN-API-044** [MUST] The library MUST range-check every length, index and handle read from the device (CQE fields, IDENTIFY data, records) before using it to access host memory, and MUST treat an out-of-range value as `EN_EPROTO` without memory access outside the caller's or its own buffers. *Verify:* fuzzed CQEs from DEMU.
+- **EN-API-044** [MUST] The library MUST range-check every length, index and handle read from the device (CQE fields, IDENTIFY data, records) before using it to access host memory, and MUST treat an out-of-range value as `EN_EPROTO` without memory access outside the caller's or its own buffers. *Verify:* T at HDRV (DEMU): fuzzed CQEs from DEMU; VT-HDRV-API-0044.
 
 ### 9.9 Coexistence with a packet driver (`FEAT_L2PT`)
 
@@ -790,8 +819,10 @@ the admin path is the device owner (DO) of PKT 44 Section 3: it owns bring-up, r
 mode and vector allocation and every `L2_ADMIN` command, and offers the PKT 44 Section 3.3 services to the packet
 driver. The socket path and the L2 path never share queues, vectors or handles.
 
-- **EN-API-045** [MUST] A library acting as DO MUST notify the packet driver (QUIESCE) and wait for its acknowledgement, bounded by 100 ms, before it issues a host-initiated R2, R3 or FWUP_ACTIVATE, and MUST send RESUME after re-applying the L2 configuration. *Ref:* PKT 44 Section 10.
-- **EN-API-046** [MUST] `en_psk_put` MUST pass a plaintext PSK to the device unchanged on the privileged path and return the device result; in lifecycle SECURED and later the device rejects it (`SECURITY_POLICY` -> `EN_EPERM`) and the library MUST NOT retry, wrap or store the key itself. *Ref:* SEC EN-SEC-044.
+- **EN-API-045** [MUST] A library acting as DO MUST notify the packet driver (QUIESCE) and wait for its acknowledgement, bounded by 100 ms, before it issues a host-initiated R2, R3 or FWUP_ACTIVATE, and MUST send RESUME after re-applying the L2 configuration. *Ref:* PKT 44 Section 10. *Verify:* T at HDRV (TOPO-9): a library acting as DO sends QUIESCE, waits for the acknowledgement within 100 ms and sends RESUME after re-applying the L2 configuration; a PD that does not answer is passed after the bound (VT-HDRV-API-0045).
+- **EN-API-049** [MUST] [FEAT_SHARED_MAC] A library acting as DO MUST send `L2_ADMIN_SET` for SHARED_MAC (parameter 11) or MGT key 0x0B10 only when `CAP_FEAT.FEAT_SHARED_MAC` = 1 (else return `EN_EOPNOTSUPP` without a device command), MUST set it only while the interface is down, MUST return `EN_EPERM` and not retry when the device refuses it because of `ADMIN_LOCK.L2_LOCK` or `SHARED_MAC_OFF`, and MUST NOT clear `SHARED_MAC_OFF` by any call other than an authenticated ownership operation. *Ref:* SEC EN-SEC-238, EN-SEC-243; REG EN-REG-146, EN-REG-155; MGT 42 EN-MGT-038. *Verify:* T at HDRV (DEMU with and without the tag): the enable is blocked in an untagged build, in an up interface and under each lock; `EN_EOPNOTSUPP` or `EN_EPERM` is returned as stated and nothing is retried; VT-HDRV-API-0049.
+- **EN-API-050** [MUST] [FEAT_L2PT] A library acting as DO MUST reject a change of the device ephemeral range (`tcp.ephemeral_low`, `tcp.ephemeral_high`) with `EN_EBUSY` while a packet driver is attached and `SHARED_IP` or `SHARED_MAC` is on, MUST make the current range available to the packet driver (`L2_EPH_SHARED`, PKT 44 EN-PKT-032) and MUST execute the host port reservations that the packet driver requests (`L2_PORT_RESERVE`, PKT 44 EN-PKT-034) through `en_l2_admin`, returning the device status to it unchanged. *Ref:* PKT 44 EN-PKT-032, EN-PKT-034; MGT 42 EN-MGT-044. *Verify:* T at HDRV (TOPO-9): range change attempts with the packet driver attached in each mode; a reservation request is forwarded and its `CFG_CONFLICT` or `NO_RESOURCES` returned; VT-HDRV-API-0050.
+- **EN-API-046** [MUST] `en_psk_put` MUST pass a plaintext PSK to the device unchanged on the privileged path and return the device result; in lifecycle SECURED and later the device rejects it (`SECURITY_POLICY` -> `EN_EPERM`) and the library MUST NOT retry, wrap or store the key itself. *Ref:* SEC EN-SEC-044. *Verify:* T at HDRV/SEC: `en_psk_put` in TEST or PROVISIONING passes the key unchanged; in SECURED the device returns `SECURITY_POLICY` and the library returns `EN_EPERM` without retry or local copy (VT-SEC-API-0046).
 
 ---
 
@@ -841,7 +872,9 @@ driver. The socket path and the L2 path never share queues, vectors or handles.
 | en_attest | SEC_ATTEST 0x2F | Admin | |
 | en_sec_challenge / en_sec_submit | SEC_OWNER_UNLOCK 0x30, SEC_OWNER_CLAIM 0x31, SEC_TM_ENTER 0x32 (SUBOP 0 / 1) | Admin or mailbox (CLAIM: mailbox, RECOVERY_MODE) | Privilege FW |
 | en_tm_exit | SEC_TM_EXIT 0x33 | Admin or mailbox | |
-| en_l2_admin | L2_ADMIN_SET 0x90 .. L2_ADMIN_SAVE 0x98 | Admin | Privilege L2 for 0x90, 0x92, 0x94, 0x96, 0x98 |
+| en_link_get / en_link_set | LINK_GET 0x34 / LINK_SET 0x35 | Admin or mailbox | Privilege CFG for LINK_SET |
+| en_phy_mdio / en_phy_ctrl | PHY_MDIO 0x36 / PHY_CTRL 0x37 | Admin or mailbox | Writes and PHY_CTRL need privilege CFG |
+| en_l2_admin | L2_ADMIN_SET 0x90 .. L2_PORT_RESERVE 0x99 | Admin | Privilege L2 for 0x90, 0x92, 0x94, 0x96, 0x98, 0x99 |
 | en_op_cancel | ABORT 0x0C | Admin | |
 
 ---
@@ -851,7 +884,7 @@ driver. The socket path and the L2 path never share queues, vectors or handles.
 - Every EN-API requirement is checkable at HDRV level against DEMU (VER 50 Section 5.4); DEMU fault knobs cover
   transport CRC errors, stale CQEs, status injection (each code of Section 8.2) and device resets.
 - Oracle O8 uses Section 8.2 only.
-- Section 9.6 budgets are measured per VER PM-11 once Scott confirms them.
+- Section 9.6 budgets are v1 targets (Project Lead ruling 2026-12-04, revisable) and are measured per VER PM-11.
 
 ---
 
@@ -859,9 +892,11 @@ driver. The socket path and the L2 path never share queues, vectors or handles.
 
 | ID | Issue | Assumption in this draft | Needs |
 |---|---|---|---|
-| OI-API-01 | EnErr values are API-defined, not the host OS errno values. | A POSIX shim maps names 1:1. | Project Lead |
-| OI-API-02 | Library memory and CPU budgets (Section 9.6; VER OI-VER-17). | Proposed numbers in Section 9.6. | Scott (via Project Lead), Verification Engineer |
+| OI-API-01 | EnErr values are API-defined, not the host OS errno values. | Closed by Project Lead ruling 2026-12-04: API-defined, with a 1:1 POSIX shim mapping stated normatively (EN-API-053). | none |
+| OI-API-02 | Library memory and CPU budgets (Section 9.6; VER OI-VER-17). | Closed by Project Lead ruling 2026-12-04: the Section 9.6 numbers are v1 targets, marked revisable (EN-API-055). | none |
 | OI-API-03 | Coding rule set for the MCU library (VER OI-VER-16). | MISRA C:2012 + Amendment 4, required and mandatory rules, documented deviations, for C implementations; language-neutral rules of Section 9.8 for others. | Project Lead, Verification Engineer |
-| OI-API-04 | `IPV6_V6ONLY` default 1 (SCE OI-SCE-08). | v6 sockets carry no IPv4 traffic. | Protocol Stack Engineer |
-| OI-API-05 | Socket-to-I/O-queue assignment by index modulo is fixed; a host may want per-thread queues. | Fixed rule in v1. | Project Lead |
+| OI-API-04 | `IPV6_V6ONLY` default 1 (SCE OI-SCE-08). | Closed: default 1, change to 0 only before bind, a later set fails (TCP 21 EN-TCP-591; Section 6.4). | none |
+| OI-API-05 | Socket-to-I/O-queue assignment by index modulo is fixed; a host can want per-thread queues. | Closed by Project Lead ruling 2026-12-04: fixed modulo rule in v1 (EN-API-054); explicit queue binding is a possible future extension (non-normative). | none |
 | OI-API-06 | PSK bytes cross the host bus in `en_psk_put` unless wrapped. | Resolved by SEC 31 v0.2.1 EN-SEC-044: plaintext only in TEST and PROVISIONING (wrapped immediately by KEY); wrapped only in SECURED (EN-API-046). | none |
+| OI-API-07 | `en_l2_admin` is a raw wrapper for opcodes 0x90-0x99; typed wrappers for the shared-address parameters and host port reservations are not defined. | Raw wrapper only; PKT 44 and EN-API-049, EN-API-050 describe the calls. | Host Software Interface Engineer (self), Project Lead |
+| OI-API-08 | The ephemeral-range exclusion for the host OS is a duty of the packet driver (PKT 44 EN-PKT-032); the library can only refuse its own range changes (EN-API-050). | As stated; PKT 44 OI-PKT-10 holds the informative default split. | Project Lead |

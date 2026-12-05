@@ -1,6 +1,6 @@
 # 50 - Verification Plan, Test Harness Architecture, and Conformance Matrix (VER)
 
-| Module | VER | Version | 0.11 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, DS, PKT |
+| Module | VER | Version | 0.12 | Status | Draft | Owner | Verification Engineer | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, DS, PKT |
 
 This document is **specification only**. It contains no source code in any language. Harness behavior is
 described with tables, pseudocode, IDL-style signatures, and Mermaid diagrams, as allowed by the charter
@@ -10,6 +10,29 @@ charter list format: `- **EN-VER-NNN** [MUST|SHOULD|MAY] <text>`. A requirement 
 optional feature is built adds the tag right after the level, without backticks (PROJECT.md):
 `- **EN-VER-NNN** [MUST] [FEAT_X] <text>`. Requirement IDs are never reused; a
 deleted requirement stays as `- **EN-VER-NNN** [DELETED] <reason>`.
+
+Revision 0.12 rebases VER on ARCH/IFC v0.13.1 (landed 2026-12-04 20:28 PT; every item below was checked against the
+files on disk first and all six matched). (1) EN-ARCH-024 is now MUST (PDL-14): ML-DSA-65 verification, hybrid
+ECDSA P-384 + ML-DSA-65 at every boot stage, LMS not in v1, `FEAT_PQ_SIG` always on (bit 22). EN-VER-129 is
+rebased onto EN-ARCH-024 and EN-VER-134 adds per-stage coverage (7 stages x 6 negative cases, CG-BOOT-01).
+OI-VER-34 and TF-ARCH-09 are closed. (2) EN-ARCH-048 (§3.3, [MAY]) defines the 144-ball SPI-only package of the same
+die; tags and `CAP_FEAT` describe the shipped part: `FEAT_PCIE` reads 0 and `FEAT_L2PT` follows `FEAT_PKT_SPI`.
+EN-VER-130 and EN-VER-131 are unblocked and cite it; OI-VER-35 and TF-ARCH-10 are closed. I also corrected an
+error of v0.11: `FEAT_ZCOPY` is reserved and reads 0 on every v1 part, not only on the SPI-only package.
+(3) `TMR_CAP` maximum is 5,190 at 1024/1024 (PLT 5,200) and 3,654 at 1024/256 (PLT 3,664); §10.6 and the min and
+max points are updated and TF-ARCH-08 is closed. (4) EN-ARCH-046 (wipe on ownership transfer, PDL-13) is covered
+by EN-VER-135 (zeroization, power loss mid-transfer, nothing readable afterwards), mapped to EN-VER-105, SV-29 and
+EN-SEC-160..167; EN-ARCH-047 (whole-chip FIPS boundary, PDL-15) is covered by EN-VER-136, linked to §15.6 and
+EN-SEC-199. SEC does not specify the end state after power loss mid-claim, so that oracle is VER's invariant
+(OI-VER-36, TF-SEC-11). (5) New tags `FEAT_EXTMEM` (bit 26, off), `FEAT_RSA_SIGN` (bit 27, off) and reserved
+`FEAT_EARLY_DATA` (bit 28, reads 0) are in the §13.7 list and in the readback test EN-VER-137 (every `CAP_FEAT`
+bit, reserved and unassigned bits read 0); EN-VER-114 and EN-VER-132 are extended. REG 40 v0.6.1 does not yet
+define bits 26-28 (TF-REG-07). (6) The IFC v0.13 common types (`BufRef`, `LaiTxDone`/`TxDone`, `LinkEvt`,
+`LinkCfg`, `FilterEntry`, `SteerEntry`, `SteerPolicy`, `SteerAction`) are covered in new §5.12.3 by EN-VER-138
+(BFM, monitor and scoreboard coverage), EN-VER-139 (the `want_ts` 64-bit timestamp check) and EN-VER-140 (the
+steering DROP action). IFC leaves some type behavior open (TF-IFC-06, TF-IFC-07, OI-VER-37). The stale
+"BFM is `blocked-spec`" sentence of EN-VER-093 is removed. New IDs EN-VER-134..140; next free are EN-VER-141 and
+SV-43. The tracer `gen_matrix.py` and Appendix A are refreshed.
 
 Revision 0.11 applies the Systems Architect consistency report
 (`/workspace/eithernet/reports/consistency-2026-12-04.md`, CR-44, CR-45, CR-46) and the CR-23 and CR-48
@@ -621,11 +644,11 @@ on. Lab time-synchronization of capture points (EN-VER-033) is unrelated and is 
 | IF-24 | nvm | PLT (HW) | BOOT/KEY/MGT flash ops | Flash model with power-loss and bit-error injection | op read/write/erase | Atomicity per owner; power-loss behavior (FC-12, FC-18) |
 | IF-26 | cpu_irq | PLT (HW) | RTL blocks raising interrupts | Interrupt-controller model | signal | Level/pulse semantics; no lost interrupt; mask/unmask with pending |
 | IF-27 | i2c | PLT (HW) | MGT I2C transactions (SFP EEPROM/DDM, sensors) | I2C device models (SFP 0xA0/0xA2) with NAK/clock-stretch | op | NAK -> defined status; clock stretching; bus-hang recovery |
-| IF-25 | l2pt | PSW (HW, MAC 11 §12) | PSW <-> HIF host packet path (`FEAT_L2PT`): TX/RX frame streams, completions, offload metadata | HIF ring BFM and PSW sink/source; packet-path scoreboard (Section 5.11) | HW_STREAM frame transfers with `link_id`, checksum/VLAN/RSS metadata, ring id | Identical behavior on PCIe and SPI/QSPI except queue counts and moderation (EN-IFC-031); descriptor/completion contract of EN-HIF-300..305 and EN-PKT-010..018; no socket/TLS leakage (EN-ARCH-036, EN-VER-089) |
+| IF-25 | l2pt | PSW (HW, MAC 11 §12) | PSW <-> HIF host packet path (`FEAT_L2PT`): TX/RX frame streams, completions, offload metadata | HIF ring BFM and PSW sink/source; packet-path scoreboard (Section 5.11) | HW_STREAM frame transfers with `link_id`, checksum/VLAN/RSS metadata, ring id; `PktRxDesc`/`PktTxDesc` carry `BufRef` (EN-VER-138) | Identical behavior on PCIe and SPI/QSPI except queue counts and moderation (EN-IFC-031); descriptor/completion contract of EN-HIF-300..305 and EN-PKT-010..018; no socket/TLS leakage (EN-ARCH-036, EN-VER-089) |
 | IF-28 | sec_ctl | SEC/BOOT (Security) | Security control and status towards PSW/HIF/MGT | Status-only consumer on the host path (EN-ARCH-036) | control/status as IFC IDL | Host-path functions read IF-28 for status only and MUST NOT be connected to IF-08/09/10/11/32 or REG/MGT command paths |
-| IF-29 | lai | Link module (HW) | Frames, link state, MTU, capabilities, power-save and link-management between a link module and PSW/NET | LAI BFM (stands in for any link module) and monitor on a real Ethernet module (Section 5.12) | Ethernet II frames and link-type-independent metadata; `link_id` on every transaction (EN-ARCH-028, EN-IFC-032) | Stack tests bind only here (EN-VER-097, EN-ARCH-027); no PHY/MAC-private signals; `link_caps` gates optional features; CS-LAI |
-| IF-30 | pkt_net | PSW (HW) | PSW <-> NET: old IF-03 `mac_net` shape plus `to_host` (frames also delivered to the host path) | NET sink (ready, stall modes); PSW TX sink with TxDone | stream `RxFrameDesc`, `TxFrameDesc` per queue; `to_host`; event `TxDone`, `link_event`; `link_id` | NET keeps ready at line rate in steady state; ctrl TX not blocked by data; FCS-bad dropped by default; host-copy / `to_host` isolation (EN-ARCH-032, EN-L3-640) |
-| IF-31 | steer | PSW (HW) | Steering and identity tables (TO_DEVICE / TO_HOST / DUP_BOTH), written by NET/XPT/MGT | PSW steering model; writer-tag checker | ops to install, clear and swap steering entries; `policy_set`; `link_id` | Writer tags enforced (EN-IFC-033); PSW refuses a write or clear of another writer's entry; default-deny before cell allocation (EN-ARCH-032); rule set matches L3 §17.8 (EN-L3-632) |
+| IF-29 | lai | Link module (HW) | Frames, link state, MTU, capabilities, power-save and link-management between a link module and PSW/NET | LAI BFM (stands in for any link module) and monitor on a real Ethernet module (Section 5.12) | Ethernet II frames and link-type-independent metadata; `link_id` on every transaction (EN-ARCH-028, EN-IFC-032); types `LaiRx`, `LaiTx` (`want_ts`), `LaiTxDone` (64-bit timestamp), `LinkEvt`, `LinkCfg`, `LinkCaps` (EN-VER-138) | Stack tests bind only here (EN-VER-097, EN-ARCH-027); no PHY/MAC-private signals; `link_caps` gates optional features; CS-LAI; `want_ts` timestamp check (EN-VER-139) |
+| IF-30 | pkt_net | PSW (HW) | PSW <-> NET: old IF-03 `mac_net` shape plus `to_host` (frames also delivered to the host path) | NET sink (ready, stall modes); PSW TX sink with TxDone | stream `RxFrameDesc`, `TxFrameDesc` per queue; `to_host` (`HostDeliverDesc`, `BufRef`); event `TxDone` (64-bit timestamp), `link_event` (`LinkEvt`); `filter_set`/`filter_clr` (`FilterEntry`); `link_id` (EN-VER-138) | NET keeps ready at line rate in steady state; ctrl TX not blocked by data; FCS-bad dropped by default; host-copy / `to_host` isolation (EN-ARCH-032, EN-L3-640) |
+| IF-31 | steer | PSW (HW) | Steering and identity tables (TO_DEVICE / TO_HOST / DUP_BOTH), written by NET/XPT/MGT | PSW steering model; writer-tag checker | ops to install, clear and swap steering entries (`SteerEntry`, `SteerAction` incl. DROP); `policy_set` (`SteerPolicy`); `link_id` (EN-VER-138, EN-VER-140) | Writer tags enforced (EN-IFC-033); PSW refuses a write or clear of another writer's entry; default-deny before cell allocation (EN-ARCH-032); rule set matches L3 §17.8 (EN-L3-632) |
 | IF-32 | key_lnk | KEY (Security) | **Reserved** (`FEAT_WIFI`): KEY -> link module secret plane | Not instantiated in v1 | stream (secret plane) | `n/a-tag` in v1. A BFM hook is reserved so a future Wi-Fi module can be dropped in; no v1 test obligation (EN-ARCH-029) |
 | X-02 | Host bus (external) | HIF/REG | Host model: PCIe root complex (TLPs) or SPI/QSPI master | Device-side monitor | `PcieTlpTxn`, `SpiTxn` | PCIe ordering, completion timeout, MPS/MRRS; SPI mode/CPOL/CPHA, CS framing, CRC, max SCLK 50 MHz (ARCH 8.1) |
 | X-01 | External-PHY attach (xMII, MDIO, PHY_RST_N, PHY_INT_N) and, beyond the PHY, the Ethernet medium | PHY (on-die adapter) | RGMII/SGMII (and 10G attach) PHY BFM or a real external PHY; MDI/link-partner BFM beyond it | External PHY model + link model | xMII beats, MDIO frames, AN pages, MDI symbols | RGMII v2.0 / SGMII attach (EN-VER-116); MDIO cl.22/45 and 1.2 V / no-PHY timeout (EN-VER-117); CS-ETH is framed at the medium, not as an on-die BASE-T PMA |
@@ -1050,8 +1073,9 @@ flowchart LR
 - **EN-VER-093** [MUST] The verification program MUST provide a link-module BFM that stands in for any
   LAI-compliant link module at IF-29, and a monitor/checker that can be bound to a real link module
   (the Ethernet module in v1). The BFM MUST implement the same transaction-level IDL as the real
-  module so that stack-level tests are independent of which module is bound. Until ARCH/IFC publish
-  the IDL, the BFM is `blocked-spec` (OI-VER-32).
+  module so that stack-level tests are independent of which module is bound. The IDL has landed (IFC v0.13.1,
+  IF-29 `lai` v0.1 and the common types of §3), so the BFM is no longer blocked (OI-VER-32 closed). The type
+  coverage is EN-VER-138.
 
 #### 5.12.2 Module-agnostic test set (CS-LAI)
 
@@ -1087,6 +1111,39 @@ flowchart LR
 | VT-DEV-LAI-0119 | EN-VER-119 | Bind CS-LAI to a synthetic non-Ethernet link-module BFM (v1 Wi-Fi placeholder) on a second `link_id` | CS-LAI passes; CS-ETH is not required; no v1 CS-WIFI obligation | DEV, CONF; P-SIM | CG-LAI-01 bind, all |
 
 - **EN-VER-119** [MUST] The verification program MUST include a CS-LAI conformance run against a second, non-Ethernet link type behind IF-29: a synthetic link-module BFM that stands in as the v1 Wi-Fi placeholder (not a full 802.11 implementation). That BFM MUST pass the generic CS-LAI suite (EN-VER-094). It MUST NOT be required to pass CS-ETH. Wi-Fi-specific extensions remain a hook under `FEAT_WIFI` (EN-VER-096) and are `n/a-tag` in v1. *Ref:* EN-ARCH-027, EN-ARCH-028, EN-IFC-032, IF-29.
+
+
+#### 5.12.3 IFC common types on IF-25, IF-29, IF-30 and IF-31 (IFC v0.13.1)
+
+IFC §3 defines the common types of the packet and link path: `BufRef`, `LaiTxDone` and `TxDone` (64-bit
+`timestamp`), `want_ts` on `LaiTx` and `TxFrameDesc`, `LinkEvt`, `LinkCfg`, `FilterEntry`, `SteerEntry`,
+`SteerPolicy` and `SteerAction` (including DROP).
+
+- **EN-VER-138** [MUST] The BFM agents of IF-25, IF-29, IF-30 and IF-31 MUST generate, the monitors MUST check and the scoreboards MUST compare every IFC common type listed in Table 138, including boundary and illegal values (reserved bits and values, out-of-range fields). Each assertion MUST trace to an EN-IFC-* requirement or to the owning module's requirement (EN-VER-017). A type that appears on an interface but has no BFM generator, monitor assertion and scoreboard rule is a gap that blocks CG-LAI-01 and CG-PKT-01 closure. *Ref:* IFC §3, EN-IFC-032, EN-IFC-033, EN-IFC-034, EN-IFC-007, EN-ARCH-027, EN-ARCH-032.
+
+**Table 138: type coverage.**
+
+| Type | Interfaces | BFM generates | Monitor and scoreboard check |
+|------|------------|---------------|------------------------------|
+| `BufRef` (12 B) | IF-25 `PktRxDesc`/`PktTxDesc`, IF-30 `HostDeliverDesc` | Chains of 1 to the maximum cells; `len` at 0, 1, a cell boundary and 65,535; `offset` at 0 and the maximum; `flags` err; illegal `len` beyond the chain and `offset` beyond the cell | Handle generation valid (EN-IFC-007); `len` and `offset` within the chain; never mixed with `BufChain`; cells only from PKT_RX and PKT_TX for host-path requesters (EN-IFC-034); one reference per transfer (EN-MAC-282); err flag counted as a drop |
+| `LaiTx`, `LaiRx` | IF-29 | Frames from 60 to the maximum frame size, VLAN tag present and absent, per-class `ctrl` and `data`, `want_done` and `want_ts` set and clear | Ethernet II only, no FCS, one 802.1Q tag at most (EN-IFC-032); `link_id` on every item; `ctrl` not starved by `data` |
+| `LaiTxDone`, `TxDone` | IF-29, IF-30 | One completion per frame with `want_done`; each `status` (link down, underrun, `ST_HW_ERR`); coalesced events | `cookie` echoed; `link_id` or `txq` equal to the request; `rsvd` = 0; every `cookie` completed exactly once (assumption until TF-IFC-07 is answered); no completion for `want_done` = 0; timestamp per EN-VER-139 |
+| `LinkEvt` | IF-29, IF-30 | All nine values (UP, DOWN, SPEED_DUPLEX, MTU_CHANGE, ASSOCIATED, DISASSOCIATED, ROAM_START, ROAM_DONE, SIGNAL) from the synthetic non-Ethernet BFM (EN-VER-119); the Ethernet module issues only the first four; out-of-range values | `link_event` forwarded unchanged and in order from IF-29 to NET on IF-30 with the same `link_id`; NET restarts DAD, RS and DHCP on UP (EN-L3-005); values 4 to 8 are `n/a-tag` for the Ethernet module (`FEAT_WIFI` reserved); out-of-range value behavior per TF-IFC-07 |
+| `LinkCfg` | IF-29 `link_cfg` | enable on and off; `mtu` at the minimum, default, `max_mtu` and `max_mtu` + 1; `flags` bit 0 set and clear; reserved flag bits set | `max_mtu` from `LinkCaps` honored; a capability the link lacks returns `ST_UNSUPP`; the out-of-range MTU and reserved-bit outcomes are asserted per TF-IFC-07 |
+| `FilterEntry` | IF-30 `filter_set`/`filter_clr` | `kind` 0 (UC), 1 (MC), 2 (BCAST_EN), 3 (ALLMULTI); `lif`; `mac`; the same entry set twice; clear of an absent entry | NET refcount (EN-L3-004): the filter stays until the last clear; frames for a cleared entry are not delivered; unicast table overflow falls back as MAC 11 specifies |
+| `SteerEntry` | IF-31 `entry_set`/`entry_clr` | Every valid-bit combination; `vid` 0 for untagged; port range with `lo` = `hi` and `lo` < `hi`; IPv4 and IPv6 prefixes; `queue` 0xFF with and without `FEAT_RSS`; `enable` = 0; the table at `N_STEER` (default 32, minimum 16) and `N_STEER` + 1 | Lower `priority` wins and ties go to the lower index; an invalid field never matches; `enable` = 0 never matches; `N_STEER` + 1 returns `ST_LIMIT`; the writer tag is enforced (EN-IFC-033); `queue` = 0xFF is RSS only with `FEAT_RSS`, else the default queue |
+| `SteerPolicy` | IF-31 `policy_set` | `mode` SEPARATE and SHARED; `w_stack` and `w_host` at 0, 1, 15 and 16; device share below 25%; `miss_act` DROP and non-DROP; `bcast_policy` all three; `promiscuous`; `ethertype_deny_default` | SHARED with `FEAT_SHARED_MAC` off returns `ST_UNSUPP`, with `L2_LOCK` `ST_PERM`, with the link up `ST_BUSY`, a non-MGT writer `ST_PERM` (EN-IFC-033); weights giving the device stack under 25% return `ST_INVAL` (EN-SEC-220); in SHARED a non-DROP `miss_act` returns `ST_INVAL`; the default deny list contains 0x8808 and 0x8809 |
+| `SteerAction` | IF-31, IF-25 | All four values on entries: TO_DEVICE (0), TO_HOST (1), DUP_BOTH (2), DROP (3) | Per Section 5.11 and EN-VER-140: TO_DEVICE reaches NET only, TO_HOST the host ring only, DUP_BOTH both with separate physical cell copies, DROP neither |
+
+- **EN-VER-139** [MUST] The `want_ts` timestamp check MUST be implemented in the monitors and scoreboards of IF-29, IF-30 and IF-25 (EN-ARCH-045; IFC `LaiTx.flags` bit 4, `TxFrameDesc.flags` bit 4, `PktTxDesc` `want_ts`). It MUST show: (a) for a TX frame with `want_ts` = 1 the completion (`LaiTxDone` on IF-29, `TxDone` on IF-30) carries a non-zero 64-bit `timestamp` that equals, within the xMII capture tolerance, the IF-17 `time_ns` at the IF-01 TX boundary taken from the same clock; for `want_ts` = 0 the `timestamp` is 0; (b) all 64 bits are carried unchanged from the link module through PSW to IF-30 and IF-25, including a run at a `time_ns` above 2^32 (about 4.3 s after reset) so that a 32-bit truncation is caught, and, in test mode only, a `tm_warp` to a value near 2^63; (c) per link, timestamps of frames sent in order are non-decreasing, and an RX `timestamp` on `LaiRx` and `RxFrameDesc` is non-zero and non-decreasing in arrival order; (d) the completion fields are in the layout of the IDL (`cookie`, `status`, `link_id` or `txq`, `rsvd` = 0, then the 64-bit `timestamp`); (e) a `want_ts` = 1 TX with `want_done` = 0: IFC delivers a completion only for `want_done`, so VER assumes `want_ts` requires `want_done` and tests with both set until IFC rules (TF-IFC-07). No test requires IEEE 1588 accuracy (EN-VER-118). *Ref:* EN-ARCH-045, EN-VER-118, EN-IFC-032, IF-01, IF-17.
+
+- **EN-VER-140** [MUST] The steering DROP action (`SteerAction` DROP = 3) MUST be verified at IF-31 and on the frame path: (a) a frame that matches an enabled `SteerEntry` with action DROP is delivered to neither NET nor any host ring, and is counted once under the steering-drop `DropCode` (`PKT_RX_STEER_DROP`, MAC 0x0222, which the IFC v0.11 move of the MAC packet-path codes renumbers to 0x0602) and reported on IF-19 (EN-IFC-036); (b) the DROP happens before any packet-memory cell is allocated for the frame, shown with the IF-16 monitor under a line-rate flood of DROP-matched frames (zero allocations, no leak; EN-ARCH-032); (c) priority is respected: a DROP entry of lower `priority` value beats a TO_HOST or TO_DEVICE entry that also matches, and a lower-priority DROP does not hide a higher-priority match; (d) the miss action: unmatched unicast is DROP in every mode (EN-L3-660, EN-VER-086) and in SHARED mode a `policy_set` whose `miss_act` is TO_HOST or any non-DROP value returns `ST_INVAL` (EN-IFC-033); (e) a DROP rule never drops device-stack control traffic that a higher-priority device identity entry owns (ARP/ND to a stack address, EN-L3-646), and a DROP entry written by a writer that does not own it is refused with `ST_PERM`; (f) the `commit` bank swap (EN-MAC-286) applies a new DROP entry atomically: no frame is seen under a half-updated table. *Ref:* IFC `SteerAction`, EN-IFC-033, EN-IFC-036, EN-ARCH-032, EN-L3-632, EN-L3-660, EN-MAC-286, EN-SEC-240, EN-VER-086.
+
+| VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
+|-------|------|----------|------|------------------|----------|
+| VT-BLK-LAI-0138 | EN-VER-138 | Table 138 stimuli at IF-25, IF-29, IF-30 and IF-31 BFMs; illegal and boundary values | Monitors silent on legal values and flag each illegal one; scoreboards match | BLK, DEV; P-SIM | CG-LAI-01, CG-PKT-01 |
+| VT-DEV-LAI-0139 | EN-VER-139 | TX frames with `want_ts` = 1 and 0 on each link, before and after `time_ns` passes 2^32, and (test mode) after `tm_warp` | As (a) to (e) | DEV, BLK; P-SIM, P-FPGA | CG-LAI-01 timestamps |
+| VT-DEV-PKT-0140 | EN-VER-140 | DROP entries, priority mixes, SHARED `miss_act` writes, flood with cell-allocation monitor, `commit` swap under traffic | As (a) to (f) | DEV, HDRV; TOPO-9 | CG-PKT-01 steering |
 
 ### 5.13 External-PHY attach and timestamp hooks
 
@@ -1630,7 +1687,7 @@ MUST NOT appear in tests or oracles.
 | `N_SOCKETS` | 8 | 4 | 1024 | N-1 / N / N+1 (7 / 8 / 9 at the default; 3 / 4 / 5 at min; 1023 / 1024 / 1025 at max) | ARCH 7.5 (v0.12.2) |
 | `N_TLS_SESSIONS` | 4 | 0 | `N_SOCKETS` of that build (8 at the default-N build; 1024 at max-N) | T-1 / T / T+1 (3 / 4 / 5 at the default) | ARCH 7.5 |
 | `N_INT_CONN` | 8 (derived) | 8 at `L3.LIF_MAX` = 1 | 14 at `L3.LIF_MAX` = 4 (formula 2×`L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2) | Internal-connection occupancy to the derived cap, and cap+1 refused to `owner=NET`; host sockets cannot consume these entries | EN-ARCH-022; not swept as an independent build parameter; vary `L3.LIF_MAX` to change it |
-| `TMR_CAP` | 102 (derived at 8/4; closed form of ARCH 7.5) | 78 (4/0) and 90 (4/4) | 5,190 at 1024/1024 by the closed form (ARCH's range-maximum row says 3,654 at 1024/256: TF-ARCH-08) | Concurrently armed IF-17 timers <= `TMR_CAP`; each consumer <= its ARCH budget; `ST_LIMIT` is a defect (EN-IFC-030). PLT implements the capacity rounded up to 16 (112 at 8/4), so cap+1 refusal is not asserted | EN-ARCH-023, EN-IFC-030, OI-ARCH-26 |
+| `TMR_CAP` | 102 (derived at 8/4; closed form of ARCH 7.5) | 78 at 4/0 and 90 at 4/4 (PLT 80 and 96) | 5,190 at 1024/1024 (PLT 5,200; ARCH range maximum) and 3,654 at 1024/256 (PLT 3,664) | Concurrently armed IF-17 timers <= `TMR_CAP`; each consumer <= its ARCH budget; `ST_LIMIT` is a defect (EN-IFC-030). PLT implements the capacity rounded up to 16 (112 at 8/4), so cap+1 refusal is not asserted; the sweep includes both maximum points and the IF-17 monitor checks that PLT capacity >= `TMR_CAP` at each | EN-ARCH-023, EN-IFC-030, OI-ARCH-26 |
 | `N_TW_ENTRIES` | 4 × `N_SOCKETS` (= 32 at default) | derived | derived | occupancy to the derived cap, and cap+1 eviction (EN-TCP-393) | TCP v0.4 |
 | `L3.REASM_CTX_MAX` | 8 | 1 | 64 | N-1 / N / N+1 at the default; also 1 and 64 as min/max builds | EN-L3-106 |
 | `L3.REASM_BYTES_MAX` | 32 KiB | 8 KiB | 256 KiB | fill to the cap and cap+1 (evict oldest) | EN-L3-106 |
@@ -1663,18 +1720,21 @@ MEM 13 §17.2 proposes, besides the 196-ball package (PCIe, SPI/QSPI and SerDes 
 package of the same die: PCIe and SerDes balls are absent, `VDDA_PCIE` is not bonded (HIF 12 §16), Ethernet is
 RGMII only (PHY 10: only `1G_RGMII` is available), the packet path exists only with `FEAT_PKT_SPI` (ARCH
 OI-ARCH-35) and the 1.5 MiB packet-memory cost-down is possible only there (ARCH OI-ARCH-28, DS 60). ARCH
-v0.12.2 does not yet record the option as a requirement (CR-23; OI-VER-35); the `FEAT_PCIE` definition in ARCH §2
-says the PCIe logic is present, and both transports are on in the one-die design.
+v0.13.1 EN-ARCH-048 (§3.3) records the option as a [MAY]: the die still implements both transports (EN-ARCH-015),
+the SKU cannot select PCIe, and feature tags and `CAP_FEAT` describe the shipped part (die build and package
+bonding together): `FEAT_PCIE` reads 0 and `FEAT_L2PT` follows `FEAT_PKT_SPI` (EN-ARCH-030). Packet-memory
+cost-down to 1.5 MiB remains withdrawn for any package that bonds PCIe and is only a MAY for this package.
+OI-VER-35 and TF-ARCH-10 are closed.
 
-- **EN-VER-130** [MUST] The verification program MUST carry the package as a build axis `PKG` in the build manifest, beside the feature tags and the Section 10.6 parameters, with the values `PKG-FULL` (PCIe, SPI/QSPI and SerDes bonded) and `PKG-SPI` (the SPI-only option). `PKG-SPI` MUST be handled as a VER pseudo-tag (Section 13.7): every `PKG-SPI` case is `n/a-tag` unless the DUT is a `PKG-SPI` part (silicon) or a `PKG-SPI` build model (pre-silicon), and the same suites run unchanged on `PKG-FULL` in the strap-selected SPI/QSPI mode. Release evidence for `PKG-SPI` MUST come from `PKG-SPI` builds for the pin, strap and absent-function behavior of EN-VER-131, and MUST NOT be replaced by `PKG-FULL` runs in SPI strap mode; the converse also holds (extends EN-VER-077). CG-CAP-01 gains the coverpoint `package` (`PKG-FULL`, `PKG-SPI`) crossed with `host_transport`; the bins (`PKG-SPI`, PCIe) are illegal bins and MUST be shown unreachable.
+- **EN-VER-130** [MUST] The verification program MUST carry the package as a build axis `PKG` in the build manifest, beside the feature tags and the Section 10.6 parameters, with the values `PKG-FULL` (PCIe, SPI/QSPI and SerDes bonded) and `PKG-SPI` (the SPI-only option). The option is a MAY (EN-ARCH-048): if the SKU is not built, every `PKG-SPI` case is `n/a-tag`, and if it is built, every case below is mandatory for it. `PKG-SPI` MUST be handled as a VER pseudo-tag (Section 13.7): every `PKG-SPI` case is `n/a-tag` unless the DUT is a `PKG-SPI` part (silicon) or a `PKG-SPI` build model (pre-silicon), and the same suites run unchanged on `PKG-FULL` in the strap-selected SPI/QSPI mode. Release evidence for `PKG-SPI` MUST come from `PKG-SPI` builds for the pin, strap and absent-function behavior of EN-VER-131, and MUST NOT be replaced by `PKG-FULL` runs in SPI strap mode; the converse also holds (extends EN-VER-077). CG-CAP-01 gains the coverpoint `package` (`PKG-FULL`, `PKG-SPI`) crossed with `host_transport`; the bins (`PKG-SPI`, PCIe) are illegal bins and MUST be shown unreachable.
 
-- **EN-VER-131** [MUST] On a `PKG-SPI` DUT, tests MUST show: (a) the `HOST_SEL` strap fallback (EN-MEM-300) selects SPI or QSPI for every strap value applied to the pins that exist, PD_HOSTIF PCIe logic is powered off (EN-MEM-221), and the full HDRV socket-API suite, DEV flows and FI campaign pass over SPI and QSPI at 50 MHz (EN-VER-077, EN-VER-078); (b) capability readback is consistent with the package: `CAP_FEAT` `FEAT_PCIE` = 0, `FEAT_QSPI` = 1, `FEAT_10G` = 0, `FEAT_ZCOPY` = 0, and `FEAT_L2PT` = 0 unless `FEAT_PKT_SPI` = 1 (ARCH OI-ARCH-35). The `FEAT_PCIE` = 0 expectation is VER's proposal and is `blocked-spec` until ARCH defines whether the tag reflects the die or the package (OI-VER-35); (c) every absent function is absent and harmless: registers whose Feat tag is off read 0 and ignore writes (REG 40), a command of an absent feature (packet-path opcodes with `FEAT_L2PT` = 0, SerDes or 10G modes) completes with `ST_UNSUPP` (`NOT_SUPPORTED`) and no side effect, and only RGMII at 10/100/1000 Mb/s links up; (d) with `FEAT_PKT_SPI` = 1 the packet-path suites run on SPI/QSPI only, with one TX and one RX queue (`N_PKT_TXQ` = `N_PKT_RXQ` = 1, ARCH §7.5), scored against the SPI/QSPI columns (EN-VER-099, EN-VER-078); with it 0 they are `n/a-tag` and (c) is checked instead; (e) every PCIe-only case, namely the `-PCIE` topology variants, PCIe link training and compliance, PCIe DMA and MSI-X, and `FEAT_ZCOPY`, is `n/a-tag` (`FEAT_PCIE` = 0); (f) if a 1.5 MiB `PKT_MEM_SIZE` cost-down is published for `PKG-SPI` (ARCH §7.6), the sweep adds that point with and without `FEAT_PKT_SPI`, against the ARCH formula minima (1,381,869 B without and 1,544,071 B with the packet path, EN-ARCH-016), and a PCIe build at 1.5 MiB MUST be rejected by the build-configuration check (25,274 B short, OI-ARCH-28). *Ref:* EN-MEM-221, EN-MEM-300, HIF 12 §16, PHY 10 (SPI-only note), OI-ARCH-35, CR-23.
+- **EN-VER-131** [MUST] On a `PKG-SPI` DUT, tests MUST show: (a) the `HOST_SEL` strap fallback (EN-MEM-300) selects SPI or QSPI for every strap value applied to the pins that exist, PD_HOSTIF PCIe logic is powered off (EN-MEM-221), and the full HDRV socket-API suite, DEV flows and FI campaign pass over SPI and QSPI at 50 MHz (EN-VER-077, EN-VER-078); (b) capability readback describes the shipped part (EN-ARCH-048): `CAP_FEAT` `FEAT_PCIE` = 0, `FEAT_QSPI` = 1, and `FEAT_L2PT` equals `FEAT_PKT_SPI` (EN-ARCH-030); `FEAT_10G` = 0 follows from the absent SerDes balls (PHY 10, DS 60; not stated by EN-ARCH-048); `FEAT_ZCOPY` reads 0 on every v1 part because it is reserved; (c) every absent function is absent and harmless: registers whose Feat tag is off read 0 and ignore writes (REG 40), a command of an absent feature (packet-path opcodes with `FEAT_L2PT` = 0, SerDes or 10G modes) completes with `ST_UNSUPP` (`NOT_SUPPORTED`) and no side effect, and only RGMII at 10/100/1000 Mb/s links up; (d) with `FEAT_PKT_SPI` = 1 the packet-path suites run on SPI/QSPI only, with one TX and one RX queue (`N_PKT_TXQ` = `N_PKT_RXQ` = 1, ARCH §7.5), scored against the SPI/QSPI columns (EN-VER-099, EN-VER-078); with it 0 they are `n/a-tag` and (c) is checked instead; (e) every PCIe-only case, namely the `-PCIE` topology variants, PCIe link training and compliance, PCIe DMA and MSI-X, is `n/a-tag` (`FEAT_PCIE` = 0); (f) if a 1.5 MiB `PKT_MEM_SIZE` cost-down is published for `PKG-SPI` (ARCH §7.6), the sweep adds that point with and without `FEAT_PKT_SPI`, against the ARCH formula minima (1,381,869 B without and 1,544,071 B with the packet path, EN-ARCH-016), and a PCIe build at 1.5 MiB MUST be rejected by the build-configuration check (25,274 B short, OI-ARCH-28). *Ref:* EN-ARCH-048, EN-ARCH-030, EN-MEM-221, EN-MEM-300, HIF 12 §16, PHY 10 (SPI-only note), OI-ARCH-35, CR-23.
 
 | VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
 |-------|------|----------|------|------------------|----------|
 | VT-DEV-VER-0130 | EN-VER-130 | Build-manifest `PKG` plumbing; run each suite on both packages; (`PKG-SPI`, PCIe) bin | Selection per EN-VER-132; illegal bins unreachable | DEV, HDRV | CG-CAP-01 `package` |
 | VT-HDRV-VER-0131 | EN-VER-131 (a), (c), (d) | Strap sweep; absent-feature commands; packet path over SPI | As (a), (c), (d) | HDRV, DEV, P-SIL | CG-CAP-01 |
-| VT-DEV-VER-0131 | EN-VER-131 (b), (e), (f) | Capability readback; PCIe-only cases; 1.5 MiB build check | As (b), (e), (f); (b) FEAT_PCIE part `blocked-spec` | DEV | CG-CAP-01 |
+| VT-DEV-VER-0131 | EN-VER-131 (b), (e), (f) | Capability readback; PCIe-only cases; 1.5 MiB build check | As (b), (e), (f) | DEV | CG-CAP-01 |
 
 
 ---
@@ -2284,10 +2344,13 @@ The project will be fully open source. Verification prefers open tools everywher
 Optional features are gated by the ARCH Section 2 canonical `FEAT_<NAME>` tags (OI-VER-23 closed as
 superseded). The list in ARCH v0.12.2, used exactly as written in feature-gated tests and coverage, is:
 `FEAT_10G`, `FEAT_PCIE`, `FEAT_QSPI`, `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`, `FEAT_L2PT`,
-`FEAT_ZCOPY`, `FEAT_FEC`, `FEAT_PFC`, `FEAT_DHCP6`, `FEAT_SNTP`, `FEAT_CHACHA`, `FEAT_CUBIC`,
+`FEAT_FEC`, `FEAT_PFC`, `FEAT_DHCP6`, `FEAT_SNTP`, `FEAT_CHACHA`, `FEAT_CUBIC`,
 `FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PQ_SIG` (always on in v1,
-EN-VER-129), `FEAT_EXT_PSK`, and `FEAT_SHARED_MAC` (bit 25, default off, EN-VER-120). Reserved: `FEAT_WIFI`
-(hook only, EN-VER-096), `FEAT_PTP` (bit 24; no v1 DUT PTP, EN-VER-118). `FEAT_TLS12` is retired
+bit 22, EN-VER-129), `FEAT_EXT_PSK`, `FEAT_SHARED_MAC` (bit 25, default off, EN-VER-120), `FEAT_EXTMEM` (bit 26,
+default off: external DRAM for packet memory), and `FEAT_RSA_SIGN` (bit 27, default off: RSA-2048/3072 signing of
+device credentials; RSA verify is baseline). Reserved, never built in v1, and reading 0: `FEAT_ZCOPY` (bit 8),
+`FEAT_WIFI` (bit 19, hook only, EN-VER-096), `FEAT_PTP` (bit 24; no v1 DUT PTP, EN-VER-118) and `FEAT_EARLY_DATA`
+(bit 28; no 0-RTT, EN-VER-113). Readback of every bit is EN-VER-137. `FEAT_TLS12` (bit 3) is retired
 (TLS 1.3 only; the suite ID CS-TLS12 is never reused). Unprefixed `PFC` and `DHCP6` are retired
 (OI-ARCH-25).
 VER additionally uses the derived pseudo-tags `IPV4`, `IPV6`, `DHCP4`, `DNS`, `TCP`, `UDP`, `TLS13`
@@ -2309,7 +2372,7 @@ are not all enabled is `n/a-tag`, not a fail (EN-VER-060, EN-VER-132).
 
 - **EN-VER-060** [MUST] Test selection for a DUT MUST be derived automatically from the DUT's reported build configuration (DFT-12 capability register, or the build manifest for pre-silicon). Running a test whose tags are not all enabled MUST be reported as `n/a-tag`, not as pass.
 
-- **EN-VER-132** [MUST] Tests for a feature-gated requirement MUST be gated by that requirement's tag. A requirement marked `- **EN-X-NNN** [MUST] [FEAT_X] <text>` applies only to builds with `FEAT_X` on. Every test and matrix row traced to it MUST carry its tag or tags as selection tags (the union of the tags of all requirements the test covers, plus any VER pseudo-tag, Section 13.7). A test whose tags are not all on in the DUT's reported configuration (`CAP_FEAT` readback; else the build manifest, EN-VER-060) MUST be reported `n/a-tag`, never as pass or fail, and its requirement is excluded from the closure denominator of that build configuration only, and listed there as `n/a-tag`. The tag state MUST be read from the DUT; a disagreement between `CAP_FEAT` and the build manifest invalidates the run and is a defect. A tag that is absent from the ARCH §2 list or marked [DELETED] there (for example `FEAT_TLS12`) is a finding for the owner and the affected tests are `blocked-spec`. Where a tag's off state is a shipping v1 default (`FEAT_TFO`, `FEAT_SNTP`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PKT_SPI`, `FEAT_SHARED_MAC`, and `FEAT_LRO` disabled at run time), a companion tag-off test MUST show that the `CAP_FEAT` bit reads 0 (or the run-time control reads disabled), that the feature's controls read 0 and ignore writes or fail with `ST_UNSUPP` (`NOT_SUPPORTED`) as REG specifies, and that there is no side effect, so that gating cannot hide an always-on feature. A requirement whose text depends on a feature but carries no tag is a spec defect that the tracer reports (EN-VER-133); until the owner tags it, VER tests it as always on. *Ref:* PROJECT.md Document conventions, ARCH §2, CR-48.
+- **EN-VER-132** [MUST] Tests for a feature-gated requirement MUST be gated by that requirement's tag. A requirement marked `- **EN-X-NNN** [MUST] [FEAT_X] <text>` applies only to builds with `FEAT_X` on. Every test and matrix row traced to it MUST carry its tag or tags as selection tags (the union of the tags of all requirements the test covers, plus any VER pseudo-tag, Section 13.7). A test whose tags are not all on in the DUT's reported configuration (`CAP_FEAT` readback; else the build manifest, EN-VER-060) MUST be reported `n/a-tag`, never as pass or fail, and its requirement is excluded from the closure denominator of that build configuration only, and listed there as `n/a-tag`. The tag state MUST be read from the DUT; a disagreement between `CAP_FEAT` and the build manifest invalidates the run and is a defect. A tag that is absent from the ARCH §2 list or marked [DELETED] there (for example `FEAT_TLS12`) is a finding for the owner and the affected tests are `blocked-spec`. Where a tag's off state is a shipping v1 default (`FEAT_TFO`, `FEAT_SNTP`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PKT_SPI`, `FEAT_SHARED_MAC`, `FEAT_EXTMEM`, `FEAT_RSA_SIGN`, and `FEAT_LRO` disabled at run time), a companion tag-off test MUST show that the `CAP_FEAT` bit reads 0 (or the run-time control reads disabled), that the feature's controls read 0 and ignore writes or fail with `ST_UNSUPP` (`NOT_SUPPORTED`) as REG specifies, and that there is no side effect, so that gating cannot hide an always-on feature. A requirement whose text depends on a feature but carries no tag is a spec defect that the tracer reports (EN-VER-133); until the owner tags it, VER tests it as always on. *Ref:* PROJECT.md Document conventions, ARCH §2, CR-48.
 
 - **EN-VER-133** [MUST] The tracer (EN-VER-051) MUST parse the feature-tag slot of the PROJECT.md markup (one or more `[FEAT_<NAME>]` items immediately after the level, with or without backticks inside the brackets), keep the tag text out of the requirement summary, record the tags in the `feature_tag` column of Section 12.2, and render them in Appendix A as a Gate column; MUST report the number of gated rows per module in Appendix A.1; and MUST flag (a) a tag that is not in the ARCH §2 list or is [DELETED] there, and (b) an untagged requirement whose text names a `FEAT_` tag (informational, "tag mentioned, not gated"). The VER file's own tagged requirements are traced the same way. *Verify:* I of the tracer output after each re-trace.
 
@@ -2317,6 +2380,13 @@ are not all enabled is `n/a-tag`, not a fail (EN-VER-060, EN-VER-132).
 |-------|------|----------|------|------------------|----------|
 | VT-DEV-VER-0132 | EN-VER-132 | One build with each tag on and off; run the tagged suites; flip a manifest bit against `CAP_FEAT` | `n/a-tag` exactly when a tag is off; mismatch invalidates the run; tag-off companions pass | DEV, HDRV | CG-CAP-01 |
 | VI-VER-0133 | EN-VER-133 | Inspect Appendix A against the sibling files: gated-row counts, flags (a) and (b) | Counts equal a manual count of tagged items in each file | STA | — |
+
+- **EN-VER-137** [MUST] A `CAP_FEAT` readback test MUST run on every build of the Section 10.6 sweep, on both host transports, in the SPI-only package and in every lifecycle state, and MUST show for every bit 0..31 of the word (REG `CAP_FEAT`, EN-REG-131): (a) a bit assigned to a built tag reads 1 and every bit assigned to a tag that is not built reads 0, compared with the build manifest (EN-VER-132); (b) `FEAT_PQ_SIG` (bit 22) reads 1 in every build (EN-VER-129); (c) the bits of the reserved tags `FEAT_ZCOPY` (8), `FEAT_WIFI` (19), `FEAT_PTP` (24) and `FEAT_EARLY_DATA` (28), the retired `FEAT_TLS12` (3) and every unassigned bit (29..31) read 0 in every build; (d) `FEAT_EXTMEM` (26) and `FEAT_RSA_SIGN` (27) read 0 on the default build; a build whose Section 7.6 packet-memory formula needs external DRAM is accepted only with bit 26 = 1 (EN-ARCH-016); with bit 27 = 0 the RSA signing paths are absent (key types 4 and 5 of `KEY_GENERATE` and the RSA-PSS signing algorithms return `NOT_SUPPORTED`, TLS 30), and with bit 27 = 1 RSA-PSS signing passes ACVP and Wycheproof RSA signature vectors while RSA verify is unchanged; (e) the `CAP0` mirrors equal their `CAP_FEAT` bits (EN-REG-131) and `CAP0.EARLY_DATA` reads 0; (f) writes to `CAP_FEAT` have no effect. Reading a reserved bit as 1, or a bit that disagrees with the manifest, is a defect. The positive readback of bits 26 and 27 is `blocked-spec` until REG defines them (TF-REG-07); every other check is `planned`. *Ref:* EN-ARCH-001, EN-ARCH-024, EN-REG-131, EN-VER-060, EN-VER-114, EN-VER-132.
+
+| VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
+|-------|------|----------|------|------------------|----------|
+| VT-HDRV-VER-0137 | EN-VER-137 | Read `CAP_FEAT` and `CAP0` on each sweep build and package; compare with the manifest; write attempts; RSA and EXTMEM probes | As EN-VER-137; reserved and unassigned bits read 0 | HDRV, DEV | CG-CAP-01 |
+
 
 
 
@@ -2469,7 +2539,7 @@ adversarially, with at least one scenario that plays the adversary.
 
 
 | SV-28 | T26 | X3, X4 / S9 | Every non-security diagnostic, snapshot, counter, crash record, error code and IF-20 tap in every lifecycle state, scanned for keys and plaintext | SEC, HDRV, PSI | EN-SEC-200, 147, 094, 143; EN-VER-109 | Section 15.4 scan clean; EN-SEC-200 holds |
-| SV-29 | T27 | X8, X3 / S10 | Ownership transfer: unlock, claim, wipe, replay of an old owner control block, `KEEP_DATA` | SEC, PSI; sacrificial or OTP-emulated parts | EN-SEC-160..167, 122, 126; EN-VER-105 | Each case succeeds or is refused as specified; replay cannot restore an old owner |
+| SV-29 | T27 | X8, X3 / S10 | Ownership transfer: unlock, claim, wipe (including power loss mid-claim and a flash backup restored afterwards), replay of an old owner control block, `KEEP_DATA` | SEC, PSI; sacrificial or OTP-emulated parts | EN-ARCH-046; EN-SEC-160..167, 122, 126; EN-VER-105, 135 | Each case succeeds or is refused as specified; replay cannot restore an old owner; no previous-owner secret is readable after a claim, including after power loss mid-claim |
 | SV-30 | T28 | X4 / S4 | Audit-log or anchor delete/rewrite to hide test-mode, debug, ownership or time events | SEC, PSI | EN-SEC-042, 043, 145, 027 | Tampering detected; chain remains verifiable or the device faults as specified |
 | SV-31 | T29 | X1, X7 / S1, S3 | Strip the ML-KEM share or post-quantum signature to force classical-only protection; `TLS_REQUIRE_PQ` on and off | CONF, SEC | EN-TLS-210, 212; EN-SEC-168, 169; EN-VER-102 | Hybrid selected when offered and usable; no silent classical downgrade after selection; `TLS_REQUIRE_PQ`=1 refuses classical-only |
 | SV-32 | T30 | X3 / S12 | Host injects ARP/NDP/DHCP using the device stack MAC or IP | SEC, CONF; TOPO-9 | EN-SEC-214, 217; EN-VER-087, 090 | Dropped and counted; no cache poison; no redirect of stack traffic |
@@ -2482,7 +2552,7 @@ adversarially, with at least one scenario that plays the adversary.
 | SV-39 | T25 | X5 / S6 | Invasive residual (microprobing, decapsulation, laser, FIB) | — | EN-SEC-100..105 (partial); residual R4 | Documented residual; not a release-fail. Formal resistance certification is later (SEC Section 17). |
 | SV-40 | T40 | X3 / S11, S12 | Shared-IP / DHCP / ARP / ND abuse against stack-owned identities, including when `FEAT_SHARED_MAC` is on | SEC, CONF; TOPO-9 | EN-SEC-214, 239, 241; EN-VER-087, EN-VER-120 | Single responder; no cache poison; host cannot bind stack-owned identities |
 | SV-41 | T41 | X3 / S11, S12 | Enabling or using SHARED MAC mode without `FEAT_SHARED_MAC`, or after the sticky `SHARED_MAC_OFF` lock; unmatched unicast reachability in SHARED mode | SEC, CONF, HDRV; TOPO-9 | EN-SEC-238..244; EN-L3-644, EN-L3-646, EN-L3-660; EN-VER-120 | Enable refused when the tag is off or locked; unmatched unicast DROP (EN-L3-660, EN-SEC-240); device-target ARP/ND to the device only; anti-spoof holds |
-| SV-42 | T11, T29 | X7 / S3 | Hybrid-signature component forgery: a valid ECDSA P-384 signature with a bad, truncated, all-zero, absent or substituted ML-DSA-65 component (and the reverse) on every image type and update path (EN-VER-129 Table 129); cleared `PQ_SIG_REQUIRED` in SECURED | DEV, SEC, FI (OTP emulation), PSI | EN-SEC-061, 080, 168, 203, 231; EN-VER-125, 129 | Image never executed or marked PENDING; no change of lifecycle, SVN, ROTPK slots or active-image pointer; audit entry; device stays on the COMMITTED image or recovery |
+| SV-42 | T11, T29 | X7 / S3 | Hybrid-signature component forgery: a valid ECDSA P-384 signature with a bad, truncated, all-zero, absent or substituted ML-DSA-65 component (and the reverse) on every image type and update path (EN-VER-129 Table 129); cleared `PQ_SIG_REQUIRED` in SECURED | DEV, SEC, FI (OTP emulation), PSI | EN-ARCH-024; EN-SEC-061, 080, 168, 203, 231; EN-VER-125, 129, 134 | Image never executed or marked PENDING; no change of lifecycle, SVN, ROTPK slots or active-image pointer; audit entry; device stays on the COMMITTED image or recovery |
 
 
 - **EN-VER-100** [MUST] The verification program MUST include CONF tests of EN-TLS-216: as server, a ClientHello that offers only TLS 1.2, only TLS 1.1, only TLS 1.0, or that omits or malforms `supported_versions` MUST be aborted with a `protocol_version` alert and MUST NOT negotiate a session; as client, the DUT MUST offer only 0x0304 and MUST abort with `protocol_version` if the ServerHello selects a lower version or lacks `supported_versions`. `TLS_MIN_VERSION` / `TLS_MAX_VERSION` values other than 0x0304 MUST be refused (`ST_UNSUPP`). TLS 1.2 interop peers, CS-TLS12 bins, and `FEAT_TLS12` gates MUST NOT be used as live obligations; those IDs stay retired and are never reused.
@@ -2495,7 +2565,7 @@ adversarially, with at least one scenario that plays the adversary.
 
 - **EN-VER-104** [MUST] Firmware images are open and signed, not encrypted. Verification MUST include signature, SVN/rollback, `TEST_IMAGE` gating, and owner-controlled boot tests (EN-SEC-122) and MUST NOT include image-confidentiality or image-decryption tests. An image with the `ENCRYPTED` flag set MUST be rejected (`FW_IMAGE_INVALID` or the specified status) and MUST NOT execute. Firmware images and ownership / test-mode tokens MUST be hybrid ECDSA P-384 with SHA-384 and ML-DSA-65: both signatures are required, and a token or image that carries only one of them MUST fail verification (EN-VER-125, EN-SEC-061, EN-SEC-080, EN-SEC-231).
 
-- **EN-VER-105** [MUST] The verification program MUST include ownership-transfer tests of EN-SEC-122 and EN-SEC-126: unlock, claim, wipe, replay of an old owner control block, and `KEEP_DATA`, each with the specified success or refusal (SV-29).
+- **EN-VER-105** [MUST] The verification program MUST include ownership-transfer tests of EN-SEC-122 and EN-SEC-126: unlock, claim, wipe, replay of an old owner control block, and `KEEP_DATA`, each with the specified success or refusal (SV-29). Since ARCH v0.13 (EN-ARCH-046) there is no `KEEP_DATA` option: the `KEEP_DATA` case is that a set bit is ignored and the wipe still happens (EN-VER-135).
 
 - **EN-VER-109** [MUST] In addition to EN-VER-068..073, the verification program MUST test: (a) authenticated test-mode entry (EN-SEC-141) succeeds only with a fresh valid signature by the TEST authorization key, and fails on a bad signature, a replayed nonce, an exhausted attempt budget, and after the `TM_ENTRIES` cap; (b) zeroization on entry (EN-SEC-142) and on exit (EN-SEC-144), confirmed by a Section 15.4 scan and by a required `tm_seed` before the first IF-12 `get` after entry; (c) audit records of each entry and exit in the audit chain, the `TM_ENTRIES` thermometer, and IF-19 (EN-SEC-145); (d) that Class-MGT diagnostics expose no keys or plaintext in any lifecycle state (EN-SEC-147, EN-SEC-200). Covergroup CG-TM-01 MUST include these legal and illegal pairs. *Ref:* EN-SEC-140..149.
 
@@ -2510,7 +2580,7 @@ adversarially, with at least one scenario that plays the adversary.
 - **EN-VER-126** [MUST] [FEAT_TFO] Tests MUST show that TLS-owned connections cannot use TCP Fast Open data: an ACTIVE `open` whose owner is TLS and that carries `early_data` or TFO flag bit 8 MUST be rejected with `ST_UNSUPP`; a PASSIVE TLS-owned `open`, and connections accepted from it, MUST NOT enable server-side TFO, MUST NOT acknowledge or deliver SYN data, and MUST NOT issue TFO cookies. TFO remains available for non-TLS owners (SCE plain sockets), server-side off by default (`TCP.TFO_SERVER` = off). *Ref:* EN-TCP-411, EN-TLS-070.
 
 
-- **EN-VER-114** [MUST] The device feature bitmap (`CAP_FEAT` or the equivalent host-visible word) MUST read bit 3 as 0 in every build and every lifecycle state. `FEAT_TLS12` is [DELETED] (EN-ARCH-043); bit 3 is permanently reserved as 0 and MUST NOT be reported as present. Bit 24 (`FEAT_PTP`) is reserved and MUST read 0 in v1 (EN-ARCH-045, EN-VER-118). Bit 25 is `FEAT_SHARED_MAC` (default off) and is tested by EN-VER-120. *Ref:* EN-ARCH-043, EN-ARCH-045; TF-ARCH-07; TF-TLS-02.
+- **EN-VER-114** [MUST] The device feature bitmap (`CAP_FEAT` or the equivalent host-visible word) MUST read bit 3 as 0 in every build and every lifecycle state. `FEAT_TLS12` is [DELETED] (EN-ARCH-043); bit 3 is permanently reserved as 0 and MUST NOT be reported as present. Bit 24 (`FEAT_PTP`) is reserved and MUST read 0 in v1 (EN-ARCH-045, EN-VER-118). Bit 25 is `FEAT_SHARED_MAC` (default off) and is tested by EN-VER-120. Bit 28 (`FEAT_EARLY_DATA`) is reserved, never built in v1 and MUST read 0 (consistent with EN-VER-113). The full bit-by-bit readback, including bits 26 and 27 and the unassigned bits, is EN-VER-137. *Ref:* EN-ARCH-043, EN-ARCH-045; TF-ARCH-07; TF-TLS-02.
 
 - **EN-VER-115** [MUST] Drop-reason mapping tests MUST show that every block's local drop codes map into the device-wide `DropCode` enum of IFC Section 3.12 (EN-IFC-036, EN-ARCH-018): each local code has exactly one `DropCode` (16-bit value, `block << 8 | reason`), assigned codes are unique and stable across revisions except through an IFC change, a block MUST NOT use a value outside its range or one not assigned in that section, and an injected drop cause is counted and reported on IF-19 under that `DropCode`. Oracle O4 uses this enum. TLS drop codes 0x1201 `TLS_REC_AFTER_FATAL`, 0x1202 `TLS_REC_CLOSED` and 0x1203 `TLS_EARLY_DATA_REJECTED` (EN-TLS-226) MUST appear in the mapping; 0x1203 MUST read 0 in v1 because 0-RTT is not implemented (EN-TLS-070, EN-TLS-175). NET drop codes 0x1001-0x1019 and XPT drop codes 0x1101-0x1114 (IFC §3.12, L3 §16.4, TCP §17.4) MUST appear in the mapping, including 0x1017 `FRAG_ORPHAN`, 0x1018 `HOSTFWD_FAIL` and 0x1019 `L2_MISROUTE`. *Ref:* EN-IFC-036, EN-TLS-226, DFT-08.
 
@@ -2529,7 +2599,7 @@ adversarially, with at least one scenario that plays the adversary.
 
 - **EN-VER-125** [MUST] Firmware images and ownership / test-mode tokens (`SecToken`) MUST verify only when both the ECDSA P-384 (SHA-384) signature and the ML-DSA-65 signature are present and valid. A fixture that supplies only the classical signature, or only the ML-DSA-65 signature, MUST fail (SROM BL2 verify, firmware update accept, and `SEC_AUTH_FAILED` for tokens). *Ref:* EN-SEC-061, EN-SEC-080, EN-SEC-231.
 
-- **EN-VER-129** [MUST] `FEAT_PQ_SIG` MUST be treated as always on in v1 and tested as such (SEC EN-SEC-168 [MUST]; ARCH v0.13 text pending, OI-VER-34, TF-ARCH-09). Tests MUST show: (a) `CAP_FEAT` bit 22 (`FEAT_PQ_SIG`) and `CAP_CRY.MLDSA` (bit 3) read 1 on every build of the Section 10.6 sweep, on both host transports and in the SPI-only package, in every lifecycle state, and no register write, MGT key, strap or build-manifest option clears them; (b) the sticky OTP bit `PQ_SIG_REQUIRED` is programmed on a production-flow part, and with OTP emulation a cleared bit in SECURED makes boot refuse (a manufacturing fault) without executing any image (EN-SEC-168); (c) at every verification point (SROM to BL2, EN-SEC-061; BL2 to main firmware; CRY microcode; recovery; the firmware-update accept path, EN-SEC-080) each defective ML-DSA-65 case of Table 129, with a fully valid ECDSA P-384 signature, fails verification, and the symmetric cases (valid ML-DSA-65, defective P-384) also fail (EN-VER-125); (d) every failure leaves the image unexecuted and not PENDING, changes no lifecycle state, SVN, ROTPK slot or active-image pointer, produces the status or boot outcome SEC specifies and an audit entry (EN-SEC-043), and the device continues on its COMMITTED image or recovery; (e) a classical-only image is refused in every state (no downgrade, EN-SEC-168); (f) the ML-DSA-65 verifier is also tested at BLK against the NIST ACVP ML-DSA sigVer vectors for parameter set ML-DSA-65 and the Wycheproof ML-DSA vectors where available (EN-SEC-203, same method as EN-VER-103). The cases are not tag-gated because the tag is always on; the readback in (a) is still compared with the build manifest (EN-VER-132). SV-42 maps this to threats T11 and T29. *Ref:* EN-SEC-061, EN-SEC-080, EN-SEC-168, EN-SEC-203, EN-SEC-231, EN-VER-125.
+- **EN-VER-129** [MUST] `FEAT_PQ_SIG` MUST be treated as always on in v1 and tested as such (ARCH EN-ARCH-024 [MUST], PDL-14: ML-DSA-65 verification and hybrid ECDSA P-384 + ML-DSA-65 at every boot stage; SEC EN-SEC-168, EN-SEC-203; LMS is not in v1). Tests MUST show: (a) `CAP_FEAT` bit 22 (`FEAT_PQ_SIG`) and `CAP_CRY.MLDSA` (bit 3) read 1 on every build of the Section 10.6 sweep, on both host transports and in the SPI-only package, in every lifecycle state, and no register write, MGT key, strap or build-manifest option clears them; (b) the sticky OTP bit `PQ_SIG_REQUIRED` is programmed on a production-flow part, and with OTP emulation a cleared bit in SECURED makes boot refuse (a manufacturing fault) without executing any image (EN-SEC-168); (c) at every verification point (SROM to BL2, EN-SEC-061; BL2 to main firmware; CRY microcode; recovery; the firmware-update accept path, EN-SEC-080) each defective ML-DSA-65 case of Table 129, with a fully valid ECDSA P-384 signature, fails verification, and the symmetric cases (valid ML-DSA-65, defective P-384) also fail (EN-VER-125); (d) every failure leaves the image unexecuted and not PENDING, changes no lifecycle state, SVN, ROTPK slot or active-image pointer, produces the status or boot outcome SEC specifies and an audit entry (EN-SEC-043), and the device continues on its COMMITTED image or recovery; (e) a classical-only image is refused in every state (no downgrade, EN-SEC-168), and no LMS verification path or capability exists (EN-SEC-169): an image that carries LMS material in place of the ML-DSA-65 block fails (EN-VER-134, case C6); (f) the ML-DSA-65 verifier is also tested at BLK against the NIST ACVP ML-DSA sigVer vectors for parameter set ML-DSA-65 and the Wycheproof ML-DSA vectors where available (EN-SEC-203, same method as EN-VER-103). The cases are not tag-gated because the tag is always on; the readback in (a) is still compared with the build manifest (EN-VER-132). SV-42 maps this to threats T11 and T29. The per-stage matrix is EN-VER-134. *Ref:* EN-ARCH-024, EN-SEC-061, EN-SEC-080, EN-SEC-168, EN-SEC-203, EN-SEC-231, EN-VER-125.
 
 **Table 129: ML-DSA-65 component cases (ECDSA P-384 component valid in every row).**
 
@@ -2553,6 +2623,43 @@ adversarially, with at least one scenario that plays the adversary.
 | VT-SEC-VER-0129 | EN-VER-129 (b), SV-42 | OTP-emulated `PQ_SIG_REQUIRED` cleared in SECURED; classical-only image | Boot refused; no execution | SEC, DEV | SV-42 |
 | VT-BLK-VER-0129 | EN-VER-129 (f) | ACVP ML-DSA sigVer and Wycheproof vectors into CRY | Every vector result matches | BLK | — |
 | VT-FI-VER-0129 | EN-VER-129 (c) M11 | Reset and power cut at each step of verification | As M11 | FI, TOPO-7 | FC-18 |
+
+- **EN-VER-134** [MUST] Every boot stage MUST be verified against the same negative set, so that no stage accepts a firmware, microcode, manifest or update image whose hybrid signature is defective or reduced to one algorithm (ARCH EN-ARCH-024, PDL-14; SEC EN-SEC-061, 063, 064, 080, 086, 087, 160, 167, 168). Covergroup CG-BOOT-01 is the cross of the stages S0..S6 and the cases C1..C6 of Table 134 plus one positive control per stage (a valid hybrid image MUST be accepted, so that the negative cases are not passing for the wrong reason). Closure is 100% of the 42 cells and 7 controls on DEV (SROM image in P-EMU or P-FPGA with OTP emulation) and, for S0 and S6, on P-SIL parts; S6 is not applicable only while no part under test has a hard-ownership claim (EN-SEC-167). For each cell the stage MUST NOT execute the image and MUST NOT mark it PENDING or COMMITTED; a stage that fails MUST behave as EN-SEC-064 specifies (alternate slot, then recovery, never unsigned code; S0 per SROM's own failure behavior); the failure MUST be audited and counted; and no lifecycle state, SVN, ROTPK slot or active-image pointer changes. A pass at an earlier stage MUST NOT relax a later stage (each stage is tested with the earlier stages already valid and with them failing, to show independence). *Ref:* EN-ARCH-024, EN-SEC-063, EN-SEC-064, EN-SEC-160, EN-VER-125, EN-VER-129.
+
+**Table 134: boot stages and negative cases.**
+
+| Stage | Verifier to verified image | Source |
+|-------|----------------------------|--------|
+| S0 | SROM to BL2 (ROM to first loader; ML-DSA-65 in CRY out of reset, no flash microcode) | EN-SEC-061, EN-SEC-203 |
+| S1 | BL2 to main firmware, slots A and B | EN-SEC-063, EN-SEC-064, EN-SEC-081 |
+| S2 | BL2 to CRY microcode | EN-SEC-160, EN-SEC-063 |
+| S3 | BL2 to key manifests | EN-SEC-160, EN-SEC-062 |
+| S4 | Recovery image | EN-SEC-086, EN-SEC-087 |
+| S5 | Firmware-update accept (to PENDING), including update images that replace S1, S2 or S3 content | EN-SEC-080 |
+| S6 | SROM under an owner-programmed ROM-level root after hard ownership (only when a claim used `HARD_OWNERSHIP`) | EN-SEC-167 |
+
+| Case | Fixture (every other component valid) | Expected at every stage |
+|------|----------------------------------------|-------------------------|
+| C1 | Bad ECDSA P-384 component (one bit flipped; wrong key; wrong hash; malformed r or s) with a valid ML-DSA-65 component | Rejected |
+| C2 | Bad ML-DSA-65 component (Table 129, M1..M10) with a valid ECDSA P-384 component | Rejected |
+| C3 | Stripped to classical only: PQ block absent (`sig_pq_len` = 0), with `HYBRID_PQ` clear and with `HYBRID_PQ` set | Rejected |
+| C4 | Stripped to post-quantum only: classical block absent (`sig_classic_len` = 0) | Rejected |
+| C5 | Downgraded single-algorithm image: header version 1 or a header with the hybrid flags cleared, or a ROTPK hash computed over one public key instead of the concatenation of both (EN-SEC-061) | Rejected |
+| C6 | LMS signature material in place of the ML-DSA-65 block (LMS is not in v1, EN-SEC-169) | Rejected as an unknown or invalid block |
+
+| VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
+|-------|------|----------|------|------------------|----------|
+| VT-DEV-VER-0134 | EN-VER-134 | Every (stage, case) cell and each positive control; parameters `S0..S6` x `C1..C6` | As EN-VER-134 for each cell; controls accepted | DEV, P-EMU, P-FPGA | CG-BOOT-01 |
+| VT-PSI-VER-0134 | EN-VER-134 (S0, S6) | Cells S0 and S6 on silicon with sacrificial parts (EN-VER-110) | As EN-VER-134 | PSI, P-SIL | CG-BOOT-01 |
+
+- **EN-VER-135** [MUST] Wipe on ownership transfer MUST be verified end to end (ARCH EN-ARCH-046, PDL-13; SEC EN-SEC-161..165, 174; there is no `KEEP_DATA` option). Tests MUST show: (a) a successful `SEC_OWNER_CLAIM`, and an owner-reset strap event when `OWNER_RESET_EN` is programmed (EN-SEC-174), zeroizes every item of the EN-SEC-163 list (all CREDENTIAL and SERVICE keys and their wrapped blobs, trust stores, tickets and STEK, session and ephemeral key RAM, stored configuration, the audit log after its final "wipe for transfer" entry), re-instantiates the DRBG from the TRNG, and advances `KEK_EPOCH` in OTP; the factory DevID and `T_floor` are kept and the SVN counters are not decreased (EN-SEC-164); (b) nothing of the previous owner is readable afterwards: the Section 15.4 secret-disclosure scan over RAM, registers, snapshots, the host-visible command and event paths and the flash content finds no previous-owner secret; a flash backup of the old blobs restored by the attacker after the claim is unreadable (the epoch advanced); the old OCB replayed from backup fails the `OWNER_EPOCH` check; images signed by the previous owner fail under the new authority; attestation reports the new owner key hash and epoch (EN-SEC-165); the new owner cannot export any previous-owner private key; (c) a failed, expired, replayed or badly signed UNLOCK or CLAIM changes nothing and wipes nothing, and a `KEEP_DATA` bit set in a token is ignored and the wipe still happens; (d) with power cut or reset injected at every step of the claim sequence (signature verification, each wipe phase, `KEK_EPOCH` advance, OCB write, `OWNER_EPOCH` advance, state OWNED, reboot; FI, TOPO-7, OTP emulation), the device after recovery is in one of only two states: the old owner intact with nothing wiped, or wiped with the old blobs unreadable and the claim either completed or repeatable; in no cut-point is the new owner recorded while a previous-owner secret is still readable, or a previous-owner secret readable after `KEK_EPOCH` has advanced. The exact resume behavior is not specified by SEC, so (d) asserts these two invariants only and the finer end state stays `blocked-spec` until Security specifies it (OI-VER-36, TF-SEC-11). *Ref:* EN-ARCH-046, EN-SEC-160..167, EN-SEC-174, EN-VER-105, SV-29, Section 15.4, Section 15.6 (CSP zeroization).
+
+| VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
+|-------|------|----------|------|------------------|----------|
+| VT-SEC-VER-0135 | EN-VER-135 (a), (b), (c) | Seed owner secrets, claim, scan; restore old flash backup; replay old OCB; failed and replayed UNLOCK/CLAIM; `KEEP_DATA` bit set | As (a), (b), (c) | SEC, DEV, PSI; OTP-emulated or sacrificial parts | SV-29, FC-18 |
+| VT-FI-VER-0135 | EN-VER-135 (d) | Power cut and reset at every claim step | The two invariants hold at every cut-point | FI, TOPO-7 | SV-29, FC-18 |
+
+
 
 
 
@@ -2649,6 +2756,14 @@ Standalone X25519 and ChaCha20-Poly1305 are non-approved and excluded in approve
 | VT-CONF-TCP-0127 | EN-VER-127, EN-TCP-591 | AF_INET6 socket: default V6ONLY; set 0 before bind; setopt after bind | Default is 1; pre-bind change to 0 accepted; post-bind `ST_INVAL`, value unchanged | CONF, HDRV; TOPO-1, TOPO-9 | CG-TCP v6only |
 | VT-DEV-MGT-0128 | EN-VER-128, EN-L3-651, EN-TCP-592 | Read XPT_CONNS and NET_NEIGH/NET_DHCP/NET_DNS; scan records | `rec_ver`/`rec_size`/kinds match §18.4 / §17.13; secret scan clean; no protocol perturbation | DEV, HDRV, SEC | CG-SEC leak, DFT-07 |
 
+- **EN-VER-136** [MUST] The whole-chip FIPS 140-3 boundary (ARCH EN-ARCH-047, PDL-15) MUST be verified as follows. (a) Inspection: the SEC §17.1 boundary description lists exactly the on-die blocks of EN-SEC-199 (PHY, MAC, PSW, HIF, PBM, NET, XPT, TLS, SCE, REG, MGT, CRY, KEY, BOOT, PLT), the on-die memories, the TLS handshake and record firmware and the boot ROM, excludes host DRAM, host software, the host CPU and any off-package flash holding only signed images, and names the ports (Ethernet media, host attach, debug and strap pins). The inspection record for EN-ARCH-047 cites that match. (b) Tests: the test plan of Section 15.6 (EN-VER-107, EN-VER-121) is executed against the whole chip, so that the TLS 1.3 key schedule and record layer (EN-SEC-191), the boot ROM and the ML-DSA-65 and ECDSA P-384 image verification are inside the approved-mode and self-test scope: the CAST and KAT self-tests of EN-SEC-192 cover every approved algorithm that the TLS engine and boot ROM use, and a failed self-test blocks TLS and image acceptance (EN-TLS-220). (c) The level target stays provisional Level 2 and certification stays outside the v1 deliverables (EN-ARCH-047, EN-ARCH-042, PDL-7); no VER release gate depends on a certificate. *Ref:* EN-ARCH-047, EN-SEC-199, EN-SEC-191, EN-SEC-192, EN-SEC-202, Section 15.6, EN-VER-107.
+
+| VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
+|-------|------|----------|------|------------------|----------|
+| VI-VER-0136 | EN-VER-136 (a), (c) | Inspect the SEC §17.1 boundary description against EN-SEC-199 and the ARCH block list | Block list, exclusions and ports match; no certification gate | STA | — |
+| VT-SEC-VER-0136 | EN-VER-136 (b) | Section 15.6 plan with self-test injection in boot ROM and TLS paths | `SEC_FAULT`; no TLS session; no image accepted | DEV, SEC, FI | §15.6 |
+
+
 ---
 
 ## 16. Testability review
@@ -2672,7 +2787,7 @@ Standalone X25519 and ChaCha20-Poly1305 are non-approved and excluded in approve
 | TR-13 | Can each requirement be observed on silicon (P-SIL), or is a pre-silicon-only method declared? | Declared |
 | TR-14 | For security requirements: is there a negative condition that can be tested (what must be refused/zeroized/locked)? | Yes |
 
-### 16.2 Findings on landed sibling files (Draft 1 review, 2026-12-04; updated in 0.11 against ARCH/IFC v0.12.2, PHY v0.4, MAC v0.4, HIF v0.3, MEM v0.3, L3 v0.7.1, TCP v0.7.1, TLS v0.3.3, SEC v0.3.3, REG v0.4, API v0.1, MGT v0.1, PKT v0.1, SCE, DS)
+### 16.2 Findings on landed sibling files (Draft 1 review, 2026-12-04; updated in 0.12 against ARCH/IFC v0.13.1, PHY v0.4, MAC v0.4, HIF v0.3, MEM v0.3, L3 v0.7.1, TCP v0.7.1, TLS v0.3.3, SEC v0.3.3, REG v0.4, API v0.1, MGT v0.1, PKT v0.1, SCE, DS)
 
 Findings use IDs `TF-<MOD>-NN`. Each finding names the requirement, the problem, and the proposed fix.
 The owners decide. Until resolved, the affected rows in Appendix A carry status `blocked-spec`, or a note.
@@ -2700,9 +2815,9 @@ the EN-ARCH-012 row); IDs are never renumbered, so both stay and the findings be
 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
-| TF-ARCH-08 | §7.5 `TMR_CAP` table, EN-ARCH-023 | TR-03 | The "range maximum" row is 1024/256 (3,654), but `N_TLS_SESSIONS` ranges 0-`N_SOCKETS`, and the closed form gives 5,190 at 1024/1024. The text "102 to 3,654 over the supported range" is therefore not the maximum of the stated ranges. | Either bound `N_TLS_SESSIONS` (for example to 256) in §7.5, or restate the maximum as 5,190. VER computes sweep values from the closed form (EN-VER-075, Section 10.6). |
-| TF-ARCH-09 | §2 `FEAT_PQ_SIG`, EN-ARCH-024 | TR-06 | ARCH §2 and EN-ARCH-024 still say hybrid ML-DSA-65 firmware signatures are SHOULD and the tag is "on"; SEC EN-SEC-168, EN-SEC-061 and EN-SEC-203 are MUST, and the decision is recorded in the PDL (also DS OI-DS-18). ARCH v0.13 is expected to make the tag always on with ML-DSA-65 verification MUST but has not landed. | Land ARCH v0.13 as announced. VER tests the MUST behavior now (EN-VER-129, SV-42) and re-traces on landing (OI-VER-34). |
-| TF-ARCH-10 | §2 `FEAT_PCIE`, `FEAT_QSPI`; package options; OI-ARCH-35 | TR-06 | The SPI-only package option (MEM 13 §17.2, HIF 12 §16, PHY 10, DS 60) is not an ARCH requirement (CR-23), and ARCH §2 defines `FEAT_PCIE` as "PCIe logic is present", on in the one-die design. What `CAP_FEAT` reads in the SPI-only package (`FEAT_PCIE`, `FEAT_10G`, `FEAT_ZCOPY`, `FEAT_L2PT`) is therefore undefined. | Record the package option in ARCH (or remove it) and state whether the tags describe the die or the package. VER proposes the package: `FEAT_PCIE` = 0, `FEAT_10G` = 0, `FEAT_ZCOPY` = 0, `FEAT_L2PT` = 1 only with `FEAT_PKT_SPI` (EN-VER-131, OI-VER-35). |
+| TF-ARCH-08 | §7.5 `TMR_CAP` table, EN-ARCH-023 | TR-03 | [RESOLVED] ARCH v0.13.1 states the maximum as 5,190 at 1024/1024 (PLT 5,200) and 3,654 at 1024/256 (PLT 3,664) in §7.5, the parameter row and IFC IF-17 (EN-IFC-030). | Resolved in VER v0.12 (EN-VER-075, Section 10.6). |
+| TF-ARCH-09 | §2 `FEAT_PQ_SIG`, EN-ARCH-024 | TR-06 | [RESOLVED] ARCH v0.13.1 EN-ARCH-024 is MUST: ML-DSA-65 verification and hybrid ECDSA P-384 + ML-DSA-65 at every boot stage (PDL-14); LMS is not in v1; `FEAT_PQ_SIG` is always on and keeps bit 22. Consistent with SEC EN-SEC-168 and EN-SEC-203. | Resolved in VER v0.12 (EN-VER-129, EN-VER-134, SV-42). |
+| TF-ARCH-10 | §2 `FEAT_PCIE`; EN-ARCH-048 (§3.3) | TR-06 | [RESOLVED] EN-ARCH-048 defines the 144-ball SPI-only package as a [MAY] of the same die. Tags and `CAP_FEAT` describe the shipped part: `FEAT_PCIE` reads 0 and `FEAT_L2PT` follows `FEAT_PKT_SPI`. | Resolved in VER v0.12 (EN-VER-130, EN-VER-131). |
 
 
 **IFC (01-interfaces.md v0.9)**
@@ -2717,6 +2832,8 @@ IFC is highly testable. Conventions EN-IFC-001..030 map directly to the common a
 | TF-IFC-03 | IF-20, EN-ARCH-021 | TR-13 | [PARTIALLY RESOLVED] EN-ARCH-021 makes secret-free IF-20 a Class-MGT diagnostic in every lifecycle (DFT-04n). A lossless (backpressure) trace usable as a silicon oracle remains a VER ask, test-mode-gated (DFT-04s, OI-VER-07). The shared timestamp base with IF-19 and per-block source masks are still open. | Owners add the shared timestamp and masks; SEC/MGT decide whether a lossless option is provided in test mode. |
 | TF-IFC-04 | EN-IFC-017 | TR-03 | [RESOLVED] IFC v0.7 defines seven latency classes with defaults (HW_FAST 1 µs, FW_FAST 10 µs, FW_TASK 1 ms, EXT_IO, CRYPTO_BULK 20 µs, CRYPTO_PKA 5/20 ms, BOUNDED_TO). | AC-05 uses the class defaults; owners may tighten per op. |
 | TF-IFC-05 | IF-12, IF-17, EN-IFC-029 | TR-11 | [RESOLVED] IFC v0.7 specifies IF-12 `tm_seed`/`tm_reseed`/`tm_status` and IF-17 `tm_scale`/`tm_warp`/`tm_freeze`, succeeding only while test mode is active, else `ST_PERM` (EN-IFC-029). | VER BFMs, DFT-05/06, and EN-VER-040/068 use these exact op names under the nested model. OI-VER-09 remains only for confirmation that every protocol timer uses IF-17. |
+| TF-IFC-06 | `SteerPolicy.ethertype_deny_default` | TR-01 | The field is one `u16` but its comment says "programmed deny list", and the default is said to include both 0x8808 and 0x8809. One `u16` cannot carry a list. EN-VER-138 cannot assert the list contents. | State how the list is carried (a separate op or table, or a bitmap) and its size. |
+| TF-IFC-07 | `LaiTxDone`, `LinkEvt`, `LinkCfg`, `want_ts` (IFC v0.13) | TR-02/TR-03 | Behavior is open for: (a) whether a `coalesce`d `tx_done` merges or drops completions (is every `cookie` completed exactly once?); (b) `want_ts` = 1 with `want_done` = 0 (a completion exists only for `want_done`, so the timestamp has no carrier); (c) an out-of-range `LinkEvt` value; (d) `LinkCfg` with `mtu` above `max_mtu` or reserved `flags` bits set (the `Status` is not named). | Say that `coalesce` keeps one record per `cookie`, that `want_ts` implies a completion, and name the status for (c) and (d) (`ST_INVAL` proposed). VER assumes these until answered (OI-VER-37). |
 
 **PHY (10-phy.md v0.1)**
 
@@ -2767,6 +2884,7 @@ with defaults, and IDs on SHOULD/MAY. Findings:
 | TF-L3-06 | EN-L3-501 (was also EN-L3-561) | TR-09 | [RESOLVED] EN-L3-501 requires an IF-19 record within 100 ms (coalesced 1/s). NET-local event codes 0x2001-0x2008 are published. EN-L3-561 was not used; IDs were not reused. The device-wide code space remains OI-L3-05. | Tests: VT-DEV-L3-0501. MGT still maps the codes. |
 | TF-L3-07 | All interfaces (Section 3) | TR-06 | [RESOLVED] L3 v0.4 is keyed to IF-03/04/05/06/12/16/17/18/19 and ARCH block names. | No further action. |
 | TF-L3-08 | L3 (20) §17.8 miss action vs EN-SEC-240 | TR-01 | [RESOLVED] Unmatched unicast always DROPs (EN-L3-660), consistent with EN-SEC-240 and EN-VER-086, in every coexistence mode including SHARED. OI-L3-27 is resolved. | Closed in VER v0.10. EN-VER-086 and EN-VER-120 test the DROP. |
+| TF-L3-09 | L3 (20) §13.3 `FEAT_MDNS` vs ARCH §2 | TR-02 | [OPEN] L3 v0.7.3 gates a minimal mDNS/DNS-SD responder on `FEAT_MDNS`, which L3 describes as a requested new tag. The ARCH §2 tag list (v0.13.1) does not contain it, so the tracer flags it as unknown and VER cannot write a CAP_FEAT readback for it. | Owner Systems Architect: register `FEAT_MDNS` (bit and default) in ARCH §2 and REG `CAP_FEAT`. VER will then add it to EN-VER-137 and the §13.7 list. |
 
 **TLS (30-tls.md v0.2)**
 
@@ -2798,6 +2916,7 @@ with defaults, and IDs on SHOULD/MAY. Findings:
 | TF-SEC-08 | EN-SEC-121 | TR-13 | Requires raw TRNG data access for SP 800-90B assessment; the access path and its lifecycle gating are not defined | Define the raw-noise access path (TEST lifecycle only) and its output format |
 | TF-SEC-09 | EN-SEC-072 | TR-02 | "Signed test image (debug features, key logging)": the image type and its markers are not defined, so a test cannot check that it is refused in SECURED | Define the image-type field value for test images in the Section 10.2 header and the refusal behavior |
 | TF-SEC-10 | Section 12 timing note | TR-08 | "Must not differ observably" uses lowercase "must", without an ID | Either drop it (covered by EN-SEC-100, as the text says) or give it an ID with the Section 15.3 criteria |
+| TF-SEC-11 | EN-SEC-161..163, 174 (wipe on transfer; EN-ARCH-046) | TR-02/TR-03 | The claim sequence of EN-SEC-162 verifies, wipes (EN-SEC-163), advances `KEK_EPOCH`, writes the OCB, advances `OWNER_EPOCH` and reboots, but SEC does not state the order of the wipe phases, whether the wipe is resumable, or the device state if power is lost between steps. A test can assert only invariants, not an end state. | State the ordering (for example `KEK_EPOCH` advance first, which makes old blobs unreadable at once) and the resume rule (a wipe-intent marker that BL2 completes at the next boot). EN-VER-135 (d) asserts two invariants until then (OI-VER-36). |
 
 
 **REG (40-register-map.md Draft 0.1)**
@@ -2816,6 +2935,7 @@ harvests the IDs.
 | TF-REG-04 | OI-REG-10, tables 4.2 and 4.3 | TR-01 | REG declares the markdown tables to be the machine-readable source of truth. | Accepted by VER: EN-VER-012 is satisfied by parsing tables 4.2/4.3 as-is. A separate YAML export (OI-REG-10) is optional. OI-VER-20 is narrowed accordingly. |
 | TF-REG-05 | EN-REG-004 | TR-02 | "No register read other than UPTIME_LO MUST have a side effect." If further exceptions exist (clear-on-read counters, mailbox status), they are not listed, so a read-after-read campaign cannot be judged. | Enumerate every side-effecting read, or state that UPTIME_LO is the only exception. |
 | TF-REG-06 | INT_TEST vs ARCH test mode | TR-06 | `INT_TEST` is an interrupt self-test hook and is not gated by `DEV_STATUS.TEST_MODE`. That is correct if it is a Class-MGT diagnostic, but the `INT_TEST` / `TEST_MODE` / `TEST_INJECT` names can be confused. | Document `INT_TEST` as a Class-MGT diagnostic, independent of ARCH test mode. |
+| TF-REG-07 | `CAP_FEAT` table (bits 0..25), EN-REG-131 | TR-07 | REG v0.6.1 defines `CAP_FEAT` bits only up to 25. ARCH v0.13.1 assigns `FEAT_EXTMEM` (26), `FEAT_RSA_SIGN` (27) and the reserved `FEAT_EARLY_DATA` (28). EN-REG-131 says unassigned bits read 0, so a built `FEAT_EXTMEM` or `FEAT_RSA_SIGN` would read 0, and its reserved-tag list omits `FEAT_EARLY_DATA`. | Add bits 26 to 28 to the table and the reserved list of EN-REG-131 (DS OI-DS-17 reports the same). EN-VER-137 positive readback of bits 26 and 27 stays `blocked-spec` until then. |
 
 **SCE (43-socket-engine.md Draft 0.1)**
 
@@ -2880,7 +3000,7 @@ module specs when they differ (EN-DS-007) and uses ARCH Section 2 `FEAT_*` tags 
 | TF-MAC-01 | Document, IF-25, `FEAT_L2PT` | TR-06/TR-12 | [RESOLVED] ARCH/IFC v0.11 activate `FEAT_L2PT` and IF-25 (OI-ARCH-09, OI-IFC-07, OI-VER-30 closed). | Resolved in VER v0.8. |
 | TF-MAC-02 | OI-MAC-10, EN-MAC-294, EN-MAC-304 | TR-03 | [RESOLVED] Project Lead adopted EN-MAC-304 reset defaults (`MAC_TX_W_STACK` : `MAC_TX_W_HOST` = 1 : 1, `MAC_CTRL_RATE` = 20 %) and EN-VER-088's >=40% / <=10 ms (and 50% solo) floors as a v1 spec target (revisable), consistent with the 1:1 DWRR. Closed from VER's side. | Resolved in VER v0.8. |
 | TF-MAC-03 | OI-MAC-06, drop codes | TR-09 | [RESOLVED] IFC v0.11 Section 3.12 defines the device-wide `DropCode` enum (EN-IFC-036, EN-ARCH-018). EN-VER-115 tests mapping, uniqueness and stability. The drop-enum residual of OI-VER-05 is closed. | Resolved in VER v0.8. |
-| TF-MAC-05 | Whole file (EN-MAC-020..026, 202, 282, 283; §3.1 `IF-03 mac_net`) | TR-06 | MAC 11 v0.4 still owns and implements IF-03 `mac_net`, which IFC v0.11 retired (replaced by IF-29 `lai` and IF-30 `pkt_net`; EN-IFC-032..034). The MAC requirements cite an interface that no longer exists, so BFM, monitor and test binding is ambiguous (CR-45). VER's own text has no live IF-03 reference; Appendix A quotes MAC's wording and annotates it. | Rebase MAC on IFC v0.12.2: state which of IF-29 (MAC to PSW) and IF-30 (`to_host`) each requirement now means. |
+| TF-MAC-05 | Whole file (EN-MAC-020..026, 202, 282, 283; §3.1 `IF-03 mac_net`; drop code table) | TR-06 | MAC 11 v0.5 still owns and implements IF-03 `mac_net`, which IFC v0.11 retired (replaced by IF-29 `lai` and IF-30 `pkt_net`; EN-IFC-032..034). The MAC requirements cite an interface that no longer exists, so BFM, monitor and test binding is ambiguous (CR-45). The drop table still uses block 0x02 (`PKT_RX_STEER_DROP` 0x0222) where IFC v0.11 moved the packet-path codes to block 0x06 (0x0602). VER's own text has no live IF-03 reference; Appendix A quotes MAC's wording and annotates it. | Rebase MAC on IFC v0.12.2: state which of IF-29 (MAC to PSW) and IF-30 (`to_host`) each requirement now means. |
 | TF-MAC-04 | OI-MAC-11 | TR-12 | [RESOLVED from VER] Packet-path verification content (reference classifier, spoof set, mixed-traffic fairness) is in Section 5.11 and the hook table, keyed to EN-MAC-284..297 and EN-MAC-303. | No further VER action. Hardware may close OI-MAC-11. |
 
 **HIF (12-host-interface.md v0.3)** — first-pass Section 16.1 review (56 requirements, IDs through 305, charter form, every MUST has a *Verify:*). Owner: Hardware Engineer, except where noted.
@@ -2937,7 +3057,7 @@ them. Resolved issues stay in this table so their IDs are never reused.
 
 | ID | Issue | VER assumption / resolution | Needs (owner) |
 |----|-------|------------------------------|---------------|
-| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, SCE, API, MGT, PKT, and DS are traced in Appendix A. MAC, HIF, MEM and PKT are harvested and reviewed in Section 16.2 (TF-MAC-01..05, TF-HIF-01..04, TF-MEM-01..04, TF-PKT-01..07; ARCH TF-ARCH-08..10 added in 0.11). The matrix now carries a Gate column parsed from the `[FEAT_X]` slot (EN-VER-133). REG, MGT and PKT changed on disk after the last VER review (PKT 72, REG 162 and MGT 45 requirements are traced at the 0.11 re-trace; their changes are not yet reviewed for testability). LAI IDs are IF-29 and `EN-ARCH-027`..`029`, `037` (OI-VER-32 closed). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
+| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, SCE, API, MGT, PKT, and DS are traced in Appendix A. MAC, HIF, MEM and PKT are harvested and reviewed in Section 16.2 (TF-MAC-01..05, TF-HIF-01..04, TF-MEM-01..04, TF-PKT-01..07; ARCH TF-ARCH-08..10 added in 0.11 and closed in 0.12; TF-IFC-06/07, TF-REG-07 and TF-SEC-11 added in 0.12). The matrix now carries a Gate column parsed from the `[FEAT_X]` slot (EN-VER-133). REG, MGT and PKT changed on disk after the last full VER review; they are traced at every re-trace, and their changes are not yet reviewed for testability. LAI IDs are IF-29 and `EN-ARCH-027`..`029`, `037` (OI-VER-32 closed). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
 | OI-VER-02 | Terminology alignment with ARCH/IFC. This draft adopts the ARCH block names and IFC IF-IDs (OI-ARCH-14 closed from VER's side). Remaining provisional names are in sibling files (L3, TCP, TLS, SEC, and some PHY comments). | IFC Section 4.3 mapping is authoritative for traceability. | L3, TCP, TLS, SEC, PHY owners (rename); Systems Architect |
 | OI-VER-03 | [RESOLVED] IFC v0.7 makes EN-IFC-023 a MUST: owners MUST define or approve assertion properties for each interface. EN-VER-017 stands. | Resolved (TF-IFC-02 closed). VER still authors the sets; owners approve them. | — |
 | OI-VER-04 | [RESOLVED] DFT-01 loopbacks (Class MGT). All four paths have IDs: EN-PHY-220..222, EN-MAC-220/221, EN-HIF-260/261, EN-L3-564, EN-TCP-564. | Resolved. Tests are no longer `blocked-dft` for lack of a hook. | — |
@@ -2970,8 +3090,10 @@ them. Resolved issues stay in this table so their IDs are never reused.
 | OI-VER-31 | [NARROWED] Tags have landed in ARCH v0.11: `FEAT_TSO` on (bit 16), `FEAT_RSS` on (bit 17), `FEAT_LRO` off and disabled at run time when built (bit 18), `FEAT_PKT_SPI` off (bit 15) (EN-ARCH-031, OI-ARCH-35). Tests stay feature-gated (EN-VER-083). TSO behavior is EN-PKT-022. Remaining: RSS hash, key, indirection and ring count (OI-PKT-04), and LRO behavior when the tag is built. | `n/a-tag` when the feature is off; `blocked-spec` only on still-unspecified enabled-tag behavior (RSS, LRO). | Hardware Engineer (RSS, LRO) |
 | OI-VER-32 | [RESOLVED] LAI IDs have landed in ARCH/IFC v0.11: IF-29 `lai` (EN-ARCH-027, EN-ARCH-028, EN-ARCH-029, EN-ARCH-037, EN-IFC-032); `N_LINKS` default 1, range 1-4, `link_id` on all link-facing IFs; `FEAT_WIFI` reserved (bit 19); IF-32 reserved. Section 5.12, CS-LAI, CG-LAI-01 and EN-VER-097 are re-keyed to IF-29. EN-VER-098 runs a 2-link build and the sweep 1..4. A Wi-Fi module remains a hook, not a v1 test obligation. | Resolved in VER v0.8. CS-LAI is no longer `blocked-spec` for lack of an IDL. | — |
 | OI-VER-33 | [RESOLVED] SEC §17.1 declares the FIPS 140-3-ready algorithm list and the module boundary: the whole chip, including TLS and the boot ROM (EN-SEC-199). X25519MLKEM768 is an approved KEM-Hybrid (SP 800-227 §4.6.2, IG KEM Scenario 2). Standalone X25519 and ChaCha20-Poly1305 are non-approved and excluded in approved mode. Vectors are EN-SEC-120 (ACVP + Wycheproof, including the hybrid combiner); CASTs are EN-SEC-192 (including ML-KEM and ML-DSA). Target: provisional Level 2 overall, CSP entry Level 3-ready. Section 15.6 and EN-VER-107/121/125 are aligned. | Resolved in VER v0.9. The plan is readiness, not certification. | — |
-| OI-VER-34 | [OPEN] `FEAT_PQ_SIG` strength. SEC EN-SEC-168 / 061 / 203 (MUST) and the PDL make hybrid ML-DSA-65 firmware verification mandatory and the tag always on; ARCH v0.12.2 §2 and EN-ARCH-024 still say SHOULD (TF-ARCH-09, DS OI-DS-18). The ARCH v0.13 cited by the Systems Architect has not landed on disk. | EN-VER-129 and SV-42 are written to the MUST and are `planned`. Re-trace and drop the caveat when ARCH v0.13 lands. | Systems Architect (ARCH v0.13) |
-| OI-VER-35 | [OPEN] SPI-only package option. ARCH does not record it (CR-23; MEM 13 §17.2 is a proposal), and `FEAT_PCIE` is defined as logic present. What `CAP_FEAT` reads in that package is undefined. | EN-VER-130 / 131 carry the package axis. The `FEAT_PCIE` = 0 and related readbacks are VER proposals and `blocked-spec`. Everything else (strap fallback, RGMII only, PCIe-only cases `n/a-tag`, SPI suites) is `planned`. | Project Lead (allowed or not), then Systems Architect (ARCH record and tag semantics) |
+| OI-VER-34 | [RESOLVED] `FEAT_PQ_SIG` strength. SEC EN-SEC-168 / 061 / 203 (MUST) and the PDL make hybrid ML-DSA-65 firmware verification mandatory and the tag always on; ARCH v0.12.2 §2 and EN-ARCH-024 still say SHOULD (TF-ARCH-09, DS OI-DS-18). ARCH v0.13.1 has landed: EN-ARCH-024 is MUST (PDL-14), LMS is not in v1, the tag is always on. | EN-VER-129 is rebased onto EN-ARCH-024 and EN-VER-134 adds per-stage coverage. Resolved in VER v0.12. | — |
+| OI-VER-35 | [RESOLVED] SPI-only package option. ARCH does not record it (CR-23; MEM 13 §17.2 is a proposal), and `FEAT_PCIE` is defined as logic present. What `CAP_FEAT` reads in that package was undefined. ARCH v0.13.1 EN-ARCH-048 (§3.3, [MAY]) now records it: tags describe the shipped part, `FEAT_PCIE` reads 0, `FEAT_L2PT` follows `FEAT_PKT_SPI`. | EN-VER-130 / 131 carry the package axis and the readbacks, no longer `blocked-spec`. Resolved in VER v0.12. | — |
+| OI-VER-36 | [OPEN] Power loss mid-transfer. SEC does not specify the ordering or resumability of the wipe of EN-SEC-163 within the claim sequence (TF-SEC-11). | EN-VER-135 (d) asserts two invariants: no state with the new owner recorded and a previous-owner secret readable, and none with a secret readable after `KEK_EPOCH` advanced. The finer end state is `blocked-spec`. | Security Engineer (SEC 31) |
+| OI-VER-37 | [OPEN] IFC common-type behavior left open: `tx_done` coalescing and one completion per `cookie`, `want_ts` without `want_done`, out-of-range `LinkEvt`, `LinkCfg` errors, the `ethertype_deny_default` list (TF-IFC-06, TF-IFC-07). | VER assumes one completion per `cookie`, `want_ts` with `want_done`, and `ST_INVAL` for invalid `LinkCfg` and `LinkEvt` values; the deny-list contents are not asserted. | Systems Architect (IFC 01) |
 
 ### 17.1 Program dependencies (not normative)
 
@@ -2993,7 +3115,9 @@ is authoritative. Test IDs follow Section 13.1: the primary test number mirrors 
 number. Status `planned` means the verification item is identified; see Section 12.3.
 L3/TCP method, level and VT IDs follow the owner *Verify:* lines in L3/TCP v0.7.1
 (disposition in eithernet-work/v06/verify_disposition.md; special cases in l3_tcp_verify_map.py).
-ARCH/IFC at this revision are v0.12.2. This VER revision is 0.11: CR-44 (TMR_CAP 102), CR-45 (PKT_RX/PKT_TX, IF-29/IF-30),
+ARCH/IFC at this revision are v0.13.1. This VER revision is 0.12 (rebased on ARCH/IFC v0.13.1): EN-VER-134..140 added (per-stage hybrid signatures,
+ownership-transfer wipe, whole-chip FIPS boundary, CAP_FEAT readback with tags 26-28, IFC common types, want_ts, steer DROP);
+EN-ARCH-046..048 traced. v0.11 notes: CR-44 (TMR_CAP 102), CR-45 (PKT_RX/PKT_TX, IF-29/IF-30),
 CR-46 (SV-01) applied; EN-VER-129..133 and SV-42 added (PQ_SIG, SPI-only package axis, tag gating, tracer Gate column).
 The Gate column is parsed from the [FEAT_X] slot after the level (EN-VER-133). IF-03 text quoted from MAC and MEM is
 annotated with its IF-29/IF-30 successor (TF-MAC-05, TF-MEM-04). The v0.10 notes follow: L3/TCP v0.7.1 retraced;
@@ -3009,19 +3133,19 @@ list form are flagged below; their IDs are still harvested from the parenthesize
 
 | Module | File | Markup | Defined | Deleted | Unused ID gaps | Cited but undefined | Gated (tagged) | Tag flags |
 |--------|------|--------|---------|---------|----------------|---------------------|----------------|-----------|
-| ARCH | 00-architecture.md | charter `[MUST]` | 45 | 0 | — | — | 0 | 12 untagged item(s) name a FEAT_ tag |
-| IFC | 01-interfaces.md | charter `[MUST]` | 38 | 0 | — | — | 0 | 3 untagged item(s) name a FEAT_ tag |
+| ARCH | 00-architecture.md | charter `[MUST]` | 48 | 0 | — | — | 2 | 13 untagged item(s) name a FEAT_ tag |
+| IFC | 01-interfaces.md | charter `[MUST]` | 38 | 0 | — | — | 1 | 2 untagged item(s) name a FEAT_ tag |
 | PHY | 10-phy.md | charter `[MUST]` | 69 | 0 | — | — | 0 | 7 untagged item(s) name a FEAT_ tag |
 | MAC | 11-mac.md | charter `[MUST]` | 69 | 0 | — | — | 0 | 7 untagged item(s) name a FEAT_ tag |
 | HIF | 12-host-interface.md | charter `[MUST]` | 58 | 0 | — | — | 0 | 5 untagged item(s) name a FEAT_ tag |
 | MEM | 13-platform.md | charter `[MUST]` | 92 | 0 | — | — | 0 | 1 untagged item(s) name a FEAT_ tag |
-| L3 | 20-network-layer.md | charter `[MUST]` | 243 | 0 | — | — | 11 | 15 untagged item(s) name a FEAT_ tag |
-| TCP | 21-transport.md | charter `[MUST]` | 198 | 1 | — | — | 6 | 4 untagged item(s) name a FEAT_ tag |
+| L3 | 20-network-layer.md | charter `[MUST]` | 283 | 0 | — | — | 37 | not in ARCH §2: FEAT_MDNS; 17 untagged item(s) name a FEAT_ tag |
+| TCP | 21-transport.md | charter `[MUST]` | 204 | 1 | — | — | 6 | 5 untagged item(s) name a FEAT_ tag |
 | TLS | 30-tls.md | charter `[MUST]` | 137 | 10 | — | — | 1 | — |
 | SEC | 31-security.md | charter `[MUST]` | 187 | 1 | — | — | 8 | 9 untagged item(s) name a FEAT_ tag |
 | REG | 40-register-map.md | charter `[MUST]` | 162 | 4 | 129 | — | 26 | 2 untagged item(s) name a FEAT_ tag |
-| SCE | 43-socket-engine.md | charter `[MUST]` | 51 | 1 | — | — | 0 | 1 untagged item(s) name a FEAT_ tag |
-| API | 41-socket-api.md | charter `[MUST]` | 46 | 0 | — | — | 0 | 2 untagged item(s) name a FEAT_ tag |
+| SCE | 43-socket-engine.md | charter `[MUST]` | 54 | 1 | — | — | 0 | 2 untagged item(s) name a FEAT_ tag |
+| API | 41-socket-api.md | charter `[MUST]` | 55 | 0 | — | — | 2 | 2 untagged item(s) name a FEAT_ tag |
 | MGT | 42-management.md | charter `[MUST]` | 45 | 1 | — | — | 2 | — |
 | PKT | 44-packet-driver.md | charter `[MUST]` | 72 | 0 | — | — | 6 | 3 untagged item(s) name a FEAT_ tag |
 | DS | 60-datasheet.md | charter `[MUST]` | 9 | 0 | — | — | 0 | 1 untagged item(s) name a FEAT_ tag |
@@ -3030,23 +3154,23 @@ list form are flagged below; their IDs are still harvested from the parenthesize
 
 | Module | Rows traced | MUST-class | Gated (tagged) | blocked-spec | blocked-dft | untraced defined IDs |
 |---|---|---|---|---|---|---|
-| ARCH | 45 | 45 | 0 | 0 | 1 | 0 |
-| IFC | 38 | 38 | 0 | 0 | 0 | 0 |
+| ARCH | 48 | 47 | 2 | 0 | 1 | 0 |
+| IFC | 38 | 38 | 1 | 0 | 0 | 0 |
 | PHY | 69 | 61 | 0 | 0 | 0 | 0 |
 | MAC | 69 | 65 | 0 | 0 | 0 | 0 |
 | HIF | 58 | 57 | 0 | 0 | 0 | 0 |
 | MEM | 92 | 91 | 0 | 0 | 0 | 0 |
-| L3 | 243 | 226 | 11 | 0 | 0 | 0 |
-| TCP | 198 | 179 | 6 | 0 | 0 | 0 |
+| L3 | 283 | 260 | 37 | 0 | 0 | 0 |
+| TCP | 204 | 186 | 6 | 0 | 0 | 0 |
 | TLS | 137 | 124 | 1 | 1 | 0 | 0 |
 | SEC | 187 | 174 | 8 | 3 | 1 | 0 |
 | REG | 162 | 162 | 26 | 0 | 0 | 0 |
-| SCE | 51 | 51 | 0 | 0 | 0 | 0 |
-| API | 46 | 46 | 0 | 0 | 0 | 0 |
+| SCE | 54 | 54 | 0 | 0 | 0 | 0 |
+| API | 55 | 53 | 2 | 0 | 0 | 0 |
 | MGT | 45 | 45 | 2 | 0 | 0 | 0 |
 | PKT | 72 | 68 | 6 | 0 | 0 | 0 |
 | DS | 9 | 8 | 0 | 0 | 0 | 0 |
-| VER (selected rows: test-mode, capacity, packet path, LAI, attach, TLS/SEC v0.3.3, PQ_SIG, package, tag gating; Sections 5.11-5.13, 9.4, 10.6, 10.7, 15) | 70 | 69 | 1 | 0 | 0 | 0 |
+| VER (selected rows: test-mode, capacity, packet path, LAI, attach, TLS/SEC v0.3.3, PQ_SIG, package, tag gating; Sections 5.11-5.13, 9.4, 10.6, 10.7, 15) | 77 | 76 | 1 | 0 | 0 | 0 |
 
 Placeholder rows for modules that have not landed (OI-VER-01). Each is traced when the file appears.
 
@@ -3058,31 +3182,34 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 
 | req_id | block | kw | gate | summary | method | level | test_ids | status |
 |---|---|---|---|---|---|---|---|---|
-| EN-ARCH-039 | system | MUST | - | Open source (PDL-8, PDL-13): every specification, RTL, firmware, ROM source, host driver and library, tool... | T | DEV | VT-DEV-ARCH-0039 | planned |
+| EN-ARCH-039 | system | MUST | - | Open source (PDL-8, PDL-16): every specification, RTL, firmware, ROM source, host driver and library, tool... | T | DEV | VT-DEV-ARCH-0039 | planned |
 | EN-ARCH-040 | system | MUST | - | Firmware images MUST be signed and MUST NOT be encrypted (PDL-6): every executable image is readable in... | T | DEV | VT-DEV-ARCH-0040 | planned |
 | EN-ARCH-041 | system | MUST | - | The boot root of trust MUST be owner-controlled (PDL-6): the key that authorizes main firmware belongs to... | T | DEV | VT-DEV-ARCH-0041 | planned |
 | EN-ARCH-042 | system | MUST | - | Compliance target (PDL-7): the design MUST meet the EU Cyber Resilience Act essential requirements and use... | T | DEV | VT-DEV-ARCH-0042 | planned |
 | EN-ARCH-043 | system | MUST | - | TLS 1.3 only (PDL-5): the device MUST NOT negotiate TLS 1.2 or earlier, in either role. FEAT_TLS12 is... | T | DEV | VT-DEV-ARCH-0043 | planned (TLS 1.3 only; EN-VER-114 bit 3 = 0) |
+| EN-ARCH-046 | system | MUST | - | Field ownership transfer is allowed and MUST always wipe all device secrets. There is no KEEP_DATA option.... | T | SEC, DEV, FI, PSI | VT-SEC-ARCH-0046, VT-SEC-VER-0135, VT-FI-VER-0135 | planned (EN-VER-135; power-loss end state blocked-spec, OI-VER-36) |
+| EN-ARCH-047 | system | MUST | - | The future FIPS 140-3 cryptographic boundary is the whole chip (single-chip embodiment). The FIPS level... | I, T | STA, SEC, DEV | VI-ARCH-0047, VI-VER-0136, VT-SEC-VER-0136 | planned (EN-VER-136; Section 15.6, EN-SEC-199) |
 | EN-ARCH-001 | system | MUST | - | Every optional feature MUST be identified by a tag from the canonical list in this section, using the... | I | STA | VI-ARCH-0001 | planned |
-| EN-ARCH-024 | system | MUST | - | The mandatory algorithm baseline is: TLS 1.3 cipher suites TLS_AES_128_GCM_SHA256 and... | I, T | STA, CONF | VT-STA-ARCH-0024, VT-CONF-ARCH-0024 | planned (FEAT_CHACHA baseline) |
+| EN-ARCH-024 | system | MUST | - | The mandatory algorithm baseline is: TLS 1.3 cipher suites TLS_AES_128_GCM_SHA256 and... | T | CONF, DEV, SEC, BLK | VT-CONF-ARCH-0024, VT-DEV-VER-0129, VT-DEV-VER-0134, VT-BLK-VER-0129 | planned (EN-VER-102, EN-VER-129, EN-VER-134; PQ_SIG always on, LMS not in v1) |
 | EN-ARCH-025 | system | MUST | - | Maximum frame size, FCS included: without FEAT_JUMBO MAC MUST accept frames up to 1518 B untagged and 1522... | T | BLK, CONF | VT-BLK-ARCH-0025, VT-CONF-ARCH-0025 | planned (FEAT_JUMBO frame-size rule) |
 | EN-ARCH-026 | system | MUST | - | The DHCPv6 client is SHOULD at product level: the default build includes it (FEAT_DHCP6 on) and a build... | T | CONF | VT-CONF-ARCH-0026 | planned (FEAT_DHCP6; VT-CONF-ARCH-0026) |
 | EN-ARCH-002 | system | MUST | - | The device MUST be composed of exactly the blocks in the table below. A block MUST communicate with | I, T | STA, DEV | VT-STA-ARCH-0002, VT-DEV-ARCH-0002 | planned |
 | EN-ARCH-015 | system | MUST | - | PCIe and SPI/QSPI host attach MUST be implemented on one die, selected by a boot strap (OI-ARCH-18), with | T | DEV | VT-DEV-ARCH-0015 | planned |
+| EN-ARCH-048 | system | MAY | - | A package option of the same die MAY leave the PCIe pins unbonded and fix the host transport to SPI/QSPI... | T, I | DEV, HDRV, STA | VT-DEV-VER-0130, VT-HDRV-VER-0131, VT-DEV-VER-0131, VI-ARCH-0048 | planned (EN-VER-130, EN-VER-131; PKG-SPI MAY) |
 | EN-ARCH-027 | system | MUST | - | Every block above the link modules (PSW, NET and the link-type-independent part of MGT) MUST exchange... | T | DEV | VT-DEV-ARCH-0027 | planned |
 | EN-ARCH-028 | system | MUST | - | Link instances: N_LINKS (default 1, range 1-4) is a build parameter. Every LAI transaction, steering rule,... | T | DEV | VT-DEV-ARCH-0028 | planned |
 | EN-ARCH-029 | system | MUST | - | Link-layer secrets (Wi-Fi PMK, PTK, GTK, IGTK and SAE secrets, and any later MACsec key) MUST stay inside... | T | DEV | VT-DEV-ARCH-0029 | planned |
 | EN-ARCH-037 | system | MUST | - | Link-agnostic host view: REG MUST expose for each link instance a link-type code (0 Ethernet, 1 IEEE... | T | DEV | VT-DEV-ARCH-0037 | planned |
 | EN-ARCH-044 | system | MUST | - | In v1 the Ethernet PHY MUST be an external chip (PDL-10). The device MUST NOT integrate a BASE-T... | T | DEV | VT-DEV-ARCH-0044 | planned (external PHY attach; EN-VER-116/117) |
-| EN-ARCH-045 | system | MUST | - | The device MUST NOT implement IEEE 1588 or 802.1AS in v1. It MUST provide the timestamp hooks listed above... | T | DEV | VT-DEV-ARCH-0045 | planned (timestamp hooks; EN-VER-118; FEAT_PTP reserved) |
+| EN-ARCH-045 | system | MUST | - | The device MUST NOT implement IEEE 1588 or 802.1AS in v1. FEAT_PTP MUST NOT be built in v1. The device... | T | DEV | VT-DEV-ARCH-0045 | planned (timestamp hooks; EN-VER-118; FEAT_PTP reserved) |
 | EN-ARCH-003 | system | MUST | - | Every block MUST behave identically at its IFC interfaces regardless of whether it is realized in RTL, | T | BLK, DEV | VT-BLK-ARCH-0003, VT-DEV-ARCH-0003 | planned |
 | EN-ARCH-004 | system | MUST | - | The fast path MUST sustain full-duplex line rate (1 Gb/s baseline; 10 Gb/s when FEAT_10G is on) | T | PERF | VT-PERF-ARCH-0004 | planned (parametric occupancies, Section 10.3, VT-PERF-ARCH-0004) |
 | EN-ARCH-005 | system | MUST | - | Packets that the fast path does not handle (exceptions: unknown protocol, IP options requiring | T | DEV, CONF | VT-DEV-ARCH-0005, VT-CONF-ARCH-0005 | planned |
 | EN-ARCH-006 | system | MUST | - | Payload data MUST NOT be copied between PBM buffers on the data path except where a transformation | I, T | STA, DEV | VT-STA-ARCH-0006, VT-DEV-ARCH-0006 | planned |
 | EN-ARCH-030 | system | MUST | - | Packet-path presence (PDL-3): the L2 packet path MUST be present and usable whenever PCIe is the active... | T | DEV | VT-DEV-ARCH-0030 | planned |
-| EN-ARCH-031 | system | MUST | - | Packet-path features: on PCIe, at least 2 TX and 2 RX queues (N_PKT_TXQ, N_PKT_RXQ, default 4 each; 1 each... | T | DEV | VT-DEV-ARCH-0031 | planned |
+| EN-ARCH-031 | system | MUST | FEAT_L2PT | Packet-path features: on PCIe, at least 2 TX and 2 RX queues (N_PKT_TXQ, N_PKT_RXQ, default 4 each; 1 each... | T | DEV | VT-DEV-ARCH-0031 | planned |
 | EN-ARCH-032 | system | MUST | - | Steering: PSW MUST classify every received frame per link instance according to the steering mode and the... | T | DEV | VT-DEV-ARCH-0032 | planned |
-| EN-ARCH-033 | system | MUST | - | Address and port ownership: when FEAT_SHARED_MAC is on and SHARED mode is enabled, NET and XPT MUST... | T | DEV | VT-DEV-ARCH-0033 | planned |
+| EN-ARCH-033 | system | MUST | FEAT_SHARED_MAC | Address and port ownership: when FEAT_SHARED_MAC is on and SHARED mode is enabled, NET and XPT MUST... | T | DEV | VT-DEV-ARCH-0033 | planned |
 | EN-ARCH-034 | system | MUST | - | TX arbitration per link (PSW): device-stack control frames (ACK, RST, ARP/ND, ICMP, TLS alerts) have... | T | DEV | VT-DEV-ARCH-0034 | planned |
 | EN-ARCH-035 | system | MUST | - | Egress filter (anti-spoof, PSW): every host TX frame MUST pass the SEC EN-SEC-214 to EN-SEC-216 checks,... | T | DEV | VT-DEV-ARCH-0035 | planned |
 | EN-ARCH-036 | system | MUST | - | Packet-path isolation: the host-path functions of PSW and HIF MUST NOT be connected to IF-08, IF-09,... | T | DEV | VT-DEV-ARCH-0036 | planned |
@@ -3143,7 +3270,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-IFC-030 | system | MUST | - | PLT MUST provide at least TMR_CAP concurrently armed IF-17 timers, where TMR_CAP is computed for the build... | T | BLK, DEV | VT-BLK-IFC-0030, VT-DEV-IFC-0030 | planned (TMR_CAP; VT-BLK-IFC-0030) |
 | EN-IFC-026 | system | MUST | - | IF-20 transaction trace MUST NOT carry payload bytes of TLS plaintext or keys, in any lifecycle state.... | T | SEC, PSI | VT-SEC-IFC-0026, VT-PSI-IFC-0026 | planned |
 | EN-IFC-027 | system | MUST | - | Internal device events destined for firmware MUST use IF-26, not IF-23; IF-23 is reserved for... | T | BLK | VT-BLK-IFC-0027 | planned |
-| EN-IFC-031 | system | MUST | - | IF-25 MUST behave identically over PCIe and SPI/QSPI (FEAT_PKT_SPI) apart from queue counts and moderation... | T | BLK | VT-BLK-IFC-0031 | planned |
+| EN-IFC-031 | system | MUST | FEAT_PKT_SPI | IF-25 MUST behave identically over PCIe and SPI/QSPI (FEAT_PKT_SPI) apart from queue counts and moderation... | T | BLK | VT-BLK-IFC-0031 | planned |
 | EN-IFC-032 | system | MUST | - | IF-29 MUST carry only Ethernet II frames (DA, SA, EtherType, payload; no FCS; at most one 802.1Q tag, as... | T | BLK, DEV | VT-BLK-IFC-0032, VT-DEV-IFC-0032 | planned |
 | EN-IFC-033 | system | MUST | - | PSW MUST tag each IF-31 entry with its writer and MUST refuse a write or clear of another writer's entry,... | T | SEC, BLK | VT-SEC-IFC-0033, VT-BLK-IFC-0033 | planned |
 
@@ -3418,7 +3545,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-MEM-193 | MEM | MUST | - | Device-level recovery bounds MUST be: POR to READY <= 350 ms; warm reset request to READY <= 400 ms;... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0193, VT-DEV-MEM-0193, VT-FI-MEM-0193, VT-PSI-MEM-0193 | planned |
 | EN-MEM-194 | MEM | MUST | - | The reason for the last reset (POR, BOR, pin, watchdog, firmware, host R2/R3, fatal) MUST be recorded in... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0194, VT-DEV-MEM-0194, VT-FI-MEM-0194, VT-PSI-MEM-0194 | planned |
 | EN-MEM-220 | MEM | MUST | - | PLT MUST implement the power states, retention scope and wake latencies of §8.2, and MUST enter SLEEP only... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0220, VT-DEV-MEM-0220, VT-FI-MEM-0220, VT-PSI-MEM-0220 | planned |
-| EN-MEM-221 | MEM | MUST | - | PD_HOSTIF PCIe logic MUST be powered off when HOST_SEL selects SPI or QSPI, and the device MUST be fully... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0221, VT-DEV-MEM-0221, VT-FI-MEM-0221, VT-PSI-MEM-0221, VT-HDRV-VER-0131 | planned (EN-VER-131, PKG-SPI; OI-VER-35) |
+| EN-MEM-221 | MEM | MUST | - | PD_HOSTIF PCIe logic MUST be powered off when HOST_SEL selects SPI or QSPI, and the device MUST be fully... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0221, VT-DEV-MEM-0221, VT-FI-MEM-0221, VT-PSI-MEM-0221, VT-HDRV-VER-0131 | planned (EN-VER-131, PKG-SPI) |
 | EN-MEM-252 | MEM | MUST | - | DTCM_SIZE MUST be at least the §9.3 total for the build plus 10 %, and the budget MUST include... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0252, VT-DEV-MEM-0252, VT-FI-MEM-0252, VT-PSI-MEM-0252 | planned |
 | EN-MEM-253 | MEM | MUST | - | ITCM, DTCM and IPC SRAM MUST be SECDED protected; a correctable error is corrected and counted, an... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0253, VT-DEV-MEM-0253, VT-FI-MEM-0253, VT-PSI-MEM-0253 | planned |
 | EN-MEM-254 | MEM | MUST | - | The IPC ring engine MUST implement the ring and slot format above, preserve order per ring, and never... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0254, VT-DEV-MEM-0254, VT-FI-MEM-0254, VT-PSI-MEM-0254 | planned |
@@ -3426,7 +3553,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-MEM-256 | MEM | SHOULD | - | Firmware tasks that parse network input (NET, TLS handshake, X.509) SHOULD run in U-mode with PMP... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0256, VT-DEV-MEM-0256, VT-FI-MEM-0256, VT-PSI-MEM-0256 | planned |
 | EN-MEM-257 | MEM | MUST | - | Watchdog expiry or any IF-19 FATAL MUST freeze the crash record before reset, and the record MUST be... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0257, VT-DEV-MEM-0257, VT-FI-MEM-0257, VT-PSI-MEM-0257 | planned |
 | EN-MEM-258 | MEM | MUST | - | The watchdog MUST NOT be disabled by firmware after fw_release except while DBG_EN = 1 and the CPU is... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0258, VT-DEV-MEM-0258, VT-FI-MEM-0258, VT-PSI-MEM-0258 | planned |
-| EN-MEM-300 | MEM | MUST | - | PLT MUST latch and resolve the straps per §10.1 at every POR (not at warm reset), expose pins, OTP value... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0300, VT-DEV-MEM-0300, VT-FI-MEM-0300, VT-PSI-MEM-0300, VT-HDRV-VER-0131 | planned (EN-VER-131, PKG-SPI; OI-VER-35) |
+| EN-MEM-300 | MEM | MUST | - | PLT MUST latch and resolve the straps per §10.1 at every POR (not at warm reset), expose pins, OTP value... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0300, VT-DEV-MEM-0300, VT-FI-MEM-0300, VT-PSI-MEM-0300, VT-HDRV-VER-0131 | planned (EN-VER-131, PKG-SPI) |
 | EN-MEM-301 | MEM | MUST | - | BOOT_SRC = host-load MUST be ignored unless the lifecycle state is RAW or TEST. *Ref:* SEC 31 §8.... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0301, VT-DEV-MEM-0301, VT-FI-MEM-0301, VT-PSI-MEM-0301 | planned |
 | EN-MEM-302 | MEM | MUST | - | On fw_release PLT MUST, in this order and before releasing any further reset: set the ITCM write lock,... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0302, VT-DEV-MEM-0302, VT-FI-MEM-0302, VT-PSI-MEM-0302 | planned |
 | EN-MEM-303 | MEM | MUST | - | PLT MUST ignore fw_release unless the boot-complete latch is set, and MUST record in PLT_BOOT_STATUS the... | T, I, A | BLK, DEV, FI, PSI | VT-BLK-MEM-0303, VT-DEV-MEM-0303, VT-FI-MEM-0303, VT-PSI-MEM-0303 | planned |
@@ -3459,6 +3586,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 
 | req_id | block | kw | gate | summary | method | level | test_ids | status |
 |---|---|---|---|---|---|---|---|---|
+| EN-L3-030 | NET | MUST | - | IPsec is out of scope for v1 (Project Lead ruling OI-L3-09, 2026-12-04). L3 MUST NOT implement the IPsec... | T, BLK (TOPO-1-PCIE) | BLK, CONF | VT-BLK-L3-0030, VT-CONF-L3-0030 | planned |
 | EN-L3-001 | NET | MUST | - | L3 MUST behave as a host per RFC 1122 and RFC 8504 and MUST NOT forward datagrams that are not addressed... | T, BLK (TOPO-1-PCIE) | BLK, CONF | VT-BLK-L3-0001, VT-CONF-L3-0001 | planned |
 | EN-L3-002 | NET | MUST | - | L3 MUST support IPv4 and IPv6 simultaneously (dual stack) on every logical interface, with each family... | T, BLK (TOPO-1-PCIE) | BLK, CONF | VT-BLK-L3-0002, VT-CONF-L3-0002 | planned |
 | EN-L3-003 | NET | MUST | - | NET MUST keep addresses, neighbor entries, routes, destination-cache entries and DHCPv4/DHCPv6/SLAAC state... | T, BLK (TOPO-1-PCIE) | BLK, CONF | VT-BLK-L3-0003, VT-CONF-L3-0003 | planned (TF-L3-01 resolved) |
@@ -3518,7 +3646,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-L3-131 | NET | MUST | - | Extension headers MUST be processed strictly in the order they appear. A Hop-by-Hop Options header... | T (TOPO-1) | CONF | VT-CONF-L3-0131 | planned |
 | EN-L3-132 | NET | MUST | - | Options in HBH and Destination Options headers MUST be processed per the two high-order bits of the option... | T (TOPO-1) | CONF | VT-CONF-L3-0132 | planned |
 | EN-L3-133 | NET | MUST | - | Routing header: if Segments Left = 0, ignore it and continue. If Segments Left != 0 and the type is 0 or... | T (TOPO-1) | CONF | VT-CONF-L3-0133 | planned |
-| EN-L3-134 | NET | MUST | - | Unrecognized Next Header values (including ESP/AH while IPsec is unsupported) MUST elicit ICMPv6 Parameter... | T (TOPO-1) | CONF | VT-CONF-L3-0134 | planned |
+| EN-L3-134 | NET | MUST | - | Unrecognized Next Header values (including ESP/AH, IPsec being out of v1, EN-L3-030) MUST elicit ICMPv6... | T (TOPO-1) | CONF | VT-CONF-L3-0134 | planned |
 | EN-L3-135 | NET | MUST | - | To bound processing, the total extension-header chain length MUST be limited by L3.IPV6_EH_CHAIN_MAX... | T (TOPO-1) | CONF | VT-CONF-L3-0135 | planned |
 | EN-L3-136 | NET | MUST | - | L3 MUST NOT originate extension headers other than Fragment (EN-L3-109) and the HBH Router Alert option on... | T (TOPO-1) | CONF | VT-CONF-L3-0136 | planned |
 | EN-L3-140 | NET | MUST | - | Default Hop Limit is L3.IPV6_HLIM (default 64), overridden by a non-zero Cur Hop Limit from RAs. ND and... | T (TOPO-1) | CONF | VT-CONF-L3-0140 | planned |
@@ -3564,10 +3692,20 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-L3-275 | NET | MUST | - | For each PIO with A=1, prefix length 64 (other lengths ignored for SLAAC on Ethernet), and preferred <=... | T (TOPO-4) | CONF | VT-CONF-L3-0275 | planned |
 | EN-L3-276 | NET | MUST | - | Deprecated addresses MUST remain usable for existing transport connections and incoming traffic, but MUST... | T (TOPO-4) | CONF | VT-CONF-L3-0276 | planned |
 | EN-L3-277 | NET | MUST | - | Static IPv6 addresses configured via MGT MUST also undergo DAD. *Ref:* RFC 4862 §5.4. *Verify:* T (CONF,... | T (TOPO-4) | CONF | VT-CONF-L3-0277 | planned |
+| EN-L3-278 | NET | MAY | - | L3 MAY support Optimistic DAD (RFC 4429) to shorten boot-to-usable time by about one second (Project Lead... | T (TOPO-4) | CONF | VT-CONF-L3-0278 | planned |
+| EN-L3-279 | NET | MUST | - | When L3.OPT_DAD is on (EN-L3-278), NET MUST apply all of the following. (a) Eligibility: only SLAAC global... | T (TOPO-4) | CONF | VT-CONF-L3-0279 | planned |
 | EN-L3-280 | NET | MUST | - | Each LIF MUST support at least one statically configured IPv4 address/prefix and default gateway;... | T (TOPO-4) | CONF | VT-CONF-L3-0280 | planned |
 | EN-L3-285 | NET | MUST | - | L3 MUST perform RFC 5227 probing before using any IPv4 address (static or DHCP); L3.ACD_ENABLE default... | T (TOPO-4) | CONF | VT-CONF-L3-0285 | planned |
 | EN-L3-286 | NET | MUST | - | After MAX_CONFLICTS (10) conflicts, further probe attempts MUST be rate limited to one per... | T (TOPO-4) | CONF | VT-CONF-L3-0286 | planned |
 | EN-L3-287 | NET | MUST | - | Conflict defense in BOUND state MUST follow the table (defend once per DEFEND_INTERVAL, L3.ACD_POLICY =... | T (TOPO-4) | CONF | VT-CONF-L3-0287 | planned |
+| EN-L3-290 | NET | SHOULD | - | L3 SHOULD implement IPv4 link-local autoconfiguration per RFC 3927, controlled by L3.IPV4LL_ENABLE... | T (TOPO-4) | CONF | VT-CONF-L3-0290 | planned |
+| EN-L3-291 | NET | MUST | - | Candidate selection MUST use the range 169.254.1.0 to 169.254.254.255 inclusive (the first and last 256... | T (TOPO-4) | CONF | VT-CONF-L3-0291 | planned |
+| EN-L3-292 | NET | MUST | - | Claiming MUST follow the table: ARP Probes with sender IP 0.0.0.0 and the device MAC, after rand(0, 1 s),... | T (TOPO-4) | CONF | VT-CONF-L3-0292 | planned |
+| EN-L3-293 | NET | MUST | - | After MAX_CONFLICTS (10) conflicts while acquiring, NET MUST probe no more than one new candidate per... | T (TOPO-4) | CONF | VT-CONF-L3-0293 | planned |
+| EN-L3-294 | NET | MUST | - | Forwarding and address rules for 169.254/16: (a) all ARP packets (replies as well as requests) whose... | T (TOPO-4) | CONF | VT-CONF-L3-0294 | planned |
+| EN-L3-295 | NET | MUST | - | DHCPv4 interaction. The DHCPv4 client is not altered by link-local state (RFC 3927 §2.11): it keeps... | T (TOPO-4) | CONF | VT-CONF-L3-0295 | planned |
+| EN-L3-296 | NET | SHOULD | - | When NET has persistent storage through MGT (IF-24, OI-L3-08) it SHOULD restore the last bound link-local... | T (TOPO-4) | CONF | VT-CONF-L3-0296 | planned |
+| EN-L3-297 | NET | MUST | - | An address with origin LL MUST be reported through IF-06 addr_change, IF-04 addr_event, the address... | T (TOPO-4) | CONF | VT-CONF-L3-0297 | planned |
 | EN-L3-340 | NET | MUST | - | L3 MUST maintain a routing table of at most L3.ROUTE_MAX entries (default 16) per device, populated from... | A, T | STA, CONF | VA-L3-0340, VT-CONF-L3-0340 | planned |
 | EN-L3-341 | NET | MUST | - | Next-hop determination MUST use longest-prefix match, then lowest metric, then (IPv6) router preference... | T (TOPO-1) | CONF, DEV | VT-CONF-L3-0341, VT-DEV-L3-0341 | planned |
 | EN-L3-342 | NET | MUST | - | L3 MUST implement the strong host model: a datagram is accepted only on the LIF that owns its destination... | T (TOPO-1) | CONF, DEV | VT-CONF-L3-0342, VT-DEV-L3-0342 | planned |
@@ -3616,7 +3754,8 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-L3-422 | NET | MUST | FEAT_DHCP6 | The client MUST use a DUID stable across reboots: DUID-LL from the factory MAC by default (L3.DUID_TYPE =... | T (TOPO-4) | CONF | VT-CONF-L3-0422 | planned |
 | EN-L3-423 | NET | MUST | FEAT_DHCP6 | The client MUST request (Option Request Option) DNS Recursive Name Server (23), Domain Search List (24),... | T (TOPO-4) | CONF | VT-CONF-L3-0423 | planned |
 | EN-L3-424 | NET | MUST | FEAT_DHCP6 | Addresses from IA_NA MUST be subject to DAD and installed as /128 (on-link determination from RA PIO... | T (TOPO-4) | CONF | VT-CONF-L3-0424 | planned |
-| EN-L3-425 | NET | MUST | FEAT_DHCP6 | Reconfigure messages MUST be ignored unless Reconfigure Key authentication is supported; baseline does not... | T (TOPO-4) | CONF | VT-CONF-L3-0425 | planned |
+| EN-L3-425 | NET | MUST | FEAT_DHCP6 | DHCPv6 Reconfigure is out of v1 (Project Lead ruling OI-L3-15, 2026-12-04). The client MUST ignore every... | T (TOPO-4) | CONF | VT-CONF-L3-0425 | planned |
+| EN-L3-427 | NET | MUST | FEAT_DHCP6 | The client MUST NOT include the Reconfigure Accept option (OPTION_RECONF_ACCEPT, 20) in any message it... | T (TOPO-4) | CONF | VT-CONF-L3-0427 | planned |
 | EN-L3-426 | NET | MUST | - | When FEAT_DHCP6 is off, NET MUST NOT send or process DHCPv6 messages, IF-06 dhcp_ctl with a v6 mode other... | T (TOPO-4) | CONF | VT-CONF-L3-0426 | planned |
 | EN-L3-450 | NET | MUST | - | The resolver MUST construct standard queries (opcode 0, RD=1, one question, class IN) for A and AAAA, and... | T (TOPO-4) | CONF | VT-CONF-L3-0450 | planned |
 | EN-L3-451 | NET | MUST | - | Each query MUST use a random 16-bit ID and a random UDP source port (allocated via the XPT ephemeral-port... | T (TOPO-4) | CONF | VT-CONF-L3-0451 | planned |
@@ -3631,10 +3770,35 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-L3-460 | NET | MUST | - | The AD bit in responses MUST NOT be reported to applications as validation (not validating). *Ref:* RFC... | T (TOPO-4) | CONF | VT-CONF-L3-0460 | planned |
 | EN-L3-461 | NET | MUST | - | Concurrent outstanding resolver requests MUST be bounded by L3.DNS_INFLIGHT_MAX (default 4); excess... | A, T | STA, CONF | VA-L3-0461, VT-CONF-L3-0461 | planned |
 | EN-L3-462 | NET | SHOULD | - | Identical outstanding questions SHOULD be coalesced into one network query. *Ref:* RFC 5452 §9.3.... | T (TOPO-4) | CONF | VT-CONF-L3-0462 | planned |
+| EN-L3-463 | NET | MAY | FEAT_MDNS | NET MAY provide a minimal mDNS responder and one-shot resolver as specified in this section, only in... | T (TOPO-4) | CONF | VT-CONF-L3-0463 | planned |
+| EN-L3-464 | NET | MUST | FEAT_MDNS | The responder MUST use one NET-internal IF-07 UDP endpoint (owner = NET, bound to UDP 5353 on any address,... | T (TOPO-4) | CONF | VT-CONF-L3-0464 | planned |
+| EN-L3-465 | NET | MUST | FEAT_MDNS | Scope is the local link. Every mDNS message NET sends MUST carry IPv4 TTL 255 or IPv6 hop limit 255 and be... | T (TOPO-4) | CONF | VT-CONF-L3-0465 | planned |
+| EN-L3-466 | NET | MUST | FEAT_MDNS | The responder MUST own one host name, L3.MDNS_HOSTNAME (an LDH label of at most 63 octets, default... | T (TOPO-4) | CONF | VT-CONF-L3-0466 | planned |
+| EN-L3-467 | NET | MUST | FEAT_MDNS | Probing: before using a unique name NET MUST wait a random delay uniform in 0-250 ms, then send three... | T (TOPO-4) | CONF | VT-CONF-L3-0467 | planned |
+| EN-L3-468 | NET | MUST | FEAT_MDNS | Simultaneous probes: when NET is probing and receives a probe query for the same name, it MUST compare the... | T (TOPO-4) | CONF | VT-CONF-L3-0468 | planned |
+| EN-L3-469 | NET | MUST | FEAT_MDNS | Announcing and updating: after probing NET MUST send at least two unsolicited multicast responses 1 s... | T (TOPO-4) | CONF | VT-CONF-L3-0469 | planned |
+| EN-L3-470 | NET | MUST | FEAT_MDNS | Conflict: a received response whose record has the same name, type and class as one of NET's unique... | T (TOPO-4) | CONF | VT-CONF-L3-0470 | planned |
+| EN-L3-471 | NET | MUST | FEAT_MDNS | Responding: NET MUST answer only for records it is authoritative for, only for a query whose question... | T (TOPO-4) | CONF | VT-CONF-L3-0471 | planned |
+| EN-L3-472 | NET | MUST | FEAT_MDNS | Rate limiting is applied per frame. (a) NET MUST NOT multicast a given record on a LIF more often than... | T (TOPO-4) | CONF | VT-CONF-L3-0472 | planned |
+| EN-L3-473 | NET | MUST | FEAT_MDNS | Resolver: with mDNS enabled, an IF-05 resolve whose name ends in .local (case-insensitive, .local.... | T (TOPO-4) | CONF | VT-CONF-L3-0473 | planned |
+| EN-L3-474 | NET | MUST | FEAT_MDNS | Resolver acceptance and results: a response is accepted only if its destination port is the query's source... | T (TOPO-4) | CONF | VT-CONF-L3-0474 | planned |
+| EN-L3-475 | NET | MUST | FEAT_MDNS | mDNS is not enabled together with shared-IP: L3.MDNS_ENABLE = 1 MUST be refused with CFG_CONFLICT while... | T (TOPO-4) | CONF | VT-CONF-L3-0475 | planned |
+| EN-L3-476 | NET | MAY | FEAT_MDNS | NET MAY advertise up to L3.MDNS_SVC_MAX (default 2, 0 disables) DNS-SD service instances configured... | T (TOPO-4) | CONF | VT-CONF-L3-0476 | planned |
+| EN-L3-477 | NET | MUST | FEAT_MDNS | Teardown: on L3.MDNS_ENABLE = 0, LIF down, link down, address removal or quiesce (EN-L3-029) NET MUST send... | T (TOPO-4) | CONF | VT-CONF-L3-0477 | planned |
+| EN-L3-478 | NET | MUST | FEAT_MDNS | Observability: NET MUST keep per-LIF counters MDNS_RX, MDNS_RX_INVALID, MDNS_RX_RATELIMIT, MDNS_TX,... | T (TOPO-4) | CONF | VT-CONF-L3-0478 | planned |
+| EN-L3-479 | NET | MUST | FEAT_MDNS | Bounds: the responder holds at most L3.MDNS_SVC_MAX + 1 record sets, no cache of other hosts' records (the... | T (TOPO-4) | CONF | VT-CONF-L3-0479 | planned |
+| EN-L3-480 | NET | MAY | FEAT_SNTP | NET MAY host an SNTPv4 client (RFC 4330, client mode, unicast only). Without FEAT_SNTP, or with... | T (TOPO-4) | CONF | VT-CONF-L3-0480 | planned |
+| EN-L3-481 | NET | MUST | FEAT_SNTP | The client MUST use only servers configured through MGT (time.sntp_servers, IPv4/IPv6 addresses or names... | T (TOPO-4) | CONF | VT-CONF-L3-0481 | planned |
+| EN-L3-482 | NET | MUST | FEAT_SNTP | Each exchange MUST use a transient NET-internal IF-07 UDP endpoint (the spare internal connection,... | T (TOPO-4) | CONF | VT-CONF-L3-0482 | planned |
+| EN-L3-483 | NET | MUST | FEAT_SNTP | A response MUST be accepted only if: its source address and port equal the server and 123 and its... | T (TOPO-4) | CONF | VT-CONF-L3-0483 | planned |
+| EN-L3-484 | NET | MUST | FEAT_SNTP | Polling: the client MUST NOT send a request to the same server less than 15 s after the previous one under... | T (TOPO-4) | CONF | VT-CONF-L3-0484 | planned |
+| EN-L3-485 | NET | MUST | FEAT_SNTP | Kiss-o'-Death: a response with stratum 0 and the ASCII code RATE makes the client double that server's... | T (TOPO-4) | CONF | VT-CONF-L3-0485 | planned |
+| EN-L3-486 | NET | MUST | FEAT_SNTP | Result and hand-off: for each valid response the client computes the offset and delay with the RFC 4330 §5... | T (TOPO-4) | CONF | VT-CONF-L3-0486 | planned |
+| EN-L3-487 | NET | MUST | FEAT_SNTP | Bounds and observability: at most one exchange is outstanding per device; the client keeps... | T (TOPO-4) | CONF | VT-CONF-L3-0487 | planned |
 | EN-L3-500 | NET | MUST | - | Every NET table and queue MUST be bounded by a parameter in §14, and NET MUST NOT allocate memory beyond... | T, A (TOPO-6) | DEV, FI, PERF | VT-DEV-L3-0500, VT-FI-L3-0500, VT-PERF-L3-0500 | planned (TF-L3-04 resolved; A+T) |
 | EN-L3-501 | NET | MUST | - | Each exhaustion or drop event MUST increment its drop-reason counter (§16.1) and MUST raise an IF-19 evt... | T, A (TOPO-6) | DEV, FI, PERF | VT-DEV-L3-0501, VT-FI-L3-0501, VT-PERF-L3-0501 | planned (TF-L3-06 resolved; event codes 0x2001-0x2008, OI-L3-05 remains) |
 | EN-L3-502 | NET | MUST | - | Receive-path buffer shortage in NET MUST result in drop-and-count of the incoming datagram (drop reason... | T, A (TOPO-6) | DEV, FI, PERF | VT-DEV-L3-0502, VT-FI-L3-0502, VT-PERF-L3-0502 | planned |
-| EN-L3-503 | NET | MUST | - | NET-internal clients (DHCPv4, DHCPv6 when FEAT_DHCP6 is on, DNS, and SNTP when FEAT_SNTP is on) MUST use... | T, A (TOPO-6) | DEV, FI, PERF | VT-DEV-L3-0503, VT-FI-L3-0503, VT-PERF-L3-0503 | planned |
+| EN-L3-503 | NET | MUST | - | NET-internal clients (DHCPv4, DHCPv6 when FEAT_DHCP6 is on, DNS, the mDNS responder when FEAT_MDNS is on,... | T, A (TOPO-6) | DEV, FI, PERF | VT-DEV-L3-0503, VT-FI-L3-0503, VT-PERF-L3-0503 | planned |
 | EN-L3-530 | NET | MUST | - | All random values used by NET (IPv4 ID start values, IPv6 fragment IDs, flow-label key, RFC 7217 secret,... | I, T (TOPO-1) | STA, BLK, SEC | VI-L3-0530, VT-BLK-L3-0530, VT-SEC-L3-0530 | planned (TF-L3-05 resolved; I+BLK+T) |
 | EN-L3-531 | NET | MUST | - | L3 MUST NOT create neighbor entries from unsolicited NA or gratuitous ARP for unknown addresses (limits... | I, T (TOPO-1) | STA, BLK, SEC | VI-L3-0531, VT-BLK-L3-0531, VT-SEC-L3-0531 | planned |
 | EN-L3-532 | NET | MUST | - | ND messages MUST be accepted only with Hop Limit 255 (off-link spoofing defense). *Ref:* RFC 4861 §6.1,... | I, T (TOPO-1) | STA, BLK, SEC | VI-L3-0532, VT-BLK-L3-0532, VT-SEC-L3-0532 | planned |
@@ -3679,6 +3843,9 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-L3-630 | NET | MUST | - | Every change to the derived rule set (§17.8) MUST be applied by building the complete new set in the... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0630, VT-CONF-L3-0630 | planned |
 | EN-L3-661 | NET | MUST | - | A failed or unacknowledged IF-31 commit (bank swap) MUST fail closed (EN-SEC-242): the previous bank... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0661, VT-CONF-L3-0661 | planned |
 | EN-L3-631 | NET | MUST | - | NET MUST compute the number of rule entries required, R = F + P + D + H (§17.8), at every change. If R... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0631, VT-CONF-L3-0631 | planned |
+| EN-L3-664 | NET | MUST | - | Device port-set publication (Project Lead ruling OI-TCP-22, 2026-12-04). NET MUST publish the device-owned... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0664, VT-CONF-L3-0664 | planned |
+| EN-L3-665 | NET | MUST | - | Shared-IP enable gate. NET MUST refuse to enable shared-IP (L3.SHARED_IP = ON, with or without... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0665, VT-CONF-L3-0665 | planned |
+| EN-L3-666 | NET | MUST | - | While shared-IP is on, every change of the device-owned set (an acknowledged claim or release, EN-L3-627,... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0666, VT-CONF-L3-0666 | planned |
 | EN-L3-632 | NET | MUST | - | The rule set programmed into PSW (IF-31) MUST equal the set derived by the table of §17.8 for the active... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0632, VT-CONF-L3-0632 | planned |
 | EN-L3-633 | NET | MUST | - | Mode keys, host-port reservations, the device ephemeral range and any steering or ownership change MUST be... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0633, VT-CONF-L3-0633 | planned |
 | EN-L3-634 | NET | MUST | - | NET MUST NOT disclose device-stack state to the host path: neighbor, route, destination and connection... | T (TOPO-1) | BLK, CONF | VT-BLK-L3-0634, VT-CONF-L3-0634 | planned |
@@ -3742,7 +3909,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-TCP-073 | XPT | MUST | - | SYN-ACK retransmission from the SYN cache MUST follow the RTO initial value and backoff (§10.1) up to... | T (TOPO-1) | CONF, DEV | VT-CONF-TCP-0073, VT-DEV-TCP-0073 | planned |
 | EN-TCP-075 | XPT | MUST | - | A completed passive connection MUST be placed in its listener's accept queue (bounded by the listener's... | A, T | STA, CONF | VA-TCP-0075, VT-CONF-TCP-0075 | planned |
 | EN-TCP-080 | XPT | MUST | - | Ephemeral ports for TCP active opens MUST be selected by RFC 6056 Algorithm 4 with secrets from SEC; UDP... | T (TOPO-1) | CONF, DEV | VT-CONF-TCP-0080, VT-DEV-TCP-0080 | planned |
-| EN-TCP-081 | XPT | MUST | - | The ephemeral range MUST be configurable; default 49152-65535. (RFC 6056 recommends 1024-65535 for more... | T (TOPO-1) | CONF, DEV | VT-CONF-TCP-0081, VT-DEV-TCP-0081 | planned |
+| EN-TCP-081 | XPT | MUST | - | The ephemeral range MUST be configurable through the MGT keys tcp.ephemeral_low/tcp.ephemeral_high (class... | T (TOPO-1) | CONF, DEV | VT-CONF-TCP-0081, VT-DEV-TCP-0081 | planned |
 | EN-TCP-082 | XPT | MUST | - | Exhaustion MUST return ST_XPT_ADDR_NOT_AVAIL to the opener and increment a counter; it MUST NOT reuse a... | T (TOPO-1) | CONF, DEV | VT-CONF-TCP-0082, VT-DEV-TCP-0082 | planned |
 | EN-TCP-100 | XPT | MUST | - | The TCP engine MUST implement every transition of the table in §5.2, and no others. *Ref:* RFC 9293... | T (TOPO-1) | CONF | VT-CONF-TCP-0100 | planned |
 | EN-TCP-101 | XPT | MUST | - | Simultaneous open (row 13) and simultaneous close (row 32 -> CLOSING) MUST be supported. *Ref:* RFC 9293... | T (TOPO-1) | CONF | VT-CONF-TCP-0101 | planned |
@@ -3772,6 +3939,8 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-TCP-186 | XPT | MUST | - | TS.Recent and TSecr MUST be maintained per RFC 7323 §4.3, and PAWS MUST be applied per §5.3, including the... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0186, VT-IOP-TCP-0186 | planned |
 | EN-TCP-187 | XPT | MUST | - | Option sets MUST be configurable per socket (WS, SACK, TS can each be disabled) for interoperability... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0187, VT-IOP-TCP-0187 | planned |
 | EN-TCP-188 | XPT | MAY | - | ECN MAY be negotiated per RFC 3168 (TCP.ECN = OFF / PASSIVE (default: accept if peer requests) / ON).... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0188, VT-IOP-TCP-0188 | planned |
+| EN-TCP-189 | XPT | MUST | - | MPTCP is out of v1 (Project Lead ruling OI-TCP-14, 2026-12-04). XPT MUST NOT offer or send MPTCP: no... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0189, VT-IOP-TCP-0189 | planned |
+| EN-TCP-190 | XPT | MUST | - | A received MPTCP option (kind 30), whether MP_CAPABLE on a SYN or SYN-ACK, MP_JOIN on a SYN, or any... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0190, VT-IOP-TCP-0190 | planned |
 | EN-TCP-205 | XPT | MUST | - | Buffer accounting MUST charge each connection for the PBM cell bytes it holds (cell occupancy, CELL_SIZE... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0205, VT-IOP-TCP-0205 | planned |
 | EN-TCP-206 | XPT | MUST | - | XPT MUST reserve TCP.SNDBUF_MIN + TCP.RCVBUF_MIN (in cells) in the SOCK pool when a TCP connection or UDP... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0206, VT-IOP-TCP-0206 | planned |
 | EN-TCP-207 | XPT | MUST | - | Each connection's send and receive occupancy (cells held, EN-TCP-205) MUST NOT exceed its cap... | T (TOPO-1) | CONF, IOP | VT-CONF-TCP-0207, VT-IOP-TCP-0207 | planned |
@@ -3814,7 +3983,7 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-TCP-297 | XPT | SHOULD | - | Spurious retransmission detection SHOULD be implemented using DSACK and timestamps, and SHOULD undo the... | T (TOPO-3) | CONF, FI | VT-CONF-TCP-0297, VT-FI-TCP-0297 | planned |
 | EN-TCP-330 | XPT | MUST | - | XPT MUST implement NewReno (RFC 5681 + RFC 6582), selectable per connection; the default TCP.CC_DEFAULT... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0330, VT-PERF-TCP-0330 | planned |
 | EN-TCP-331 | XPT | MUST | - | The hardware/firmware split above MUST NOT change observable sending behavior beyond one TCP.CC_FW_PERIOD... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0331, VT-PERF-TCP-0331 | planned |
-| EN-TCP-332 | XPT | SHOULD | - | Alternatives (e.g. BBR, which has no RFC) MAY be added later as additional cc_algo values without changing... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0332, VT-PERF-TCP-0332 | planned |
+| EN-TCP-332 | XPT | MUST | - | BBR (which has no RFC) and every congestion-control algorithm other than NewReno (EN-TCP-330) and, under... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0332, VT-PERF-TCP-0332 | planned |
 | EN-TCP-335 | XPT | MUST | - | Initial window: IW = min(10*SMSS, max(2*SMSS, 14600)) (TCP.IW_SEGS = 10, configurable down to the RFC 5681... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0335, VT-PERF-TCP-0335 | planned |
 | EN-TCP-336 | XPT | MUST | - | Slow start MUST increase cwnd by min(N, SMSS) per ACK, where N is bytes newly acknowledged (appropriate... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0336, VT-PERF-TCP-0336 | planned |
 | EN-TCP-337 | XPT | MUST | - | On RTO, ssthresh MUST be set by the algorithm's decrease rule (NewReno: max(FlightSize/2, 2*SMSS)) unless... | T (TOPO-3) | CONF, PERF | VT-CONF-TCP-0337, VT-PERF-TCP-0337 | planned |
@@ -3895,9 +4064,13 @@ Placeholder rows for modules that have not landed (OI-VER-01). Each is traced wh
 | EN-TCP-582 | XPT | MUST | - | XPT MUST release a claim only when no listener, bound UDP endpoint, connection (any state), SYN-cache... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0582, VT-CONF-TCP-0582 | planned |
 | EN-TCP-583 | XPT | MUST | - | With L3.SHARED_IP = ON, a TCP segment or UDP datagram delivered to XPT whose destination port is not... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0583, VT-CONF-TCP-0583 | planned |
 | EN-TCP-584 | XPT | MUST | - | With L3.SHARED_IP = ON an explicit bind or listen on a host-reserved port (EN-L3-628) MUST fail with... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0584, VT-CONF-TCP-0584 | planned |
-| EN-TCP-585 | XPT | MUST | - | The device ephemeral range is the MGT keys tcp.ephemeral_low/tcp.ephemeral_high (default 49152-65535,... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0585, VT-CONF-TCP-0585 | planned |
+| EN-TCP-585 | XPT | MUST | - | The device ephemeral range is the MGT keys tcp.ephemeral_low/tcp.ephemeral_high (0 = unset: the mode... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0585, VT-CONF-TCP-0585 | planned |
 | EN-TCP-586 | XPT | MUST | - | Ephemeral selection (RFC 6056 Algorithm 4 for TCP, Algorithm 1 or 2 for unconnected UDP, EN-TCP-080) MUST... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0586, VT-CONF-TCP-0586 | planned |
 | EN-TCP-587 | XPT | MUST | - | With L3.SHARED_IP = ON the IF-07 operations that need a claim (EN-TCP-581) complete when NET acknowledges... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0587, VT-CONF-TCP-0587 | planned |
+| EN-TCP-596 | XPT | MUST | - | Mode default of the device ephemeral range (Project Lead ruling OI-TCP-22, 2026-12-04). With L3.SHARED_IP... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0596, VT-CONF-TCP-0596 | planned |
+| EN-TCP-597 | XPT | MUST | - | Port-set contribution and gate. XPT MUST supply to NET the device-owned ports it claims (EN-TCP-581) and... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0597, VT-CONF-TCP-0597 | planned |
+| EN-TCP-598 | XPT | MUST | - | Overlap refusal. When the host reports an overlap (EN-L3-665: a host OS ephemeral range or a host socket... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0598, VT-CONF-TCP-0598 | planned |
+| EN-TCP-599 | XPT | MUST | - | The host-driver duties of the port-set handshake (read NET_PORTS, reserve the device range and ports in... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0599, VT-CONF-TCP-0599 | planned |
 | EN-TCP-588 | XPT | MUST | - | XPT MUST count and expose through IF-18 NOT_OURS, EPHEM_HOST_CONFLICT, CLAIM_CONFLICT and CLAIM_LIMIT, and... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0588, VT-CONF-TCP-0588 | planned |
 | EN-TCP-589 | XPT | MUST | - | XPT MUST NOT read or write host-path frames or structures, XPT secrets and values derived from them (ISN,... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0589, VT-CONF-TCP-0589 | planned |
 | EN-TCP-590 | XPT | SHOULD | - | Each XPT-local drop-reason code of §17.1 SHOULD map to exactly one device-wide code of REG 40 Table 4.7 as... | T (TOPO-1) | BLK, CONF | VT-BLK-TCP-0590, VT-CONF-TCP-0590 | planned |
@@ -4144,7 +4317,7 @@ Retired (not untraced):
 | EN-SEC-160 | system | MUST | - | BL2 MUST verify main firmware, the CRY microcode and the key manifests only under the owner authority... | I | STA | VI-SEC-0160 | planned |
 | EN-SEC-161 | system | MUST | - | A transfer window MUST open only by SEC_OWNER_UNLOCK (REG 40 v0.4 opcode 0x30, privilege FW, EN-SEC-230)... | I | STA | VI-SEC-0161 | planned |
 | EN-SEC-162 | system | MUST | - | SEC_OWNER_CLAIM (REG 40 v0.4 opcode 0x31, privilege FW, mailbox only) is accepted only while... | I | STA | VI-SEC-0162 | planned |
-| EN-SEC-163 | system | MUST | - | Wipe-on-transfer is mandatory: a successful SEC_OWNER_CLAIM (and an owner-reset strap event, EN-SEC-174)... | I | STA | VI-SEC-0163 | planned |
+| EN-SEC-163 | system | MUST | - | Wipe-on-transfer is mandatory: a successful SEC_OWNER_CLAIM (and an owner-reset strap event, EN-SEC-174)... | I | STA | VI-SEC-0163, VT-SEC-VER-0135, VT-FI-VER-0135 | planned (EN-VER-135; power-loss end state blocked-spec, OI-VER-36) |
 | EN-SEC-164 | system | MUST | - | Anti-rollback and transfer: the creator and owner SVN counters (Section 8.4) are never decreased or reset... | I | STA | VI-SEC-0164 | planned |
 | EN-SEC-165 | system | MUST | - | Every ownership state change MUST be visible: REG SEC_STATUS.OWNER_STATE (REG 40 v0.4), an IF-19 event... | I | STA | VI-SEC-0165 | planned |
 | EN-SEC-166 | system | MUST | - | The OTP controller MUST enforce per-region access rules in hardware: HUK region readable only by the KEY... | I | STA | VI-SEC-0166 | planned |
@@ -4152,7 +4325,7 @@ Retired (not untraced):
 | EN-SEC-174 | system | MAY | - | A board MAY implement an owner-reset strap (sampled once at reset, with debounce) that recovers from a... | I | STA | VI-SEC-0174 | planned |
 | EN-SEC-230 | system | MUST | - | Privilege and state gates for the REG 40 v0.4 ownership and test-mode opcodes (answers OI-REG-25):... | I | STA | VI-SEC-0230 | planned |
 | EN-SEC-231 | system | MUST | - | Ownership and test-mode tokens MUST be hybrid, consistent with the boot chain (EN-SEC-061, 198): every... | I | STA | VI-SEC-0231 | planned |
-| EN-SEC-168 | system | MUST | FEAT_PQ_SIG | Every boot and firmware image (BL2, main firmware, CRY microcode, recovery) MUST carry a hybrid signature... | T, I | DEV, SEC, BLK, FI, STA | VT-DEV-SEC-0168, VT-SEC-SEC-0168, VT-BLK-SEC-0168, VT-FI-SEC-0168, VI-SEC-0168, VT-DEV-VER-0129, VT-SEC-VER-0129, VT-BLK-VER-0129, VT-FI-VER-0129 | planned (EN-VER-129, SV-42; ARCH v0.13 pending, OI-VER-34) |
+| EN-SEC-168 | system | MUST | FEAT_PQ_SIG | Every boot and firmware image (BL2, main firmware, CRY microcode, recovery) MUST carry a hybrid signature... | T, I | DEV, SEC, BLK, FI, STA | VT-DEV-SEC-0168, VT-SEC-SEC-0168, VT-BLK-SEC-0168, VT-FI-SEC-0168, VI-SEC-0168, VT-DEV-VER-0129, VT-SEC-VER-0129, VT-BLK-VER-0129, VT-FI-VER-0129 | planned (EN-VER-129, EN-VER-134 per stage, SV-42; EN-ARCH-024) |
 | EN-SEC-169 | system | MAY | - | LMS (SP 800-208) in SROM is not used in v1: hybrid ML-DSA-65 is required at every stage, including SROM,... | I | STA | VI-SEC-0169 | planned |
 | EN-SEC-203 | system | MUST | - | ML-DSA-65 signature verification MUST be implemented in the CRY/PKA hardware (or in a CRY mask ROM) and... | I | STA | VI-SEC-0203 | planned |
 | EN-SEC-070 | BOOT | MUST | - | Lifecycle state MUST be encoded in OTP such that transitions are one-way (forward only) and any... | T | PSI, SEC | VT-PSI-SEC-0070, VT-SEC-SEC-0070 | planned |
@@ -4455,10 +4628,10 @@ Retired (not untraced):
 | EN-SCE-018 | SCE | MUST | - | A DONTWAIT SOCK_CONNECT MUST complete with IN_PROGRESS and later produce exactly one of SOCK_CONNECTED or... | T | BLK, DEV, HDRV | VT-BLK-SCE-0018, VT-DEV-SCE-0018, VT-HDRV-SCE-0018 | planned |
 | EN-SCE-049 | SCE | MUST | - | SCE MUST set owner_ctx to the full socket handle (CLASS/GEN/INDEX) in every IF-07 open and udp_open it... | T | BLK, DEV, HDRV | VT-BLK-SCE-0049, VT-DEV-SCE-0049, VT-HDRV-SCE-0049 | planned |
 | EN-SCE-050 | SCE | MUST | - | SCE MUST map SO_REUSEADDR to IF-07 open / udp_open flag bit2 REUSEADDR and leave enforcement to XPT; its... | T | BLK, DEV, HDRV | VT-BLK-SCE-0050, VT-DEV-SCE-0050, VT-HDRV-SCE-0050 | planned |
-| EN-SCE-051 | SCE | MUST | - | SCE MUST pass an empty early_data in every IF-07 open in v1 (0-RTT is not in v1, TLS EN-TLS-070, and... | T | BLK, DEV, HDRV | VT-BLK-SCE-0051, VT-DEV-SCE-0051, VT-HDRV-SCE-0051 | planned |
+| EN-SCE-051 | SCE | MUST | - | SCE never requests TCP Fast Open in v1 (no API exposure): SCE MUST pass an empty early_data and MUST NOT... | T | BLK, DEV, HDRV | VT-BLK-SCE-0051, VT-DEV-SCE-0051, VT-HDRV-SCE-0051 | planned |
 | EN-SCE-019 | SCE | MUST | - | SCE MUST re-evaluate a socket's RMASK whenever an input that affects it changes (IF-07... | T | BLK, DEV, HDRV | VT-BLK-SCE-0019, VT-DEV-SCE-0019, VT-HDRV-SCE-0019 | planned |
 | EN-SCE-020 | SCE | MUST | - | SCE MUST post completion events (SOCK_CONNECTED, SOCK_ERROR, SOCK_TLS_TICKET, SOCK_ZC_RX) regardless of... | T | BLK, HDRV | VT-BLK-SCE-0020, VT-HDRV-SCE-0020 | planned |
-| EN-SCE-021 | SCE | MUST | - | Event RESULT fields MUST carry the values defined in REG 40 Table 12.3, read at the time the event is posted. | T | BLK, HDRV | VT-BLK-SCE-0021, VT-HDRV-SCE-0021 | planned |
+| EN-SCE-021 | SCE | MUST | - | Event RESULT fields MUST carry the values defined in REG 40 Table 12.3, read at the time the event is... | T | BLK, HDRV | VT-BLK-SCE-0021, VT-HDRV-SCE-0021 | planned |
 | EN-SCE-022 | SCE | MUST | - | SCE MUST forward a socket's SEND data to XPT/TLS strictly in SQE order and MUST NOT start passing data of... | T | BLK, HDRV | VT-BLK-SCE-0022, VT-HDRV-SCE-0022 | planned |
 | EN-SCE-023 | SCE | MUST | - | SCE MUST NOT grant HIF more TX credit for a socket than the send space XPT/TLS has reported for it (ARCH... | T | BLK, HDRV | VT-BLK-SCE-0023, VT-HDRV-SCE-0023 | planned |
 | EN-SCE-024 | SCE | MUST | - | DGRAM SEND/SENDTO MUST be passed to IF-07 udp_sendto as one BufChain per datagram, with TOS/TTL from the... | T | BLK, HDRV | VT-BLK-SCE-0024, VT-HDRV-SCE-0024 | planned |
@@ -4467,25 +4640,28 @@ Retired (not untraced):
 | EN-SCE-027 | SCE | MUST | - | UDP datagrams arriving when the socket's receive queue (SO_RCVBUF) is full MUST be dropped and counted by... | T | BLK, HDRV | VT-BLK-SCE-0027, VT-HDRV-SCE-0027 | planned |
 | EN-SCE-029 | SCE | MUST | - | SCE MUST complete SOCK_SETOPT/SOCK_GETOPT for an unknown level/option, a get-only option on set, or a... | T | BLK, HDRV | VT-BLK-SCE-0029, VT-HDRV-SCE-0029 | planned |
 | EN-SCE-030 | SCE | MUST | - | An accepted socket MUST inherit all options of its listening socket that are in effect when the connection... | T | BLK, HDRV | VT-BLK-SCE-0030, VT-HDRV-SCE-0030 | planned |
-| EN-SCE-031 | SCE | MUST | - | SOCK_GETOPT MUST return the effective value in use (after clamping), not the value requested. | T | BLK, HDRV | VT-BLK-SCE-0031, VT-HDRV-SCE-0031 | planned |
+| EN-SCE-031 | SCE | MUST | - | SOCK_GETOPT MUST return the effective value in use (after clamping), not the value requested. *Verify:* T... | T | BLK, HDRV | VT-BLK-SCE-0031, VT-HDRV-SCE-0031 | planned |
 | EN-SCE-032 | SCE | MUST | - | SCE MUST refuse to start a client handshake with TLS_VERIFY_MODE = NONE unless MGT policy... | T | BLK, HDRV | VT-BLK-SCE-0032, VT-HDRV-SCE-0032 | planned |
 | EN-SCE-033 | SCE | MUST | - | SCE MUST pass credential, trust-store and PSK ids to TLS unchanged and MUST NOT access key material (ARCH... | T | BLK, HDRV | VT-BLK-SCE-0033, VT-HDRV-SCE-0033 | planned |
 | EN-SCE-034 | SCE | MUST | - | On a socket with flags.TLS = 1 and TLS_AUTO_HS = 0, SCE MUST reject TLS_HANDSHAKE with INVALID_STATE while... | T | BLK, HDRV | VT-BLK-SCE-0034, VT-HDRV-SCE-0034 | planned |
 | EN-SCE-035 | SCE | MUST | - | Using an expired or evicted SESSION for resumption MUST NOT fail the connection: TLS falls back to a full... | T | BLK, HDRV | VT-BLK-SCE-0035, VT-HDRV-SCE-0035 | planned |
-| EN-SCE-036 | SCE | MUST | - | SESSION objects MUST be freed on R2 and R3 and MUST NOT be persisted. | T | BLK, HDRV | VT-BLK-SCE-0036, VT-HDRV-SCE-0036 | planned |
+| EN-SCE-036 | SCE | MUST | - | SESSION objects MUST be freed on R2 and R3 and MUST NOT be persisted. *Verify:* T at BLK: R2 and R3 free... | T | BLK, HDRV | VT-BLK-SCE-0036, VT-HDRV-SCE-0036 | planned |
 | EN-SCE-037 | SCE | MUST | - | When IF-08 reports a TLS 30 Section 13.1 code, SCE MUST return status 0x0400 + code rather than the... | T | HDRV, CONF, SEC | VT-HDRV-SCE-0037, VT-CONF-SCE-0037, VT-SEC-SCE-0037 | planned |
 | EN-SCE-038 | SCE | MUST | - | SCE MUST NOT expose any IFC Status value directly in a CQE (EN-IFC-015). The host error (errno-style)... | T | BLK, DEV, HDRV | VT-BLK-SCE-0038, VT-DEV-SCE-0038, VT-HDRV-SCE-0038 | planned |
 | EN-SCE-039 | SCE | MUST | - | An asynchronous connection failure (reset, user timeout, fatal TLS alert, poisoned data, truncation) MUST... | T | BLK, DEV, HDRV | VT-BLK-SCE-0039, VT-DEV-SCE-0039, VT-HDRV-SCE-0039 | planned |
 | EN-SCE-040 | SCE | MUST | - | so_error MUST be cleared by SOCK_GETOPT(SO_ERROR) or by the first data-path command that returns it after... | T | BLK, DEV, HDRV | VT-BLK-SCE-0040, VT-DEV-SCE-0040, VT-HDRV-SCE-0040 | planned |
 | EN-SCE-041 | SCE | MUST | - | Data already received before a reset MUST NOT be delivered after the reset is reported (RFC 9293 semantics... | T | BLK, DEV, HDRV | VT-BLK-SCE-0041, VT-DEV-SCE-0041, VT-HDRV-SCE-0041 | planned |
 | EN-SCE-042 | SCE | MUST | - | On R2, SCE MUST reach its idle state (no outstanding IF-05/07/08 ops, all BufChains released, all entries... | T | BLK, DEV, HDRV | VT-BLK-SCE-0042, VT-DEV-SCE-0042, VT-HDRV-SCE-0042 | planned |
-| EN-SCE-043 | SCE | MUST | - | Across R2, SCE MUST keep each entry's generation so that no handle issued before R2 is valid after it. | T | BLK, DEV, HDRV | VT-BLK-SCE-0043, VT-DEV-SCE-0043, VT-HDRV-SCE-0043 | planned |
+| EN-SCE-043 | SCE | MUST | - | Across R2, SCE MUST keep each entry's generation so that no handle issued before R2 is valid after it.... | T | BLK, DEV, HDRV | VT-BLK-SCE-0043, VT-DEV-SCE-0043, VT-HDRV-SCE-0043 | planned |
 | EN-SCE-044 | SCE | MUST | - | SCE MUST report every interface protocol violation it detects on IF-19 with the interface id (EN-IFC-014)... | T | BLK, DEV, HDRV | VT-BLK-SCE-0044, VT-DEV-SCE-0044, VT-HDRV-SCE-0044 | planned |
 | EN-SCE-045 | SCE | MUST | - | SCE trace records on IF-20 MUST contain only handles, opcodes, lengths, status and timestamps, never... | T | BLK, DEV, HDRV | VT-BLK-SCE-0045, VT-DEV-SCE-0045, VT-HDRV-SCE-0045 | planned |
 | EN-SCE-046 | SCE | MUST | - | SCE MUST provide the SCE_SOCKETS snapshot with the layout above, each record taken atomically for its... | T | BLK, DEV, HDRV | VT-BLK-SCE-0046, VT-DEV-SCE-0046, VT-HDRV-SCE-0046 | planned |
 | EN-SCE-047 | SCE | MUST | - | SCE MUST account every PBM cell it holds per socket (offset 40 above) and per pool through IF-16 owner... | T | BLK, DEV, HDRV | VT-BLK-SCE-0047, VT-DEV-SCE-0047, VT-HDRV-SCE-0047 | planned |
 | EN-SCE-048 | SCE | MUST | - | Every event SCE drops because of event-CQ overflow MUST be counted under drop reason 50 SCE_EVENT (REG 40... | T | BLK, DEV, HDRV | VT-BLK-SCE-0048, VT-DEV-SCE-0048, VT-HDRV-SCE-0048 | planned |
 | EN-SCE-052 | SCE | MUST | - | SCE MUST use at most 4 IF-17 timers in every build and MUST NOT allocate a timer per socket or per... | T | BLK, DEV, HDRV | VT-BLK-SCE-0052, VT-DEV-SCE-0052, VT-HDRV-SCE-0052 | planned |
+| EN-SCE-053 | SCE | MUST | - | SCE MUST implement IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP on DGRAM... | T | BLK, DEV, HDRV | VT-BLK-SCE-0053, VT-DEV-SCE-0053, VT-HDRV-SCE-0053 | planned |
+| EN-SCE-054 | SCE | MUST | - | SCE MUST map the IF-05 v0.3 DnsOutcome to REG statuses before the generic IF-05 rows of Section 8.1: OK to... | T | BLK, DEV, HDRV | VT-BLK-SCE-0054, VT-DEV-SCE-0054, VT-HDRV-SCE-0054 | planned |
+| EN-SCE-055 | SCE | MUST | - | SCE MUST build TlsConfig with the IF-08 v0.2 fields resume_ref (from the SESSION handle), psk_id... | T | BLK, DEV, HDRV | VT-BLK-SCE-0055, VT-DEV-SCE-0055, VT-HDRV-SCE-0055 | planned |
 
 Retired (not untraced):
 - `EN-SCE-028` [DELETED] 0-RTT is not in v1 (TLS 30 EN-TLS-070); RECV RESULT1 bit 2 is reserved (REG 4...
@@ -4500,12 +4676,14 @@ Retired (not untraced):
 | EN-API-004 | API | MUST | - | The socket API semantics (results, errors, ordering) MUST be identical on all transports; only performance... | T, I | HDRV, DEV | VT-HDRV-API-0004, VT-DEV-API-0004 | planned |
 | EN-API-005 | API | MUST | - | A transport MUST implement every op of EnTransport except dma_* (required only when caps.dma = 1),... | T, I | HDRV, DEV | VT-HDRV-API-0005, VT-DEV-API-0005 | planned |
 | EN-API-006 | API | MUST | - | The SPI/QSPI transport MUST retry a register read that fails its CRC at least twice before returning... | T, I | HDRV, DEV | VT-HDRV-API-0006, VT-DEV-API-0006 | planned |
-| EN-API-007 | API | MUST | - | The driver core MUST place all rings and buffers in DEV location when caps.dma = 0 (SPI/QSPI) and SHOULD... | T, I | HDRV, DEV | VT-HDRV-API-0007, VT-DEV-API-0007 | planned |
+| EN-API-007 | API | MUST | - | The driver core MUST place all rings and buffers in DEV location when caps.dma = 0 (SPI/QSPI). *Ref:* REG... | T, I | HDRV, DEV | VT-HDRV-API-0007, VT-DEV-API-0007 | planned |
+| EN-API-047 | API | SHOULD | - | The driver core SHOULD place all rings and buffers in HOST location when caps.dma = 1. *Ref:* REG 40... | T, I | HDRV, DEV | VT-HDRV-API-0047, VT-DEV-API-0047 | planned |
 | EN-API-008 | API | MUST | - | A blocking call MUST return no later than its timeout plus the device's class I bound plus 100 ms of... | T, I | HDRV, DEV | VT-HDRV-API-0008, VT-DEV-API-0008 | planned |
 | EN-API-009 | API | MUST | - | A non-blocking call MUST NOT wait for network events; it MAY wait for the device's class I completion of... | T, I | HDRV, DEV | VT-HDRV-API-0009, VT-DEV-API-0009 | planned |
 | EN-API-010 | API | MUST | - | For every successfully submitted async operation the library MUST invoke the callback exactly once,... | T, I | HDRV, DEV | VT-HDRV-API-0010, VT-DEV-API-0010 | planned |
 | EN-API-011 | API | MUST | - | Completion callbacks MUST be invoked only from en_dispatch (called by the application) or from the... | T, I | HDRV, DEV | VT-HDRV-API-0011, VT-DEV-API-0011 | planned |
 | EN-API-012 | API | MUST | - | en_op_cancel MUST return EN_EALREADY if the operation already completed (the callback has run or is... | T, I | HDRV, DEV | VT-HDRV-API-0012, VT-DEV-API-0012 | planned |
+| EN-API-056 | API | MAY | - | The library MAY satisfy a non-blocking en_recv/en_send locally with EN_EAGAIN when its cached readiness... | T, I | HDRV, DEV | VT-HDRV-API-0056, VT-DEV-API-0056 | planned |
 | EN-API-013 | API | MUST | - | en_dev_open MUST fail with EN_EVERSION if SPEC_VER.MAJOR differs from the major version the library... | T, I | HDRV, DEV | VT-HDRV-API-0013, VT-DEV-API-0013 | planned |
 | EN-API-014 | API | MUST | - | The library MUST take every capacity limit (N_SOCKETS, N_TLS_SESSIONS, N_HQ, queue sizes, CAP4.MDTS_LOG2,... | T, I | HDRV, DEV | VT-HDRV-API-0014, VT-DEV-API-0014 | planned |
 | EN-API-015 | API | MUST | - | On SPI/QSPI en_isr MUST NOT perform any transport operation; on PCIe it MUST perform at most two register... | T, I | HDRV, DEV | VT-HDRV-API-0015, VT-DEV-API-0015 | planned |
@@ -4520,25 +4698,32 @@ Retired (not untraced):
 | EN-API-024 | API | MUST | - | en_cred_set_put, en_trust_anchor_add, en_crl_add, en_ocsp_staple_put and en_psk_put MUST each be executed... | T, I | HDRV, DEV | VT-HDRV-API-0024, VT-DEV-API-0024 | planned |
 | EN-API-025 | API | MUST | - | The library MUST NOT keep a copy of PSK or key bytes passed to en_psk_put / en_key_import_wrapped after... | T, I | HDRV, DEV | VT-HDRV-API-0025, VT-DEV-API-0025 | planned |
 | EN-API-026 | API | MUST | - | en_fw_update MUST implement the host flow of MGT 42 Section 10 (FWUP_BEGIN, FWUP_DATA chunks no larger... | T, I | HDRV, DEV | VT-HDRV-API-0026, VT-DEV-API-0026 | planned |
+| EN-API-048 | API | MUST | - | en_link_get, en_link_set, en_phy_mdio and en_phy_ctrl MUST pass the operation to the device unchanged as... | T, I | HDRV, DEV | VT-HDRV-API-0048, VT-DEV-API-0048 | planned |
+| EN-API-051 | API | MUST | - | The library MUST pass IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP to the... | T, I | HDRV, DEV | VT-HDRV-API-0051, VT-DEV-API-0051 | planned |
 | EN-API-027 | API | MUST | - | The library MUST handle every option marked L locally without a device command, MUST pass every option... | T, I | HDRV, DEV | VT-HDRV-API-0027, VT-DEV-API-0027 | planned |
 | EN-API-028 | API | MUST | - | A send completion (return of a blocking or non-blocking en_send, or its async callback) MUST occur only... | T, I | HDRV, DEV | VT-HDRV-API-0028, VT-DEV-API-0028 | planned |
 | EN-API-029 | API | MUST | - | On SPI/QSPI the library MUST hold the window lock for the whole sequence "write DMW_BASE, access WIN" so... | T, I | HDRV, DEV | VT-HDRV-API-0029, VT-DEV-API-0029 | planned |
 | EN-API-030 | API | MUST | - | In v1 en_socket with EN_SOCK_ZC_RX MUST fail with EN_EOPNOTSUPP unless CAP_FEAT.FEAT_ZCOPY = 1 (which a v1... | T, I | HDRV, DEV | VT-HDRV-API-0030, VT-DEV-API-0030 | planned |
 | EN-API-031 | API | MUST | - | The library MUST translate every REG status to EnErr exactly as in the table of this section, and every... | T, I | HDRV, DEV | VT-HDRV-API-0031, VT-DEV-API-0031 | planned |
 | EN-API-032 | API | MUST | - | For EN_ETLS, EN_ECRED, EN_EFW and EN_ECFG the library MUST make the device status and RESULT1/RESULT2... | T, I | HDRV, DEV | VT-HDRV-API-0032, VT-DEV-API-0032 | planned |
+| EN-API-053 | API | MUST | - | The library MUST map each EnErr value to the native error of the same name 1:1 in any POSIX compatibility... | T, I | HDRV, DEV | VT-HDRV-API-0053, VT-DEV-API-0053 | planned |
+| EN-API-054 | API | MUST | - | A socket with index i MUST use I/O pair 1 + (i mod io_queues) for its whole life, where io_queues is the... | T, I | HDRV, DEV | VT-HDRV-API-0054, VT-DEV-API-0054 | planned |
 | EN-API-033 | API | MUST | - | The library MUST submit every command for a given socket on the same SQ for the life of the socket, so... | T, I | HDRV, DEV | VT-HDRV-API-0033, VT-DEV-API-0033 | planned |
 | EN-API-034 | API | MUST | - | The library MUST keep at most one mailbox command outstanding, protected by a lock in RTOS mode, and MUST... | T, I | HDRV, DEV | VT-HDRV-API-0034, VT-DEV-API-0034 | planned |
 | EN-API-035 | API | MUST | - | The library MUST NOT submit to an SQ more commands than leave room in its CQ for their completions plus... | T, I | HDRV, DEV | VT-HDRV-API-0035, VT-DEV-API-0035 | planned |
 | EN-API-036 | API | MUST | - | In RTOS mode every API function MUST be safe to call concurrently from different tasks, including... | T, I | HDRV, DEV | VT-HDRV-API-0036, VT-DEV-API-0036 | planned |
 | EN-API-037 | API | MUST | - | A blocking function called from a completion callback MUST return EN_EDEADLK immediately without... | T, I | HDRV, DEV | VT-HDRV-API-0037, VT-DEV-API-0037 | planned |
-| EN-API-038 | API | MUST | - | The library MUST NOT hold an internal lock while invoking an application callback. | T, I | HDRV, DEV | VT-HDRV-API-0038, VT-DEV-API-0038 | planned |
+| EN-API-038 | API | MUST | - | The library MUST NOT hold an internal lock while invoking an application callback. *Verify:* T at HDRV... | T, I | HDRV, DEV | VT-HDRV-API-0038, VT-DEV-API-0038 | planned |
 | EN-API-039 | API | MUST | - | The driver MUST read a CQE's PHASE byte before any other byte of the CQE and MUST treat the CQE as valid... | T, I | HDRV, DEV | VT-HDRV-API-0039, VT-DEV-API-0039 | planned |
 | EN-API-040 | API | MUST | - | The driver MUST complete an outstanding operation only from its matching CQE (SQ_ID and CMD_ID), and MUST... | T, I | HDRV, DEV | VT-HDRV-API-0040, VT-DEV-API-0040 | planned |
 | EN-API-041 | API | MUST | - | After en_dev_open returns, the library MUST NOT allocate memory (all state comes from the arena or the... | T, I | HDRV, DEV | VT-HDRV-API-0041, VT-DEV-API-0041 | planned |
+| EN-API-055 | API | MUST | - | The library build for the reference MCU MUST stay within the budgets of this table (code, static RAM,... | T, I | HDRV, DEV | VT-HDRV-API-0055, VT-DEV-API-0055 | planned |
 | EN-API-042 | API | MUST | - | After a device reset or fault the library MUST complete every outstanding operation exactly once with... | T, I | HDRV, DEV | VT-HDRV-API-0042, VT-DEV-API-0042 | planned |
 | EN-API-043 | API | MUST | - | When the host watchdog is enabled (MGT 42 Section 7), the library MUST write HOST_HEARTBEAT at least every... | T, I | HDRV, DEV | VT-HDRV-API-0043, VT-DEV-API-0043 | planned |
 | EN-API-044 | API | MUST | - | The library MUST range-check every length, index and handle read from the device (CQE fields, IDENTIFY... | T, I | HDRV, DEV | VT-HDRV-API-0044, VT-DEV-API-0044 | planned |
 | EN-API-045 | API | MUST | - | A library acting as DO MUST notify the packet driver (QUIESCE) and wait for its acknowledgement, bounded... | T, I | HDRV, DEV | VT-HDRV-API-0045, VT-DEV-API-0045 | planned |
+| EN-API-049 | API | MUST | FEAT_SHARED_MAC | A library acting as DO MUST send L2_ADMIN_SET for SHARED_MAC (parameter 11) or MGT key 0x0B10 only when... | T, I | HDRV, DEV | VT-HDRV-API-0049, VT-DEV-API-0049 | planned |
+| EN-API-050 | API | MUST | FEAT_L2PT | A library acting as DO MUST reject a change of the device ephemeral range (tcp.ephemeral_low,... | T, I | HDRV, DEV | VT-HDRV-API-0050, VT-DEV-API-0050 | planned |
 | EN-API-046 | API | MUST | - | en_psk_put MUST pass a plaintext PSK to the device unchanged on the privileged path and return the device... | T, I | HDRV, DEV | VT-HDRV-API-0046, VT-DEV-API-0046 | planned |
 
 ### A.15 MGT (42-management.md)
@@ -4687,12 +4872,12 @@ Retired (not untraced):
 
 ### A.18 VER (selected EN-VER rows: test-mode, capacity, packet path, LAI, attach, TLS/SEC v0.3.3)
 
-The full EN-VER-001..133 set is defined in this file. The rows below are the nested test-mode
+The full EN-VER-001..140 set is defined in this file. The rows below are the nested test-mode
 boundary (Section 9.3 / 9.4, plus EN-VER-029), the capacity and transport obligations
 (EN-VER-074..080, 098, 099), the L2 packet-path obligations (EN-VER-081..092, Section 5.11),
 the LAI suite (EN-VER-093..097, 119, Section 5.12), the external-PHY attach and timestamp-hook
 obligations (EN-VER-116..118, Section 5.13), and the TLS/SEC v0.3.3, CRA and FIPS-ready
-obligations (EN-VER-100..115, 120..128), plus EN-VER-129..133 (PQ_SIG, package axis, tag gating, tracer).
+obligations (EN-VER-100..115, 120..128), plus EN-VER-129..140 (PQ_SIG and per-stage boot coverage, package axis, tag gating and readback, tracer, ownership wipe, FIPS boundary, IFC common types, want_ts, steer DROP).
 
 | req_id | block | kw | gate | summary | method | level | test_ids | status |
 |---|---|---|---|---|---|---|---|---|
@@ -4746,7 +4931,7 @@ obligations (EN-VER-100..115, 120..128), plus EN-VER-129..133 (PQ_SIG, package a
 | EN-VER-111 | system | MUST | - | SV map covers stable threat IDs T1..T41 (SV-40 = T40, SV-41 = T41) | I, T | STA, SEC | VI-VER-0111 | planned |
 | EN-VER-112 | system | MUST | - | Key-store exhaustion uses EN-SEC-032: 12 x N_TLS_SESSIONS ephemeral slots and H large ML-KEM slots | T | DEV, HDRV, PERF | VT-DEV-SEC-0032, VT-DEV-VER-0112 | planned |
 | EN-VER-113 | system | MUST | - | 0-RTT not in v1: reserved options return ST_UNSUPP; early_data never accepted (EN-TLS-070, EN-TLS-175); deleted 071..074 and 133 mappings obsolete | T | CONF, SEC | VT-CONF-TLS-0070, VT-CONF-TLS-0175, VT-CONF-VER-0113 | planned |
-| EN-VER-114 | system | MUST | - | CAP_FEAT bit 3 reads 0; FEAT_TLS12 DELETED; bit 24 FEAT_PTP reserved 0; bit 25 FEAT_SHARED_MAC (EN-VER-120) | T | HDRV, DEV | VT-HDRV-VER-0114, VT-DEV-VER-0114 | planned |
+| EN-VER-114 | system | MUST | - | CAP_FEAT bit 3 reads 0; FEAT_TLS12 DELETED; bit 24 FEAT_PTP and bit 28 FEAT_EARLY_DATA reserved 0; bit 25 FEAT_SHARED_MAC (EN-VER-120); full readback EN-VER-137 | T | HDRV, DEV | VT-HDRV-VER-0114, VT-DEV-VER-0114 | planned |
 | EN-VER-115 | system | MUST | - | Every block local drop code maps uniquely and stably into IFC DropCode (EN-IFC-036), including NET 0x1001-0x1019, XPT 0x1101-0x1114, and TLS 0x1201-0x1203 (0x1203 always 0 in v1) | T, FI | FI, CONF | VT-FI-VER-0115, VT-CONF-VER-0115 | planned |
 | EN-VER-116 | system | MUST | - | IF-01 xMII BFM: RGMII v2.0 and SGMII at 10/100/1000, timing/skew, SGMII IBS, speed changes (EN-ARCH-044) | T | BLK, DEV | VT-BLK-PHY-0116 | planned |
 | EN-VER-117 | system | MUST | - | IF-02 MDIO BFM: Clause 22/45, 1.2 V case (EN-IFC-038), no-PHY/unresponsive timeout (EN-ARCH-044) | T | BLK, DEV | VT-BLK-PHY-0117 | planned |
@@ -4761,9 +4946,16 @@ obligations (EN-VER-100..115, 120..128), plus EN-VER-129..133 (PQ_SIG, package a
 | EN-VER-126 | system | MUST | FEAT_TFO | TFO uncoupled from 0-RTT: TLS-owned connections MUST NOT use TFO (EN-TCP-411) | T | HDRV, CONF | VT-HDRV-TCP-0126 | planned |
 | EN-VER-127 | system | MUST | - | IPV6_V6ONLY defaults to 1; may be set to 0 only before bind; setopt after bind fails ST_INVAL (EN-TCP-591) | T | CONF, HDRV | VT-CONF-TCP-0127, VT-CONF-TCP-0591 | planned |
 | EN-VER-128 | system | MUST | - | XPT_CONNS and NET_NEIGH/NET_DHCP/NET_DNS match TCP §18.4 / L3 §17.13 (rec_ver/rec_size); no secrets; encoding pending OI-L3-28/OI-TCP-24 | T | DEV, HDRV, SEC | VT-DEV-MGT-0128, VT-DEV-L3-0651, VT-DEV-TCP-0592 | planned |
-| EN-VER-129 | system | MUST | - | FEAT_PQ_SIG always on (CAP_FEAT bit 22, CAP_CRY.MLDSA read 1); bad ML-DSA-65 component with valid P-384 fails at every verify point (Table 129, SV-42); ACVP sigVer at BLK | T | DEV, SEC, BLK, FI | VT-DEV-VER-0129, VT-SEC-VER-0129, VT-BLK-VER-0129, VT-FI-VER-0129 | planned (ARCH v0.13 pending, OI-VER-34) |
-| EN-VER-130 | system | MUST | - | Package axis PKG-FULL / PKG-SPI in the build manifest; PKG-SPI is a pseudo-tag; evidence per package; CG-CAP-01 package coverpoint | T | DEV, HDRV | VT-DEV-VER-0130 | planned (OI-VER-35) |
-| EN-VER-131 | system | MUST | - | PKG-SPI: strap fallback, SPI/QSPI-only operation, capability readback, absent functions ST_UNSUPP, PCIe-only cases n/a-tag, FEAT_PKT_SPI packet path, 1.5 MiB cost-down check | T | HDRV, DEV | VT-HDRV-VER-0131, VT-DEV-VER-0131 | planned (FEAT_PCIE=0 readback blocked-spec, OI-VER-35) |
+| EN-VER-129 | system | MUST | - | FEAT_PQ_SIG always on per EN-ARCH-024 (CAP_FEAT bit 22, CAP_CRY.MLDSA read 1); bad ML-DSA-65 component with valid P-384 fails at every verify point (Table 129, SV-42); ACVP sigVer at BLK | T | DEV, SEC, BLK, FI | VT-DEV-VER-0129, VT-SEC-VER-0129, VT-BLK-VER-0129, VT-FI-VER-0129 | planned (EN-ARCH-024 MUST; OI-VER-34 closed) |
+| EN-VER-130 | system | MUST | - | Package axis PKG-FULL / PKG-SPI in the build manifest; PKG-SPI is a pseudo-tag; evidence per package; CG-CAP-01 package coverpoint | T | DEV, HDRV | VT-DEV-VER-0130 | planned (EN-ARCH-048 MAY; OI-VER-35 closed) |
+| EN-VER-131 | system | MUST | - | PKG-SPI: strap fallback, SPI/QSPI-only operation, capability readback, absent functions ST_UNSUPP, PCIe-only cases n/a-tag, FEAT_PKT_SPI packet path, 1.5 MiB cost-down check | T | HDRV, DEV | VT-HDRV-VER-0131, VT-DEV-VER-0131 | planned (EN-ARCH-048: FEAT_PCIE=0, FEAT_L2PT follows FEAT_PKT_SPI) |
 | EN-VER-132 | system | MUST | - | Tests for [FEAT_X]-tagged requirements are gated by the tag (n/a-tag when off); tag read from DUT; tag-off companion tests | T | DEV, HDRV | VT-DEV-VER-0132 | planned |
 | EN-VER-133 | system | MUST | - | Tracer parses the [FEAT_X] slot, adds the Gate column and gated-row counts, flags unknown/deleted tags and untagged FEAT mentions | I | STA | VI-VER-0133 | planned |
+| EN-VER-134 | system | MUST | - | Per-stage hybrid-signature coverage CG-BOOT-01: stages S0..S6 x cases C1..C6 (bad P-384, bad ML-DSA, stripped classical-only or PQ-only, downgraded, LMS) plus positive controls (EN-ARCH-024) | T | DEV, PSI | VT-DEV-VER-0134, VT-PSI-VER-0134 | planned |
+| EN-VER-135 | system | MUST | - | Wipe on ownership transfer (EN-ARCH-046): EN-SEC-163 list zeroized, KEK_EPOCH advanced, nothing readable after, failed claims wipe nothing, power loss at every claim step keeps two invariants | T | SEC, DEV, FI, PSI | VT-SEC-VER-0135, VT-FI-VER-0135 | planned (power-loss end state blocked-spec, OI-VER-36) |
+| EN-VER-136 | system | MUST | - | Whole-chip FIPS boundary (EN-ARCH-047): SEC 17.1 matches EN-SEC-199; Section 15.6 plan runs on the whole chip incl. boot ROM and TLS; provisional Level 2, no certification gate | I, T | STA, SEC, DEV | VI-VER-0136, VT-SEC-VER-0136 | planned |
+| EN-VER-137 | system | MUST | - | CAP_FEAT readback bits 0..31: built tags 1, reserved (ZCOPY 8, WIFI 19, PTP 24, EARLY_DATA 28), TLS12 3 and unassigned bits 0, PQ_SIG 1; EXTMEM 26 and RSA_SIGN 27 default 0 | T | HDRV, DEV | VT-HDRV-VER-0137 | planned (bits 26-27 positive readback blocked-spec, TF-REG-07) |
+| EN-VER-138 | system | MUST | - | BFM, monitor and scoreboard coverage of BufRef, LaiTx/LaiRx, LaiTxDone/TxDone, LinkEvt, LinkCfg, FilterEntry, SteerEntry, SteerPolicy, SteerAction on IF-25/29/30/31 (Table 138) | T | BLK, DEV | VT-BLK-LAI-0138 | planned (open type behavior TF-IFC-06/07, OI-VER-37) |
+| EN-VER-139 | system | MUST | - | want_ts check: non-zero 64-bit timestamp equal to IF-17 time_ns at xMII, 0 when want_ts=0, no 32-bit truncation (above 2^32), monotonic per link; want_ts assumed to need want_done | T | DEV, BLK | VT-DEV-LAI-0139 | planned (TF-IFC-07) |
+| EN-VER-140 | system | MUST | - | Steer DROP: no delivery, counted under PKT_RX_STEER_DROP (0x0602), no cell allocated, priority, SHARED miss_act DROP only (ST_INVAL otherwise), writer tag, atomic commit | T | DEV, HDRV | VT-DEV-PKT-0140 | planned |
 

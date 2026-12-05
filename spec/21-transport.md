@@ -1,6 +1,6 @@
 # 21 - Transport (TCP/UDP engine, connection table, timers, congestion control)
 
-| Module | TCP | Version | 0.7.2 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
+| Module | TCP | Version | 0.7.3 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | XPT |
 | Requirement / open-issue IDs | `EN-TCP-NNN` (TCP **and** UDP) / `OI-TCP-NN` |
 | Interfaces | Provides IF-07 `xpt_svc`; consumes IF-04, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md; ARCH 00 v0.12.2; IFC 01 v0.12.2; SEC 31 / TLS 30 v0.3.3; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7.2 |
-| Last updated | 2026-12-04 (v0.7.2: SHARED miss is DROP, no miss-to-host; IF-30 `to_host` carries original fragments copied into PKT_RX) |
+| Aligned with | PROJECT.md (document conventions incl. `[FEAT_X]` token after the keyword); ARCH 00 v0.12.2 §7.6 (SOCK 1428 KiB, `FEAT_10G` 8/4 11.00 MiB), §7.5 (`TMR_CAP` 102); IFC 01 v0.12.2 (IF-31 port claims); SEC 31 / TLS 30 v0.3.3; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7.3 |
+| Last updated | 2026-12-04 (v0.7.3: Project Lead rulings OI-TCP-14 (MPTCP and BBR out of v1; MP_CAPABLE not offered, received ignored) and OI-TCP-22 (device ephemeral range via MGT keys; 61000-65535 default in shared-IP mode; port-set publication, host reservation and overlap refusal); architect CR-28 (SOCK 1428 KiB, 10G 8/4 11.00 MiB), CR-29 (`TMR_CAP` 102), CR-30 (EN-TCP-581 cites EN-L3-627 / IF-31; OI-TCP-21 closed), CR-48/49. v0.7.2: SHARED miss is DROP, no miss-to-host; IF-30 `to_host` carries original fragments copied into PKT_RX) |
 
 ## 0. Conventions used in this document
 
@@ -24,14 +24,14 @@
   segment processing; 150-179 sequence space, ISN, RFC 5961; 180-209 options; 210-259 data transfer (windows,
   Nagle, delayed ACK, persist, urgent); 260-279 MSS/PMTU/PLPMTUD; 280-329 loss detection and retransmission;
   330-379 congestion control; 380-419 connection management (close, TIME-WAIT, keepalive, ICMP); 420-449 timers;
-  450-499 UDP; 500-529 resource limits; 530-559 security; 560-579 counters; 580-599 L2 host-path coexistence (§18); 591-599 v0.7 alignments (V6ONLY, snapshots, LOWAT, recharge).
+  450-499 UDP; 500-529 resource limits; 530-559 security; 560-579 counters; 580-599 L2 host-path coexistence (§18); 591-599 v0.7 alignments (V6ONLY, snapshots, LOWAT, recharge) and v0.7.3 shared-IP ephemeral range and enable gate (596-599). v0.7.3 slots inside older blocks: 189-190 (MPTCP not offered, received ignored).
 - Parameters are `TCP.NAME` / `UDP.NAME`. Capacity uses the ARCH build parameters `N_SOCKETS` (default 8, range 4-1024),
   `N_TLS_SESSIONS` (default 4) and the derived `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1;
   EN-ARCH-022), plus the XPT parameter `N_TW_ENTRIES` (default 4 x `N_SOCKETS` = 32). The retired name `TCP.INTERNAL_MAX`
-  is not used. Memory follows ARCH 00 v0.9 §7.6 exactly (§8.1): 8 KiB guaranteed / 64 KiB default caps, required SOCK
-  878.7 KiB with margin, default `PKT_MEM_SIZE` 2 MiB, default-build SOCK quota 1620 KiB, `CELL_SIZE` 256 B.
+  is not used. Memory follows ARCH 00 v0.12.2 §7.6 exactly (§8.1): 8 KiB guaranteed / 64 KiB default caps, required SOCK
+  878.7 KiB with margin, default `PKT_MEM_SIZE` 2 MiB, default-build SOCK quota 1428 KiB (with the host packet path), `CELL_SIZE` 256 B.
 - Feature tags: only ARCH-defined tags, written `FEAT_<NAME>` per the charter: `FEAT_TFO`, `FEAT_10G`, `FEAT_CUBIC`
-  (default off; NewReno is the default CC). Tagged requirements carry the tag after the keyword.
+  (default off; NewReno is the default CC), `FEAT_SHARED_MAC` (registered). A requirement that applies only under a tag carries it as a bracketed token right after the keyword, `- **EN-TCP-NNN** [MUST] [FEAT_X] text` (PROJECT.md Document conventions); a mandatory behavior that merely mentions a tag in a condition (for example the tag-off behavior of EN-TCP-026 and EN-TCP-348) is not tag-gated and carries none.
 - Sequence arithmetic is modulo 2^32: `a < b` means `(int32)(a - b) < 0` (RFC 9293 §3.4).
 - Pseudocode is non-executable and language-neutral (charter: no code).
 
@@ -50,8 +50,7 @@ The transport block ("TCP engine") provides:
 5. IF-07 `xpt_svc`, the byte-stream and datagram service consumed by SCE (socket API), TLS and NET.
 
 TCP Fast Open (RFC 7413) is available only under `FEAT_TFO` (§12.8). Not supported (each is an open
-issue): TCP-AO (RFC 5925), MPTCP (RFC 8684),
-AccECN/L4S, UDP-Lite (RFC 3828), UDP zero checksum over IPv6 (RFC 6935/6936), TCP User Timeout Option (RFC 5482).
+issue): TCP-AO (RFC 5925), AccECN/L4S, UDP-Lite (RFC 3828), UDP zero checksum over IPv6 (RFC 6935/6936), TCP User Timeout Option (RFC 5482). **Out of v1 by Project Lead ruling (OI-TCP-14, closed): MPTCP (RFC 8684; MP_CAPABLE is not offered and a received one is ignored, EN-TCP-189, EN-TCP-190) and BBR (EN-TCP-332).**
 
 - **EN-TCP-001** [MUST] The TCP implementation MUST conform to RFC 9293 (and the RFCs it cites as required) except for the
   deviations listed in the table below, which is the complete list. Closed OIs remain in the last column for history. *Ref:* RFC 9293 §1, §3; RFC 1122 §4.2. *Verify:* I (deviation-table review) + T (full VER CS-TCP conformance suite; each deviation has a dedicated test of the stated Eithernet behavior).
@@ -65,7 +64,7 @@ AccECN/L4S, UDP-Lite (RFC 3828), UDP zero checksum over IPv6 (RFC 6935/6936), TC
 | D5 | RFC 9293 §3.6 (2MSL) | TIME-WAIT always held 2MSL | Under pressure, evict a TW-table entry following RFC 6191 timestamp rules (EN-TCP-393); no-TS entries kept to 2MSL if any TS entry can be evicted instead (EN-TCP-154) | EN-TCP-393, 154 | Closed (OI-TCP-11) |
 | D6 | RFC 9293 §3.6 | FIN_WAIT_2 may persist indefinitely | Orphaned FIN_WAIT_2 freed after `TCP.FIN_WAIT2_MS` | EN-TCP-382 | - |
 | D7 | RFC 9293 §3.8.5 / RFC 6093 | Urgent data may be read out of band | Urgent data always inline (RFC 6093 §5); XPT does not send URG in v1 | EN-TCP-245 | Closed (OI-TCP-02) |
-| D8 | RFC 6056 §3.2 | Ephemeral range 1024-65535 recommended | 49152-65535 default with RFC 6056 Algorithm 4, configurable | EN-TCP-080, EN-TCP-081 | Closed (OI-TCP-12) |
+| D8 | RFC 6056 §3.2 | Ephemeral range 1024-65535 recommended | 49152-65535 default with RFC 6056 Algorithm 4, configurable; 61000-65535 default when `L3.SHARED_IP` = ON | EN-TCP-080, EN-TCP-081, EN-TCP-596 | Closed (OI-TCP-12, OI-TCP-22) |
 - **EN-TCP-002** [MUST] TCP and UDP MUST operate identically over IPv4 and IPv6 except where a requirement names a
   family (MSS defaults, checksum rules). *Ref:* RFC 9293 §3.1 (pseudo-header per IP version); RFC 8200 §8.1. *Verify:* T + BLK (IF-04/IF-07 monitors) at CONF on TOPO-1 (both host transports where host-visible); VT-CONF-TCP-0002.
 
@@ -372,9 +371,11 @@ select_ephemeral(local, remote, rport, proto):
 
 - **EN-TCP-080** [MUST] Ephemeral ports for TCP active opens MUST be selected by RFC 6056 Algorithm 4 with secrets
   from SEC; UDP ephemeral ports (unconnected) MUST use RFC 6056 Algorithm 1 or 2 (random), since no remote is known. *Ref:* RFC 6056 §3.3.1, §3.3.2, §3.3.4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
-- **EN-TCP-081** [MUST] The ephemeral range MUST be configurable; default 49152-65535. (RFC 6056 recommends
-  1024-65535 for more entropy; the narrower IANA dynamic range is the approved choice, to avoid colliding with
-  host-registered service ports bound later.). With `L3.SHARED_IP` = ON the range is the device ephemeral range of EN-TCP-585. *Ref:* RFC 6056 §3.2; RFC 6335 §6. *Verify:* T (CONF/DEV, TOPO-1, CS-TCP); VT-CONF-TCP-0081.
+- **EN-TCP-081** [MUST] The ephemeral range MUST be configurable through the MGT keys `tcp.ephemeral_low`/`tcp.ephemeral_high` (class N,
+  EN-TCP-585). When the keys are not set the defaults are: 49152-65535 in separate-IP mode and whenever `L3.SHARED_IP` is OFF, with RFC 6056
+  Algorithm 4 (RFC 6056 recommends 1024-65535 for more entropy; the narrower IANA dynamic range is the approved choice, to avoid colliding with
+  host-registered service ports bound later); and 61000-65535 with `L3.SHARED_IP` = ON (EN-TCP-596). With `L3.SHARED_IP` = ON the range is the
+  device ephemeral range of EN-TCP-585. *Ref:* RFC 6056 §3.2, §3.3.4; RFC 6335 §6; MGT 42 0x0605/0x0606; Project Lead ruling OI-TCP-22. *Verify:* T (CONF/DEV, TOPO-1, CS-TCP); VT-CONF-TCP-0081.
 - **EN-TCP-082** [MUST] Exhaustion MUST return `ST_XPT_ADDR_NOT_AVAIL` to the opener and increment a counter; it MUST NOT reuse
   a 4-tuple held by a TIME-WAIT entry unless §12.3 allows it. *Ref:* RFC 6056 §3.1; RFC 6191 §2. *Verify:* T (counter/IF-19 record check).
 
@@ -588,13 +589,24 @@ ISN = M + F(localip, localport, remoteip, remoteport, isn_secret)      // RFC 65
   interoperability testing; defaults all on. *Ref:* RFC 7323 §2.2, §3.2; RFC 2018 §2 (optional extensions); design. *Verify:* T (CONF/IOP, TOPO-1/5, CG-TCP-02); VT-CONF-TCP-0187.
 - **EN-TCP-188** [MAY] ECN MAY be negotiated per RFC 3168 (`TCP.ECN` = OFF | PASSIVE (default: accept if peer
   requests) | ON). Behavior when negotiated: EN-TCP-355. *Ref:* RFC 3168 §6.1; RFC 8311 §4. *Verify:* T (CONF/IOP, TOPO-1/5, CG-TCP-02); VT-CONF-TCP-0188.
+- **EN-TCP-189** [MUST] MPTCP is out of v1 (Project Lead ruling OI-TCP-14, 2026-12-04). XPT MUST NOT offer or send MPTCP: no segment, and in
+  particular no SYN or SYN-ACK, carries the MPTCP option (kind 30) with MP_CAPABLE or any other subtype, and no IF-07 flag or option enables it. *Ref:* RFC 8684
+  §3.1 (MP_CAPABLE is how a host offers MPTCP), §3.7; design (Project Lead ruling). *Verify:* T (CONF/IOP, TOPO-1/5, CG-TCP-02): captures of active and
+  passive handshakes contain no option of kind 30; VT-CONF-TCP-0189.
+- **EN-TCP-190** [MUST] A received MPTCP option (kind 30), whether MP_CAPABLE on a SYN or SYN-ACK, MP_JOIN on a SYN, or any subtype on a later segment, MUST
+  be ignored as an unrecognized option (EN-TCP-180), which is the fallback of RFC 8684: the segment is processed as ordinary TCP, a SYN to a listener starts an
+  ordinary connection (or SYN-cache or cookie entry) and the SYN-ACK contains no MPTCP option, the option takes part in no negotiation and allocates no state, and
+  the segment is neither dropped nor reset because of it (a malformed option length is still discarded by EN-TCP-180). Each ignored occurrence is counted
+  (`MPTCP_IGN`, not a drop). *Ref:* RFC 8684 §3.1, §3.2, §3.7 (fallback to regular TCP); RFC 9293 §3.2 (unknown options are skipped); RFC 7323 §2 (option
+  space unaffected). *Verify:* T (CONF/IOP, TOPO-1/5, CG-TCP-02): a SYN carrying MP_CAPABLE, a SYN carrying MP_JOIN and a data segment with an MPTCP option
+  each produce ordinary TCP behavior and no MPTCP option in the reply; the counter matches; VT-CONF-TCP-0190.
 
 ## 8. Data transfer
 
 ### 8.1 Buffers and windows
 
-Packet memory is shared (ARCH 00 v0.9 §7.2, §7.6; OI-ARCH-22 adopted: 8 KiB guaranteed + 64 KiB default cap). The
-numbers below follow ARCH 00 §7.6 exactly, for the default build (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4,
+Packet memory is shared (ARCH 00 v0.12.2 §7.2, §7.6; OI-ARCH-22 adopted: 8 KiB guaranteed + 64 KiB default cap). The
+numbers below follow ARCH 00 §7.6 exactly (including the host packet path, PKT_RX and PKT_TX), for the default build (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4,
 `N_INT_CONN` = 8, 1 GbE, `RTT_d` = 2 ms). Symbols as in that section: `R` = 125,000,000 B/s, `K` = 1.25,
 `eta_t` = 0.95, `eta_r` = 0.90, `S_snd` = `S_rcv` = 8192, `CEIL_CELL(L_rec)` = 16,896 B, `m` = 10%. Components
 are rounded to the nearest byte as in ARCH.
@@ -609,19 +621,20 @@ M_tls      = T x 2 x CEIL_CELL(L_rec)                                     // 135
 M_tx       = 64 KiB + 1 KiB x N                                           // 73,728 B
 M_ctrl     = max(32 KiB, 16 KiB + 0.75 KiB x N) + 4 KiB x I               // 65,536 B
 M_fixed    = M_rxi + M_tx + M_reasm + M_ctrl                              // 303,104 B
-PKT_MEM    >= (1+m) x (M_sock + M_tls + M_fixed)                          // 1,381,869 B = 1.32 MiB
+M_l2       = PKT_RX + PKT_TX = 98,304 + 98,304                            // 196,608 B (packet path, 4 + 4 queues)
+PKT_MEM    >= (1+m) x (M_sock + M_tls + M_fixed + M_l2)                   // 1,598,138 B = 1.524 MiB (1,381,869 B without M_l2)
 ```
 
-Default `PKT_MEM_SIZE` = **2 MiB**. With the Section 7.2 quotas, SOCK = 2048 - (128 + 32 + 72 + 132 + 64) = **1620 KiB**
-(the slack of the 2 MiB macro is given to SOCK). The required SOCK quota is 878.7 KiB with margin; `TCP.MEM_POOL_BYTES`
-is the SOCK pool size of the build (1620 KiB at the default).
+Default `PKT_MEM_SIZE` = **2 MiB**. With the ARCH §7.2 quotas, SOCK = 2048 - (128 + 32 + 72 + 132 + 64 + 96 + 96) = **1428 KiB**
+(RX_INGRESS 128, REASM 32, TX 72, TLS_REC 132, CTRL 64, PKT_RX 96, PKT_TX 96; the slack of the 2 MiB macro is given to SOCK). The
+required SOCK quota is 878.7 KiB with margin; `TCP.MEM_POOL_BYTES` is the SOCK pool size of the build (1428 KiB at the default; ARCH 00 §7.6).
 
 | Parameter | Default build (1 GbE, N=8, T=4, `PKT_MEM_SIZE` 2 MiB) | `FEAT_10G` build | Meaning |
 |---|---|---|---|
 | `TCP.SNDBUF_MIN` / `TCP.RCVBUF_MIN` | 8 KiB / 8 KiB (ARCH `S_snd`, `S_rcv`) | 8 KiB / 8 KiB | guaranteed, reserved at socket creation (EN-TCP-206) |
 | `TCP.SNDBUF_DEFAULT` / `TCP.RCVBUF_DEFAULT` | 64 KiB / 64 KiB | 256 KiB / 256 KiB | per-socket cap when `open` passes 0 |
 | `TCP.SNDBUF_MAX` / `TCP.RCVBUF_MAX` | 256 KiB / 256 KiB | 2 MiB / 2 MiB | largest cap `open`/`setopt` may request |
-| `TCP.MEM_POOL_BYTES` | 1620 KiB (SOCK quota); required minimum 878.7 KiB with margin | per MEM build table (ARCH §7.6: 9.56 MiB at 8/4) | SOCK = residual of `PKT_MEM_SIZE` after the other pools |
+| `TCP.MEM_POOL_BYTES` | 1428 KiB (SOCK quota); required minimum 878.7 KiB with margin | per MEM build table (ARCH §7.6: `PKT_MEM_SIZE` requirement 11.00 MiB at `FEAT_10G` 8/4, 16 MiB tier) | SOCK = residual of `PKT_MEM_SIZE` after the other pools |
 | `TCP.MEM_PRESSURE_LO` / `_HI` | 75% / 95% of the elastic part | same | §15.2 |
 | Resulting `rcv_wscale` (EN-TCP-182) | 3 | 6 | from `TCP.RCVBUF_MAX` |
 
@@ -835,8 +848,10 @@ recovery exit) and at most once per `TCP.CC_FW_PERIOD` (default: once per SRTT, 
 - **EN-TCP-331** [MUST] The hardware/firmware split above MUST NOT change observable sending behavior beyond one
   `TCP.CC_FW_PERIOD` of lag in cwnd growth; cwnd reductions (loss, RTO, ECN) MUST take effect before the next
   transmission. *Ref:* ARCH 00 §4, EN-ARCH-003, EN-ARCH-004; RFC 5681 §3.1 (reduction on loss). *Verify:* T (CONF/PERF, TOPO-3/6); VT-CONF-TCP-0331.
-- **EN-TCP-332** [SHOULD] Alternatives (e.g. BBR, which has no RFC) MAY be added later as additional `cc_algo` values
-  without changing IF-07 (minor version). *Ref:* design; IFC 01 §3.11. *Verify:* T (CONF/PERF, TOPO-3/6); VT-CONF-TCP-0332.
+- **EN-TCP-332** [MUST] BBR (which has no RFC) and every congestion-control algorithm other than NewReno (EN-TCP-330) and, under `FEAT_CUBIC`, CUBIC are out of
+  v1 (Project Lead ruling OI-TCP-14, 2026-12-04): an `open` or `setopt` that requests any other `cc_algo` value MUST fail with `ST_UNSUPP` and MUST NOT allocate a TCB,
+  as EN-TCP-348. Later versions may add `cc_algo` values without changing IF-07 (minor version). *Ref:* IFC 01 §3.11; design (Project Lead ruling). *Verify:* T (CONF/PERF,
+  TOPO-3/6): a request for an unknown algorithm (including a BBR code point) returns `ST_UNSUPP`; VT-CONF-TCP-0332.
 
 ### 11.2 Common rules
 
@@ -1040,9 +1055,9 @@ deadlines onto **three slots per TCB** (and per internal connection) plus a few 
   armed at any time: three per-entry slots plus four class timers (SYN-cache list, TIME-WAIT list, UDP/misc, spare).
   `N_TW_ENTRIES` does not add per-entry timers: the TIME-WAIT class uses one IF-17 timer and an expiry-ordered list
   (a restarted 2MSL is a re-insert at the tail, EN-TCP-391). At the default build this is 3 x (8 + 8) + 4 = 52.
-  Device-wide capacity is `TMR_CAP` = `TMR_XPT` + `TMR_NET` + `TMR_TLS` + `TMR_SCE` + `TMR_MGT` + `TMR_SPARE` with
-  `TMR_TLS` = 2 x `N_TLS_SESSIONS` + 4, `TMR_SCE` = 4, `TMR_MGT` = 8, `TMR_SPARE` = 4 and `TMR_NET` = `L3.TMR_MAX`
-  (EN-L3-027), giving 100 at the 8/4 default and 324 at 64/32 (ARCH 00 §7.5). *Ref:* ARCH 00 EN-ARCH-023; IFC 01 EN-IFC-030, IF-17; design. *Verify:* BLK: IF-17 monitor records the maximum concurrently armed XPT timers during the VER ST-03 stress run; must be <= `XPT.TMR_MAX`; device total <= `TMR_CAP`.
+  Device-wide capacity is `TMR_CAP` = `TMR_XPT` + `TMR_NET` + `TMR_TLS` + `TMR_SCE` + `TMR_MGT` + `TMR_LNK` + `TMR_SPARE` with
+  `TMR_TLS` = 2 x `N_TLS_SESSIONS` + 4, `TMR_SCE` = 4, `TMR_MGT` = 8, `TMR_LNK` = 2 x `N_LINKS`, `TMR_SPARE` = 4 and `TMR_NET` = `L3.TMR_MAX`
+  (EN-L3-027), giving 102 at the 8/4 default (52 + 20 + 12 + 4 + 8 + 2 + 4) and 326 at 64/32 (ARCH 00 §7.5). *Ref:* ARCH 00 EN-ARCH-023; IFC 01 EN-IFC-030, IF-17; design. *Verify:* BLK: IF-17 monitor records the maximum concurrently armed XPT timers during the VER ST-03 stress run; must be <= `XPT.TMR_MAX`; device total <= `TMR_CAP`.
 - **EN-TCP-421** [MUST] Timer expiry MUST never fire earlier than the deadline; it MAY fire late by at most one IF-17
   granularity plus processing latency (`TCP.TMR_SLACK_US`, TBD, target 100 us). *Ref:* RFC 6298 §4 (granularity); RFC 8985 §8 (timer accuracy for RACK/TLP); design. *Verify:* T + BLK (IF-17 monitor).
 - **EN-TCP-422** [MUST] Re-arming a slot MUST cancel the previous IF-17 timer; an `expire` racing a `cancel` MUST be
@@ -1108,10 +1123,10 @@ deadlines onto **three slots per TCB** (and per internal connection) plus a few 
 | `N_TW_ENTRIES` (`TCP.TW_MAX`) | 4 x `N_SOCKETS` (= 32) | build | evict per EN-TCP-393 (RFC 6191 rules), IF-19 WARN | EN-TCP-393, EN-TCP-394 |
 | Ephemeral ports | 49152-65535 (16384) | runtime | `ST_XPT_ADDR_NOT_AVAIL` | EN-TCP-082 |
 | `TCP.OOO_SEGS_MAX` | 32 per connection | build | drop the out-of-order segment with highest sequence (keeps the gap-filling ones) | EN-TCP-113 |
-| SOCK pool (IF-16) | `TCP.MEM_POOL_BYTES` = 1620 KiB (required minimum 878.7 KiB with margin, ARCH §7.6) | build | §15.2 pressure states; guaranteed minimum per socket (EN-TCP-206) | EN-TCP-502, EN-TCP-206 |
+| SOCK pool (IF-16) | `TCP.MEM_POOL_BYTES` = 1428 KiB (required minimum 878.7 KiB with margin, ARCH §7.6) | build | §15.2 pressure states; guaranteed minimum per socket (EN-TCP-206) | EN-TCP-502, EN-TCP-206 |
 | CTRL pool (IF-16) | reserved by PBM | build | never exhausted by XPT data traffic (EN-ARCH-009) | EN-TCP-014 |
 | UDP RX queue | 16 KiB / 32 datagrams per endpoint | runtime | drop arriving datagram, count | EN-TCP-454 |
-| IF-17 timers (`XPT.TMR_MAX` / `TMR_CAP`) | 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 (= 52); `TMR_CAP` = 100 at 8/4 | build | cannot exhaust by construction (fixed slots) | EN-TCP-420 |
+| IF-17 timers (`XPT.TMR_MAX` / `TMR_CAP`) | 3 x (`N_SOCKETS` + `N_INT_CONN`) + 4 (= 52); `TMR_CAP` = 102 at 8/4 | build | cannot exhaust by construction (fixed slots) | EN-TCP-420 |
 | `TCP.BUCKET_DEPTH_MAX` | 8 | build | insertion fails as `ST_LIMIT`; SYN dropped | EN-TCP-061 |
 
 - **EN-TCP-500** [MUST] Every XPT table, queue and buffer use MUST be bounded by a parameter in §15.1, and XPT MUST NOT
@@ -1163,7 +1178,7 @@ Driven by IF-16 `pressure[SOCK]` plus XPT's own occupancy accounting:
   and TCP extended statistics: ActiveOpens, PassiveOpens, AttemptFails, EstabResets, CurrEstab (gauge), InSegs, OutSegs,
   RetransSegs, InErrs, OutRsts, RTO fires, TLP fires, RACK-detected losses, fast recoveries, spurious retransmissions
   undone, SYN-cache overflows, SYN cookies sent/validated/failed, challenge ACKs sent, PAWS drops, TIME-WAIT evictions,
-  ephemeral exhaustion, pressure-state transitions; UDP InDatagrams, NoPorts, InErrors, RcvbufErrors, OutDatagrams;
+  ephemeral exhaustion, pressure-state transitions, ignored MPTCP options (`MPTCP_IGN`, EN-TCP-190), shared-IP enable refusals (`SHARED_ENABLE_REFUSED`, EN-TCP-598); UDP InDatagrams, NoPorts, InErrors, RcvbufErrors, OutDatagrams;
   one counter per drop reason below; and per-connection `TsiInfo` via IF-07 `status`. *Ref:* RFC 4022 §3; RFC 4113 §3; RFC 4898 (informative); IFC 01 EN-IFC-023. *Verify:* T: each counter is driven by a VER scenario and checked against the capture (exact counts).
 - **EN-TCP-561** [MUST] Every segment or datagram dropped by XPT MUST be attributed to exactly one drop-reason code
   below (XPT-local values; device-wide enumeration OI-TCP-18), counted, and emitted on IF-20 when tracing is enabled. *Ref:* ARCH 00 §7.4, EN-ARCH-018; VER DFT-08 (OI-VER-05). *Verify:* T (fuzz triage: each injected invalid segment maps to its expected code).
@@ -1253,8 +1268,8 @@ endpoint entries are programmed only when `FEAT_SHARED_MAC` is built and enabled
   steering entries as `ST_LIMIT`, and the operation has no other effect. Ports inside the device ephemeral range are
   owned by the range and need no per-port claim. SHARED-mode IF-31 endpoint entries are issued only when
   `FEAT_SHARED_MAC` is built and enabled (EN-ARCH-033, EN-IFC-033); under shared-IP with separate MACs the claim still
-  goes through NET and IF-31 (EN-SEC-239). *Ref:* SEC 31 v0.3.3 EN-SEC-211, EN-SEC-242, EN-SEC-239; EN-L3-630,
-  EN-L3-661; IFC 01 v0.12 IF-31. *Verify:* T (DEV, TOPO-9) + BLK: for each bind kind the claim acknowledgement
+  goes through NET and IF-31 (EN-SEC-239). *Ref:* SEC 31 v0.3.3 EN-SEC-211, EN-SEC-242, EN-SEC-239; EN-L3-627 (claim carried by NET's ownership table),
+  EN-L3-629, EN-L3-630, EN-L3-661; IFC 01 v0.12.2 IF-31 `entry_set` / `commit`. *Verify:* T (DEV, TOPO-9) + BLK: for each bind kind the claim acknowledgement
   precedes the first accepted packet; a failed commit leaves the table unchanged and admits no traffic for the new
   owner; refusals return the stated statuses; VT-DEV-TCP-0581.
 - **EN-TCP-582** [MUST] XPT MUST release a claim only when no listener, bound UDP endpoint, connection (any state),
@@ -1277,14 +1292,14 @@ endpoint entries are programmed only when `FEAT_SHARED_MAC` is built and enabled
 
 ### 18.2 Device ephemeral range and claim latency
 
-- **EN-TCP-585** [MUST] The device ephemeral range is the MGT keys `tcp.ephemeral_low`/`tcp.ephemeral_high` (default
-  49152-65535, EN-TCP-081) and applies to TCP and UDP. With `L3.SHARED_IP` = ON it MUST satisfy: low <= high; size >=
-  2 x (`N_TW_ENTRIES` + `N_SOCKETS` + `N_INT_CONN`) (96 at the defaults) else `CFG_INVALID_VALUE`; no intersection
-  with a host reservation, else `CFG_CONFLICT`; changes only with the LIF down (class-N key). The host OS ephemeral
-  range must be disjoint from it (host-driver duty, OI-TCP-22); the default 49152-65535 overlaps stock OS defaults, so
-  the driver must reconfigure the host. *Ref:* MGT 42 §4.2 (0x0605/0x0606), §4.10; RFC 6056 §3.2; RFC 6335 §6.
-  *Verify:* T (DEV, TOPO-9): ranges violating each rule are rejected with the stated status; a valid change applies on
-  LIF up; VT-DEV-TCP-0585.
+- **EN-TCP-585** [MUST] The device ephemeral range is the MGT keys `tcp.ephemeral_low`/`tcp.ephemeral_high` (0 = unset: the mode default of EN-TCP-081 and
+  EN-TCP-596) and applies to TCP and UDP. With `L3.SHARED_IP` = ON (and when the enable of shared-IP is evaluated, EN-L3-665) it MUST satisfy: low <= high; size >=
+  2 x (`N_TW_ENTRIES` + `N_SOCKETS` + `N_INT_CONN`) (96 at the defaults) else `CFG_INVALID_VALUE`; no intersection with a host reservation, else
+  `CFG_CONFLICT`; no intersection with the host OS ephemeral range reported in the host driver's `HOST_PORTS_REPORT` (EN-L3-665), else `CFG_CONFLICT`; changes only
+  with the LIF down (class-N key). The device-owned port set, the range included, is published to the host driver (EN-L3-664) and the driver is required to reserve it
+  and keep the OS range disjoint (host-driver duties H1-H7 of spec/20 §17.7, coordinated with Host SW, open as OI-TCP-27). *Ref:* MGT 42 §4.2 (0x0605/0x0606),
+  §4.10; RFC 6056 §3.2; RFC 6335 §6; EN-L3-664, EN-L3-665; Project Lead ruling OI-TCP-22. *Verify:* T (DEV, TOPO-9): ranges violating each rule are rejected with
+  the stated status; a valid change applies on LIF up; VT-DEV-TCP-0585.
 - **EN-TCP-586** [MUST] Ephemeral selection (RFC 6056 Algorithm 4 for TCP, Algorithm 1 or 2 for unconnected UDP,
   EN-TCP-080) MUST draw only from the device ephemeral range (N = high - low + 1) and MUST skip any candidate that is
   in the connection table or TIME-WAIT (EN-TCP-082) or, in SHARED-IP mode, in the host-reserved set (counted
@@ -1298,6 +1313,30 @@ endpoint entries are programmed only when `FEAT_SHARED_MAC` is built and enabled
   `open` that uses an in-range ephemeral port needs no claim and keeps it. *Ref:* EN-TCP-024; EN-L3-630; design.
   *Verify:* BLK (IF-07 monitor, TOPO-9): claim-bound ops complete <= 5 ms, all others <= `TCP.IF07_CTRL_US`;
   VT-BLK-TCP-0587.
+
+- **EN-TCP-596** [MUST] Mode default of the device ephemeral range (Project Lead ruling OI-TCP-22, 2026-12-04). With `L3.SHARED_IP` = OFF the default is
+  49152-65535 with RFC 6056 Algorithm 4 (EN-TCP-080, EN-TCP-081). With `L3.SHARED_IP` = ON, and when the MGT keys were not set explicitly, the default is
+  **61000-65535** (4536 ports), outside the Linux default 32768-60999 so that a stock host needs no ephemeral change; Algorithm 4 and the skipping rules of
+  EN-TCP-586 still apply within it. Explicit values written to the keys always win and are validated by EN-TCP-585 and the enable gate (EN-L3-665); an explicit
+  49152-65535 in shared-IP mode is therefore refused when the host reports an overlap. A build with 10 x `N_SOCKETS` + 16 > 4536 (that is `N_SOCKETS` above 452)
+  cannot use the default (EN-TCP-585 size rule) and MUST be configured explicitly before shared-IP is enabled. Mode switches take effect with the LIF down (EN-L3-600).
+  *Ref:* RFC 6056 §3.2, §3.3.4 (range and entropy); RFC 6335 §6; MGT 42 0x0605/0x0606; EN-TCP-081, EN-TCP-585; design (Project Lead ruling OI-TCP-22). *Verify:* T (DEV,
+  TOPO-9): shared-IP with unset keys draws only from 61000-65535, separate-IP with unset keys from 49152-65535, explicit values are honored or refused; VT-DEV-TCP-0596.
+- **EN-TCP-597** [MUST] Port-set contribution and gate. XPT MUST supply to NET the device-owned ports it claims (EN-TCP-581) and releases (EN-TCP-582), which NET
+  publishes in the `NET_PORTS` snapshot with the device ephemeral range (EN-L3-664, EN-L3-666). XPT MUST apply the shared-IP rules of §18.1 only after NET reports that
+  shared-IP is enabled (EN-L3-665: port set published, host report acknowledged, no overlap); until then, and after a refused enable, XPT behaves as in EN-TCP-580 with
+  the non-shared range. *Ref:* EN-L3-627, EN-L3-664..666; IFC 01 IF-31; design (Project Lead ruling OI-TCP-22). *Verify:* T (DEV, TOPO-9): before the gate passes a closed
+  device port is answered with RST / Port Unreachable as in EN-TCP-580; after it passes, EN-TCP-583 applies; VT-DEV-TCP-0597.
+- **EN-TCP-598** [MUST] Overlap refusal. When the host reports an overlap (EN-L3-665: a host OS ephemeral range or a host socket or reservation intersecting the device
+  ephemeral range or a device-owned port, `HOST_PORTS_REPORT` `overlap` = 1), the device MUST refuse to enable shared-IP and return the status `CFG_CONFLICT` (a stale or
+  missing report returns `CFG_PORTSET_STALE`, proposed). XPT counts `SHARED_ENABLE_REFUSED` and keeps the non-shared behavior; no port claim, steering entry or
+  ownership change results. *Ref:* EN-L3-665; MGT 42 §4.10; design (Project Lead ruling OI-TCP-22). *Verify:* T (DEV, TOPO-9): an overlapping host range or a reserved
+  port inside the device range refuses the enable with `CFG_CONFLICT` and leaves the table unchanged; VT-DEV-TCP-0598.
+- **EN-TCP-599** [MUST] The host-driver duties of the port-set handshake (read `NET_PORTS`, reserve the device range and ports in the host OS for example with
+  `ip_local_reserved_ports`, report with `HOST_PORTS_REPORT`, re-reserve on each `gen` change, repeat after LIF down) are placed on the host driver and are owned by the Host
+  Software Interface Engineer (PKT 44, MGT 42, REG 40); this document specifies only the device side (EN-TCP-596..598, EN-L3-664..666). XPT MUST NOT depend on any
+  host-side action for the correctness of a claim: device ownership through IF-31 is authoritative (EN-TCP-581). *Ref:* spec/20 §17.7 (duties H1-H7); EN-L3-628; PKT 44; design.
+  *Verify:* I (the duty table of spec/20 §17.7 is adopted in PKT 44 / MGT 42) + T (DEV, TOPO-9): a claim completes without any host report; VT-DEV-TCP-0599.
 
 ### 18.3 Observability, isolation and codes
 

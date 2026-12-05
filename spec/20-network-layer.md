@@ -1,6 +1,6 @@
 # 20 - Network Layer (L3): IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver
 
-| Module | L3 | Version | 0.7.2 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
+| Module | L3 | Version | 0.7.3 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | NET |
 | Requirement / open-issue IDs | `EN-L3-NNN` / `OI-L3-NN` |
 | Interfaces | Provides IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg`; consumes IF-30 `pkt_net`, IF-31 `steer` (writer), IF-07, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21; link events and capabilities arrive on IF-30 forwarded from IF-29 `lai` (§3) |
-| Aligned with | PROJECT.md; ARCH 00 v0.12.2; IFC 01 v0.12.2 (IF-30 `to_host` original fragments, DropCode 0x1017-0x1019); SEC 31 v0.3.3; REG 40 v0.4; MGT 42 v0.2; MAC/PSW 11 §12 (next-rev HW answers); TLS 30 v0.3.3 |
-| Last updated | 2026-12-04 (v0.7.2: HW ARP/ND target and DHCPv4 identity match; DHCPv6 slow-path only; SHARED miss = DROP; IF-30 `to_host` original fragments into PKT_RX; IFC 0x1017-0x1019 mappings; OI-L3-05/23 closed) |
+| Aligned with | PROJECT.md (document conventions incl. `[FEAT_X]` token after the keyword); ARCH 00 v0.12.2 (`FEAT_SHARED_MAC` registered, CAP_FEAT bit 25; `FEAT_SNTP` bit 12); IFC 01 v0.12.2 (IF-30 `to_host` original fragments, DropCode 0x1017-0x1019); SEC 31 v0.3.3 (EN-SEC-233, 234, 236, 237; EN-SEC-238..244; EN-SEC-155 for `FEAT_SNTP`); REG 40 v0.4; MGT 42 v0.2; MAC/PSW 11 §12 (next-rev HW answers); TLS 30 v0.3.3 |
+| Last updated | 2026-12-04 (v0.7.3: Project Lead scope rulings OI-L3-09/10/11/14/15/19 and OI-TCP-22 applied: IPsec out of v1; `FEAT_MDNS` (requested) minimal mDNS/DNS-SD; IPv4 link-local RFC 3927 SHOULD; optimistic DAD MAY; DHCPv6 Reconfigure out of v1; `FEAT_SNTP` client rules; shared-IP port-set publication and enable gate; architect CR-29/31/48 fixes. v0.7.2: HW ARP/ND target and DHCPv4 identity match; DHCPv6 slow-path only; SHARED miss = DROP; IF-30 `to_host` original fragments into PKT_RX; IFC 0x1017-0x1019 mappings; OI-L3-05/23 closed) |
 
 ## 0. Conventions used in this document
 
@@ -23,7 +23,7 @@
 - ID blocks: 001-049 general and interfaces; 050-099 IPv4; 100-129 fragmentation/reassembly; 130-179 IPv6;
   180-219 ARP + neighbor table; 220-269 IPv6 ND, MLD; 270-299 address configuration (SLAAC, IPv4 ACD); 300-339 ICMPv4/v6 + PMTUD;
   340-379 routing table, destination cache, source address selection; 380-419 DHCPv4; 420-449 DHCPv6;
-  450-499 DNS resolver; 500-529 resource limits; 530-559 security; 560-579 counters and management; 600-649 L2 host-path coexistence (§17); 650-679 v0.7/v0.7.1 alignments (IFC v0.12, SEC 238-244, snapshots, V6ONLY, fail-closed swap).
+  450-499 DNS resolver; 500-529 resource limits; 530-559 security; 560-579 counters and management; 600-649 L2 host-path coexistence (§17); 650-679 v0.7/v0.7.1 alignments (IFC v0.12, SEC 238-244, snapshots, V6ONLY, fail-closed swap) and v0.7.3 shared-IP port-set (664-669). v0.7.3 slots inside older blocks: 030 (IPsec out of scope), 278-279 (optimistic DAD), 290-299 (IPv4 link-local, §8.4), 427 (DHCPv6 Reconfigure Accept), 463-479 (mDNS/DNS-SD, §13.3), 480-489 (SNTP client, §13.4).
 - Units, endianness, bit numbering per charter: network fields big-endian, sizes in bytes unless stated.
 - "L3" (charter module ID) and "NET" (ARCH block name) denote the same thing in this document.
 - Configuration parameters are written `L3.NAME`; build-time capacity parameters use the ARCH names `N_SOCKETS`
@@ -31,7 +31,7 @@
   `L3.DNS_INFLIGHT_MAX` + 2 (8 in v1; EN-ARCH-022). The retired name `TCP.INTERNAL_MAX` is not used. Pool sizes follow
   ARCH 00 v0.9 §7.6: REASM 32 KiB, CTRL 64 KiB at the default build, `PKT_MEM_SIZE` 2 MiB.
 - Feature tags: only ARCH-defined tags are used, written `FEAT_<NAME>` per the charter: `FEAT_JUMBO`, `FEAT_10G`,
-  `FEAT_DHCP6` (SHOULD at product level, on in v1; EN-ARCH-026). Requirements that apply only under a tag carry it after the keyword.
+  `FEAT_DHCP6` (SHOULD at product level, on in v1; EN-ARCH-026), `FEAT_SHARED_MAC` (registered, CAP_FEAT bit 25) and `FEAT_SNTP` (MAY, off by default, CAP_FEAT bit 12). **`FEAT_MDNS` is a new tag requested of the Systems Architect (OI-L3-31)**: it is used in §13.3 on that basis and does not exist in ARCH 00 until registered. A requirement that applies only under a tag carries it as a bracketed token right after the keyword, `- **EN-L3-NNN** [MUST] [FEAT_X] text` (PROJECT.md Document conventions); a mandatory behavior that merely mentions a tag in a condition (for example the tag-off behavior of EN-L3-426) is not tag-gated and carries none.
 - Diagrams are Mermaid. Pseudocode is language-neutral and non-executable (charter: no code).
 
 ## 1. Scope
@@ -43,13 +43,28 @@ L3 is the device block that sits between the Ethernet MAC (spec/11-mac.md) and t
 2. Neighbor resolution: ARP (IPv4) and Neighbor Discovery (IPv6), sharing one neighbor table model.
 3. ICMPv4 and ICMPv6 (errors, echo, PMTUD inputs, ND/MLD messages carried in ICMPv6).
 4. MLDv2 (required for IPv6 ND solicited-node multicast) and IGMPv3 (optional, for host multicast sockets).
-5. Address configuration: static, DHCPv4 client, IPv4 Address Conflict Detection, IPv6 SLAAC, DHCPv6 client
-   (stateless and stateful).
+5. Address configuration: static, DHCPv4 client, IPv4 Address Conflict Detection, IPv4 link-local (RFC 3927, used only when
+   DHCPv4 fails, §8.4), IPv6 SLAAC with optional optimistic DAD, DHCPv6 client (stateless and stateful).
 6. Routing table (host model), destination cache, source address selection.
-7. DNS stub resolver with a small cache.
+7. DNS stub resolver with a small cache; under `FEAT_MDNS` a minimal mDNS/DNS-SD responder and one-shot `.local` resolver (§13.3);
+   under `FEAT_SNTP` a minimal SNTP client (§13.4).
 
-Out of scope: forwarding/routing between interfaces (Eithernet is a host, not a router), IPsec (OI-L3-09),
-mDNS/DNS-SD (OI-L3-10), Mobile IP, IPv4 link-local autoconfiguration RFC 3927 (MAY, OI-L3-11).
+Out of scope in v1: forwarding/routing between interfaces (Eithernet is a host, not a router), **IPsec (AH, ESP, IKE; EN-L3-030,
+OI-L3-09 closed)**, DHCPv6 Reconfigure (EN-L3-425, OI-L3-15 closed), Mobile IP, mDNS reverse mapping and DNS-SD browsing
+(§13.3 offers address resolution and static service advertisement only). Optional, off by default: `FEAT_MDNS`, `FEAT_SNTP`,
+optimistic DAD (`L3.OPT_DAD`).
+
+- **EN-L3-030** [MUST] IPsec is out of scope for v1 (Project Lead ruling OI-L3-09, 2026-12-04). L3 MUST NOT implement the IPsec
+  protocols (AH, ESP) or IKE: it keeps no security-association or policy database, applies no IPsec processing to received or
+  transmitted datagrams, and has no IKE endpoint (UDP 500 and 4500 are ordinary closed ports unless a host or device socket
+  binds them). IPv4 protocol numbers 50 and 51 and IPv6 Next Header values 50 and 51 are unsupported protocols: they are
+  dropped and counted `PROTO_UNKNOWN` (0x1005) and answered per EN-L3-052 (IPv4, ICMPv4 Destination Unreachable code 2) and
+  EN-L3-134 (IPv6, ICMPv6 Parameter Problem code 1). Where shared-IP ownership rules apply (§17), a datagram that is not
+  device-owned is delivered to the host path unmodified under EN-L3-620 instead of being answered. IPsec is reserved for a
+  future version; no ID in this file is reserved for it. *Ref:* RFC 4301 §1 (not implemented); RFC 8200 §4; RFC 1122
+  §3.2.2.1; design (Project Lead ruling, OI-L3-09). *Verify:* T (CONF, TOPO-1/4, CS-IPV4, CS-IPV6): ESP and AH datagrams
+  to a device address elicit ICMPv4 code 2 / ICMPv6 Parameter Problem code 1 and increment `PROTO_UNKNOWN`; no response to IKE
+  on UDP/500 other than the ICMP Port Unreachable of EN-TCP-453; VT-CONF-L3-0030.
 
 - **EN-L3-001** [MUST] L3 MUST behave as a host per RFC 1122 and RFC 8504 and MUST NOT forward datagrams that are
   not addressed to one of its own addresses. Delivery of frames that belong to the host path (EN-L3-620) is L2 delivery and not forwarding. *Ref:* RFC 1122 §3.3.1.6, §3.3.4; RFC 8504 §5; RFC 8200 §1. *Verify:* T + BLK (IF-30/04/05/06 monitors) at CONF on TOPO-1 (both host transports where the req is host-visible); VT-CONF-L3-0001.
@@ -207,10 +222,10 @@ parameters (§14) and counters (§16) are CSRs in the NET window of IF-18 (addre
 
 | IF | Use by NET | Requirement |
 |---|---|---|
-| IF-07 `xpt_svc` | DHCPv4 (UDP 68), DHCPv6 (UDP 546), DNS (UDP, and TCP for TC=1) with `owner = NET` from the internal pool | EN-L3-503 |
+| IF-07 `xpt_svc` | DHCPv4 (UDP 68), DHCPv6 (UDP 546), DNS (UDP, and TCP for TC=1), mDNS responder (UDP 5353 with `mcast` joins, `FEAT_MDNS`), SNTP (UDP, `FEAT_SNTP`), all with `owner = NET` from the internal pool | EN-L3-503, EN-L3-464, EN-L3-482 |
 | IF-12 `rng` | DHCP xid, DUID-UUID, DNS ID/port seeds, RFC 7217 secret, IPv4/IPv6 fragment ID keys, flow-label key, ND/ACD jitter | EN-L3-530 |
 | IF-16 `buf` | RX cells arrive from MAC (RX_INGRESS); reassembly holds them; control frames from CTRL pool; `pressure` not consumed by NET | EN-L3-012, EN-L3-106 |
-| IF-17 `tmr` | Neighbor, DAD, RS, MLD/IGMP, reassembly, PMTU aging, ACD, DHCPv4/v6, DNS timers; NET multiplexes per-object deadlines onto at most `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` IF-17 timers | EN-L3-027 |
+| IF-17 `tmr` | Neighbor, DAD, RS, MLD/IGMP, reassembly, PMTU aging, ACD (including IPv4 link-local), DHCPv4/v6, DNS, `MDNS`, `SNTP` timers; NET multiplexes per-object deadlines onto at most `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` IF-17 timers | EN-L3-027 |
 | IF-18 `cfg` | `L3.*` parameters, counters, static neighbor/route tables | EN-L3-560 |
 | IF-19 `evt` | Exhaustion, DAD/ACD conflicts, protocol violations (EN-IFC-014) | EN-L3-501 |
 | IF-20 `trace` | Transaction taps on IF-30/04/05/06 (no payload) | EN-L3-028 |
@@ -220,8 +235,10 @@ parameters (§14) and counters (§16) are CSRs in the NET window of IF-18 (addre
 
 - **EN-L3-027** [MUST] NET MUST NOT require more than `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` concurrently armed IF-17
   timers (20 at the default `LIF_MAX` = 1; 32 at `LIF_MAX` = 4): 16 device-wide class timers (neighbor list,
-  reassembly list, destination-cache/PMTU aging, DNS, MLD/IGMP, ACD, RS, plus spares) and 4 per LIF (DHCPv4, DHCPv6,
-  DAD, RA/prefix lifetimes). Per-object deadlines (neighbor entries up to `L3.NBR_MAX` = max(`N_SOCKETS` + `N_INT_CONN`, 16), reassembly
+  reassembly list, destination-cache/PMTU aging, DNS, MLD/IGMP, ACD, RS, `MDNS` (`FEAT_MDNS`), `SNTP` (`FEAT_SNTP`), plus 7 spares) and 4 per LIF (DHCPv4, DHCPv6,
+  DAD, RA/prefix lifetimes). IPv4 link-local (EN-L3-297), optimistic DAD (the DAD timer) and DHCPv6 Reconfigure handling add no timer; `MDNS` and
+  `SNTP` are taken from the spares (EN-L3-479, EN-L3-487), so `L3.TMR_MAX` and the device total are unchanged. `TMR_CAP` is 102 at the 8/4 default
+  (ARCH 00 §7.5: XPT 52 + NET 20 + TLS 12 + SCE 4 + MGT 8 + LNK 2 + spare 4). Per-object deadlines (neighbor entries up to `L3.NBR_MAX` = max(`N_SOCKETS` + `N_INT_CONN`, 16), reassembly
   contexts, DNS queries, destination-cache entries up to 2 x `N_SOCKETS`) MUST be kept in NET-internal ordered lists
   driven by one IF-17 timer per class. `N_TLS_SESSIONS`, `N_INT_CONN` and `N_TW_ENTRIES` do not add NET timers
   (internal DHCP/DNS use the per-LIF and DNS class timers; TIME-WAIT is XPT). Timers longer than the IF-17
@@ -407,7 +424,7 @@ ipv6_rx(m):
   type is 0 or unrecognized, discard and send Parameter Problem code 0 pointing at the Routing Type field. RH0 MUST
   never be processed. Because L3 is a host and never forwards (EN-L3-001), a Routing header with Segments Left != 0
   of any recognized type MUST also be discarded. *Ref:* RFC 8200 §4.4; RFC 5095 §3; RFC 8754 §4.3 (SRH, host endpoint not supported). *Verify:* T (CONF, TOPO-1/4, CS-IPV6); VT-CONF-L3-0133.
-- **EN-L3-134** [MUST] Unrecognized Next Header values (including ESP/AH while IPsec is unsupported) MUST elicit
+- **EN-L3-134** [MUST] Unrecognized Next Header values (including ESP/AH, IPsec being out of v1, EN-L3-030) MUST elicit
   ICMPv6 Parameter Problem code 1 with the pointer at the offending Next Header field. *Ref:* RFC 8200 §4; RFC 4443 §3.4. *Verify:* T (CONF, TOPO-1/4, CS-IPV6); VT-CONF-L3-0134.
 - **EN-L3-135** [MUST] To bound processing, the total extension-header chain length MUST be limited by
   `L3.IPV6_EH_CHAIN_MAX` (default 256 bytes) and count by `L3.IPV6_EH_COUNT_MAX` (default 8); packets exceeding
@@ -636,7 +653,8 @@ stateDiagram-v2
   arrives that is not a loopback of our own NS. *Ref:* RFC 4862 §5.1, §5.4.2, §5.4.3, §5.4.4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
 - **EN-L3-272** [SHOULD] L3 SHOULD include a Nonce option in DAD NS and use it to detect looped-back NS. *Ref:* RFC 7527 §4. *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0272.
 - **EN-L3-273** [MUST] Tentative addresses MUST NOT be used as a source (except :: for DAD/MLD) and MUST NOT
-  accept packets other than NS/NA for that address. Optimistic DAD is not used (OI-L3-14). *Ref:* RFC 4862 §5.4; RFC 4429 (not adopted). *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0273.
+  accept packets other than NS/NA for that address. This is the default behavior; Optimistic DAD is an optional exception
+  that is off by default (`L3.OPT_DAD`, EN-L3-278, OI-L3-14 closed). *Ref:* RFC 4862 §5.4; RFC 4429 §3 (optional). *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0273.
 - **EN-L3-274** [MUST] On DAD failure of a link-local address derived from EUI-64, IPv6 on that LIF MUST be disabled
   and MGT notified; with RFC 7217 IIDs, L3 MUST retry with DAD_Counter+1 up to IDGEN_RETRIES (3), then disable. *Ref:* RFC 4862 §5.4.5; RFC 7217 §6. *Verify:* T (counter/IF-19 record check).
 - **EN-L3-275** [MUST] For each PIO with A=1, prefix length 64 (other lengths ignored for SLAAC on Ethernet), and
@@ -646,6 +664,26 @@ stateDiagram-v2
   traffic, but MUST NOT be chosen as source for new connections when a preferred address is available; on address
   removal NET MUST emit IF-04 `addr_event(REMOVED)` and XPT aborts connections bound to it (spec/21 §12.6). *Ref:* RFC 4862 §5.5.4; RFC 6724 §5 Rule 3. *Verify:* T (counter/IF-19 record check).
 - **EN-L3-277** [MUST] Static IPv6 addresses configured via MGT MUST also undergo DAD. *Ref:* RFC 4862 §5.4. *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0277.
+- **EN-L3-278** [MAY] L3 MAY support Optimistic DAD (RFC 4429) to shorten boot-to-usable time by about one second
+  (Project Lead ruling OI-L3-14, 2026-12-04). It is a runtime parameter, `L3.OPT_DAD`, **default off**, per LIF, effective for
+  addresses formed after the change; it is not a build tag. With `L3.OPT_DAD` off every address follows EN-L3-273 exactly,
+  and no Optimistic state, behavior or counter is reachable. *Ref:* RFC 4429 §3.3 (a host MAY configure an Optimistic
+  Address); RFC 4862 §5.4; design (Project Lead ruling, OI-L3-14). *Verify:* T (CONF, TOPO-4): default configuration never uses a
+  tentative address as source; VT-CONF-L3-0278.
+- **EN-L3-279** [MUST] When `L3.OPT_DAD` is on (EN-L3-278), NET MUST apply all of the following. (a) Eligibility: only SLAAC
+  global addresses with an RFC 7217 interface identifier (EN-L3-143), and only while the on-link router's link-layer address is
+  known (a neighbor entry or an RA with a Source Link-Layer Address option); link-local, static, DHCPv6, EUI-64-derived and
+  shared addresses (`L3.SHARED_IP` = ON, §17) always use standard DAD. (b) The address is flagged Optimistic, is usable as a
+  source at once, and DAD still runs as in EN-L3-271 without the initial random delay. (c) The address MUST NOT be the source
+  of a Neighbor Solicitation, MUST NOT appear with a Source Link-Layer Address option in an RS, NS or NA, and when a unicast
+  packet from it needs address resolution NET MUST NOT resolve from it (send via the default router or hold until DAD
+  ends). (d) NA replies for it to unicast NS MUST have the Override flag cleared; an NS from `::` for it MUST NOT be answered and
+  marks the address a duplicate. (e) On DAD failure the address is removed, IF-04 `addr_event(REMOVED)` is issued so that XPT
+  aborts connections bound to it (spec/21 §12.6), IF-19 0x2003 is raised and `OPTDAD_FAIL` counts. (f) Before the address is
+  used NET has published it to PSW as for any tentative address (EN-L3-629 (b)). IF-06 `addr_change` and the address snapshot
+  carry the Optimistic flag. *Ref:* RFC 4429 §3.2, §3.3; RFC 4862 §5.4.2, §5.4.3, §5.4.5; RFC 7217 §5; EN-L3-629. *Verify:* T (CONF,
+  TOPO-4): per-rule wire checks; a forged duplicate removes the address and resets a connection that used it; ineligible address
+  kinds show no Optimistic use; VT-CONF-L3-0279.
 
 ### 8.2 IPv4 static configuration
 
@@ -670,6 +708,94 @@ stateDiagram-v2
   RATE_LIMIT_INTERVAL (60 s). *Ref:* RFC 5227 §2.1.1. *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0286.
 - **EN-L3-287** [MUST] Conflict defense in BOUND state MUST follow the table (defend once per DEFEND_INTERVAL,
   `L3.ACD_POLICY` = DEFEND_ONCE (default) | ALWAYS_DEFEND (static addresses) | GIVE_UP). *Ref:* RFC 5227 §2.4. *Verify:* T (CONF, TOPO-4); VT-CONF-L3-0287.
+
+### 8.4 IPv4 link-local addressing (RFC 3927; SHOULD, only when DHCPv4 fails)
+
+Project Lead ruling OI-L3-11 (2026-12-04): IPv4 link-local addressing is SHOULD and is used only when DHCPv4 fails; the
+169.254/16 address is dropped as soon as DHCPv4 succeeds. The claim and defend machinery is the ACD of §8.3 with the RFC 3927
+timing constants, which equal the RFC 5227 constants of that table. One state machine runs per LIF:
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| LL_OFF | DHCPv4 client enabled, no static IPv4 address, link up, and no validated lease within `L3.IPV4LL_DHCP_WAIT_S` of the first DISCOVER / REBOOTING REQUEST (the DHCPv4 client keeps running, EN-L3-295) | pick candidate (EN-L3-291); wait rand(0, PROBE_WAIT = 1 s) | LL_PROBING |
+| LL_PROBING | timer, probes < PROBE_NUM (3) | ARP Probe (spa = 0, tpa = candidate), next in rand(PROBE_MIN = 1, PROBE_MAX = 2 s) | LL_PROBING |
+| LL_PROBING | ARP with spa == candidate, or foreign Probe with tpa == candidate, before ANNOUNCE_WAIT (2 s) after the last probe | conflicts++; pick a new candidate; after MAX_CONFLICTS (10) at most one new candidate per RATE_LIMIT_INTERVAL (60 s) | LL_PROBING |
+| LL_PROBING | ANNOUNCE_WAIT (2 s) after the last probe, no conflict | bind: IF-04 `addr_event(ADDED)`, IF-06 `addr_change` origin `LL`, on-link route 169.254/16 (EN-L3-294), first ARP announcement | LL_ANNOUNCING |
+| LL_ANNOUNCING | ANNOUNCE_NUM (2) announcements, ANNOUNCE_INTERVAL (2 s) apart | store candidate (EN-L3-296) | LL_BOUND |
+| LL_BOUND / LL_ANNOUNCING | conflicting ARP (spa == ours, sha != ours), none within DEFEND_INTERVAL (10 s) | broadcast one announcement (defend), record time | same |
+| LL_BOUND / LL_ANNOUNCING | second conflicting ARP within DEFEND_INTERVAL | reset connections on the address (IF-04 `addr_event(REMOVED)`), remove address and route, pick a new candidate | LL_PROBING |
+| any LL state | DHCPv4 reaches BOUND (lease validated, ACD of §8.3 ok) | remove the LL address and route, IF-04 `addr_event(REMOVED)`, cancel LL timers (EN-L3-295) | LL_OFF |
+| any LL state | link down, static IPv4 address configured, DHCPv4 DISABLE, or `L3.IPV4LL_ENABLE` off | remove address and route as above; keep the stored candidate | LL_OFF |
+
+```
+ll_candidate(lif, attempt):                       // EN-L3-291
+  if attempt == 0 and stored_candidate(lif): return stored_candidate(lif)
+  n = PRF(secret = rfc7217_secret, MAC_dev, lif, attempt) mod (254*256)    // 169.254.1.0 .. 169.254.254.255
+  return 169.254.0.0 + 256 + n
+```
+
+- **EN-L3-290** [SHOULD] L3 SHOULD implement IPv4 link-local autoconfiguration per RFC 3927, controlled by
+  `L3.IPV4LL_ENABLE` (runtime, per LIF, default true), and use it only when the DHCPv4 client of the LIF has failed to obtain a
+  lease (EN-L3-295). If it is implemented, EN-L3-291 to EN-L3-297 are mandatory. It is never used while a static IPv4 address is
+  configured on the LIF or while DHCPv4 is disabled, and NET never claims a link-local address on behalf of the host for a
+  shared address (`L3.SHARED_ADDR_MASTER`, §17.2). *Ref:* RFC 3927 §1.9, §2; Project Lead ruling OI-L3-11; design. *Verify:* T
+  (CONF, TOPO-4, CS-DHCPv4): no DHCP server: a 169.254/16 address is configured after about `L3.IPV4LL_DHCP_WAIT_S` plus the claim time; with a
+  static address, or with the parameter off, none is; VT-CONF-L3-0290.
+- **EN-L3-291** [MUST] Candidate selection MUST use the range 169.254.1.0 to 169.254.254.255 inclusive (the first and last 256
+  addresses are never selected), derived from a keyed PRF over the RFC 7217 secret of SEC (IF-12), `MAC_dev` and the LIF so that
+  different devices generate different sequences and the sequence does not expose the MAC; the first candidate after a boot is
+  the stored one when NET has it (EN-L3-296). Candidates are never taken from the real-time clock or from any value identical in
+  every device. *Ref:* RFC 3927 §2.1; RFC 7217 §5 (secret); EN-L3-530. *Verify:* I + T (statistical, TOPO-4): 1000 candidate sequences
+  from devices with different secrets are in range and have no systematic collision; VT-CONF-L3-0291.
+- **EN-L3-292** [MUST] Claiming MUST follow the table: ARP Probes with sender IP 0.0.0.0 and the device MAC, after rand(0, 1 s),
+  PROBE_NUM = 3 probes spaced rand(1, 2 s), claim success ANNOUNCE_WAIT = 2 s after the last probe with no conflicting ARP
+  packet (any ARP with spa == candidate, or a foreign Probe for the candidate) and then ANNOUNCE_NUM = 2 ARP announcements
+  (spa = tpa = address) ANNOUNCE_INTERVAL = 2 s apart. Worst case from start to BOUND: 1 + 2 x 2 + 2 + 2 = 9 s; best case 3 s.
+  The probing of §8.3 runs for LL addresses whatever `L3.ACD_ENABLE` says (RFC 3927 requires it), and the candidate is
+  published to PSW before the first Probe (EN-L3-629 (b)). *Ref:* RFC 3927 §2.2, §2.2.1, §2.4; RFC 5227 §2.1.1; EN-L3-629.
+  *Verify:* T (CONF, TOPO-4) + BLK (IF-30 timeline): probe and announcement counts and spacing within the stated bounds; a
+  conflicting ARP before the end of ANNOUNCE_WAIT forces a new candidate; VT-CONF-L3-0292.
+- **EN-L3-293** [MUST] After MAX_CONFLICTS (10) conflicts while acquiring, NET MUST probe no more than one new candidate per
+  RATE_LIMIT_INTERVAL (60 s). In LL_BOUND and LL_ANNOUNCING NET MUST NOT ignore a conflicting ARP packet (request or reply with
+  spa == our address and a different sha): the first within DEFEND_INTERVAL (10 s) is answered with one broadcast announcement
+  (defend, the RFC 3927 §2.5 option (b), chosen to keep connections); a second within DEFEND_INTERVAL makes NET reset the
+  connections on the address, cease using it and select a new candidate. `L3.ACD_POLICY` GIVE_UP (EN-L3-287) selects the §2.5
+  option (a): configure a new candidate at the first conflict. *Ref:* RFC 3927 §2.2.1, §2.5; RFC 5227 §2.1.1, §2.4. *Verify:* T
+  (CONF, TOPO-4): first conflict yields one announcement and no state change; second within 10 s removes the address; 11th
+  conflict spaces candidates by 60 s; VT-CONF-L3-0293.
+- **EN-L3-294** [MUST] Forwarding and address rules for 169.254/16: (a) all ARP packets (replies as well as requests) whose
+  sender IP is a link-local address MUST be sent with a link-layer broadcast destination; (b) a destination in 169.254/16
+  (except 169.254.255.255) MUST be resolved by ARP and sent directly on the LIF, whether the LIF holds a link-local or a
+  routable address, and MUST NOT be sent to a router; the route entry is origin `LL`, on-link, never subnetted (a /16 only), and
+  EN-L3-340/341 lookups for 169.254/16 never select a gateway; (c) a datagram with a link-local source and a routable
+  destination is sent only when no routable source exists on the LIF and then also directly on-link, never to a router; (d) a
+  datagram with a link-local source or destination is never forwarded (NET is not a router) and IF-04 `tx` to 169.254/16 without
+  an explicit LIF fails with `ST_INVAL` when more than one LIF could carry it (as EN-L3-145 for IPv6); (e) a source in 169.254/16
+  is not a martian under EN-L3-055 on a LIF that holds, or may claim, a link-local address; (f) when a routable address is
+  also present it is preferred as source for new communications (EN-L3-360 with RFC 3927 §2.6.1). *Ref:* RFC 3927 §2.5, §2.6.1,
+  §2.6.2, §2.7, §2.8; RFC 1122 §3.3.1; RFC 6890. *Verify:* T (CONF, TOPO-1/4): captured ARP replies for a link-local address
+  are broadcast; a gateway is never the next hop for 169.254/16; VT-CONF-L3-0294.
+- **EN-L3-295** [MUST] DHCPv4 interaction. The DHCPv4 client is not altered by link-local state (RFC 3927 §2.11): it keeps
+  sending DISCOVER / REQUEST as in §11.1 with its normal retransmission and never unconfigures or delays a lease because an LL
+  address exists. "DHCPv4 fails" means that no lease has been validated by `L3.IPV4LL_DHCP_WAIT_S` (default 60 s, range
+  15-300) after the first DISCOVER (or, with a stored lease, after the INIT-REBOOT REQUEST), or that a bound lease expired
+  without a replacement for that long. When the client reaches BOUND (lease validated, ACD ok), NET MUST remove the
+  link-local address and its route at that moment, issue `addr_event(REMOVED)` so that XPT resets connections still bound to
+  it (spec/21 §12.6, RFC 3927 §2.5 "SHOULD actively attempt to reset"), and stop the LL timers; an ACK that fails ACD stays in
+  CHECKING and leaves the LL address in place. DHCP-assigned addresses in 169.254/16 are not accepted (EN-L3-390 treats them
+  as an invalid lease). *Ref:* RFC 3927 §1.9, §2.6.1, §2.11; RFC 2131 §3.1; RFC 2131 §2.2; design (ruling OI-L3-11). *Verify:* T
+  (CONF, TOPO-4, CS-DHCPv4): DHCP server appears after the LL address is bound: lease taken, LL address removed at BOUND, a
+  connection on it reset, no DHCP retransmission timing changed; VT-CONF-L3-0295.
+- **EN-L3-296** [SHOULD] When NET has persistent storage through MGT (IF-24, OI-L3-08) it SHOULD restore the last bound
+  link-local candidate as the first candidate after a boot, and MUST NOT depend on it (volatile otherwise). *Ref:* RFC 3927
+  §2.1. *Verify:* T (CONF, TOPO-4): after a restart the same candidate is probed first; VT-CONF-L3-0296.
+- **EN-L3-297** [MUST] An address with origin `LL` MUST be reported through IF-06 `addr_change`, IF-04 `addr_event`, the
+  address snapshot (origin LL) and IF-19 0x2002; conflicts raise IF-19 0x2004; counters `IPV4LL_CLAIMS`, `IPV4LL_CONFLICTS`,
+  `IPV4LL_DROPPED_DHCP` are kept per LIF. **Timer budget:** IPv4 link-local uses no new IF-17 timer: probe, announce, defend
+  and rate-limit deadlines are entries of the existing ACD class timer list, and the `L3.IPV4LL_DHCP_WAIT_S` deadline is an
+  entry of the LIF's DHCPv4 timer (EN-L3-027). `L3.TMR_MAX` and `TMR_CAP` do not change. *Ref:* RFC 3927 §2.2, §2.5; ARCH 00
+  EN-ARCH-023; EN-L3-026, EN-L3-027. *Verify:* T + BLK (IF-17 monitor): concurrent NET timers <= `L3.TMR_MAX` during an IPv4LL
+  claim with DHCP retransmissions running; VT-CONF-L3-0297.
 
 ## 9. Routing table, destination cache, source address selection
 
@@ -700,6 +826,7 @@ route_query(dst, src_hint):
   dc = destcache_lookup(dst, zone)
   if dc and dc.valid and (src_hint == ANY or dc.src == src_hint): return dc
   if dst is link-local or multicast: nh = dst; lif = zone_or_fail
+  elif dst in 169.254/16 (not 169.254.255.255): nh = dst; lif = lif_or_fail   // EN-L3-294: on-link only, never a gateway
   else:
     r = lpm(dst, constraint: src_hint==ANY or r.lif owns src_hint)       // EN-L3-342
     if not r: return ST_UNREACH
@@ -826,12 +953,12 @@ State table:
 |---|---|---|---|
 | INIT | start | new xid (RNG); delay rand(1,10) s on first boot; broadcast DISCOVER | SELECTING |
 | SELECTING | OFFER (xid, chaddr match) | record; after first offer + `L3.DHCP4_OFFER_WAIT_MS` (default 0: take first) choose | REQUESTING |
-| SELECTING | retrans timer | rebroadcast DISCOVER, backoff | SELECTING |
+| SELECTING | retrans timer | rebroadcast DISCOVER, backoff; if `L3.IPV4LL_DHCP_WAIT_S` has elapsed without a lease, start IPv4 link-local (§8.4, EN-L3-295); DHCP continues | SELECTING |
 | REQUESTING | ACK | validate (§11.2), start ACD | CHECKING |
 | REQUESTING | NAK | discard offer | INIT |
 | REQUESTING | retrans exhausted (`L3.DHCP4_REQ_RETRIES` = 4) | - | INIT |
 | CHECKING | ACD conflict | DECLINE, wait 10 s | INIT |
-| CHECKING | ACD ok | configure address, routes, DNS, MTU; set T1/T2/lease timers; persist lease (if NVM, OI-L3-08) | BOUND |
+| CHECKING | ACD ok | configure address, routes, DNS, MTU; set T1/T2/lease timers; persist lease (if NVM, OI-L3-08); remove any IPv4 link-local address (EN-L3-295) | BOUND |
 | BOUND | T1 | unicast REQUEST (ciaddr set) | RENEWING |
 | RENEWING | ACK | update lease | BOUND |
 | RENEWING | T2 | broadcast REQUEST | REBINDING |
@@ -862,7 +989,7 @@ State table:
 ### 11.2 Lease validation
 
 - **EN-L3-390** [MUST] An ACK MUST be rejected (treated as NAK-less failure, DECLINE not sent) if yiaddr is 0.0.0.0,
-  broadcast, multicast, loopback, or the subnet mask is non-contiguous, or the lease time option is absent. *Ref:* RFC 2131 §4.3.1 (server MUST include lease time); RFC 1122 §3.3.1.1 / §3.2.1.3; design. *Verify:* T (CONF, TOPO-4, CS-DHCPv4); VT-CONF-L3-0390.
+  broadcast, multicast, loopback, in 169.254/16 (EN-L3-295), or the subnet mask is non-contiguous, or the lease time option is absent. *Ref:* RFC 2131 §4.3.1 (server MUST include lease time); RFC 1122 §3.3.1.1 / §3.2.1.3; design. *Verify:* T (CONF, TOPO-4, CS-DHCPv4); VT-CONF-L3-0390.
 
 ## 12. DHCPv6 client (`FEAT_DHCP6`)
 
@@ -905,8 +1032,18 @@ delegation) is not applicable to a host and is not supported.
   List (24), SOL_MAX_RT (82), INF_MAX_RT (83) and Information Refresh Time (32, stateless only). *Ref:* RFC 8415 §21.7, §21.23, §21.24, §21.25; RFC 3646 §3, §4. *Verify:* T (CONF, TOPO-4, CS-DHCPv6); FEAT_DHCP6 builds; VT-CONF-L3-0423.
 - **EN-L3-424** [MUST] [FEAT_DHCP6] Addresses from IA_NA MUST be subject to DAD and installed as /128 (on-link determination from
   RA PIO only). *Ref:* RFC 8415 §18.2.10.1; RFC 5942 §4. *Verify:* T (CONF, TOPO-4, CS-DHCPv6); FEAT_DHCP6 builds; VT-CONF-L3-0424.
-- **EN-L3-425** [MUST] [FEAT_DHCP6] Reconfigure messages MUST be ignored unless Reconfigure Key authentication is supported;
-  baseline does not support it (OI-L3-15). *Ref:* RFC 8415 §18.2.11, §20.4. *Verify:* I + BLK (IF-12 monitor) + T (statistical).
+- **EN-L3-425** [MUST] [FEAT_DHCP6] DHCPv6 Reconfigure is out of v1 (Project Lead ruling OI-L3-15, 2026-12-04). The client MUST
+  ignore every Reconfigure message (message type 10) it receives on UDP/546, whether or not it carries an Authentication
+  option: no Renew, Rebind or Information-request is triggered, no state changes, no reply is sent, and each message is
+  counted (`DHCP6_RECONF_IGN` per LIF, attributed to drop code 0x1016 until IFC assigns a dedicated code, EN-L3-562). Reconfigure
+  Key authentication (RKAP) is not implemented. Renew and Rebind keep their T1/T2 timing (EN-L3-420). *Ref:* RFC 8415 §18.2.11,
+  §20.4 (RKAP, not implemented); design (Project Lead ruling, OI-L3-15). *Verify:* T (CONF, TOPO-4, CS-DHCPv6); FEAT_DHCP6 builds: a
+  Reconfigure (valid or forged, from the server or from anyone) elicits no message and no change, and the counter increments by the
+  number sent; VT-CONF-L3-0425.
+- **EN-L3-427** [MUST] [FEAT_DHCP6] The client MUST NOT include the Reconfigure Accept option (OPTION_RECONF_ACCEPT, 20) in any message
+  it sends, so that servers are told by default that it does not accept Reconfigure; an Information-request or Solicit carrying
+  no such option is the only form used. *Ref:* RFC 8415 §21.20 (absence means "unwilling"), §18.2.11. *Verify:* T (CONF, TOPO-4,
+  CS-DHCPv6); FEAT_DHCP6 builds: no option code 20 in any transmitted message; VT-CONF-L3-0427.
 - **EN-L3-426** [MUST] When `FEAT_DHCP6` is off, NET MUST NOT send or process DHCPv6 messages, IF-06 `dhcp_ctl` with a
   v6 mode other than OFF MUST fail with `ST_UNSUPP`, and IPv6 address configuration MUST be by SLAAC (or static
   configuration) only. *Ref:* ARCH 00 EN-ARCH-026; RFC 4862. *Verify:* T: a `FEAT_DHCP6`-off build, faced with an RA M or O flag, sends no DHCP message on UDP/546-547 and still configures a SLAAC address.
@@ -973,6 +1110,213 @@ dns_accept(q, pkt, from):
   excess requests are queued up to `L3.DNS_QUEUE_MAX` (default 8) and beyond that fail with `ST_BUSY` (IF-05). *Ref:* design; RFC 5452 §9.3 (limit duplicate outstanding queries). *Verify:* A (design bound) + T (CONF, TOPO-4, CS-DNS) at the bound and bound+1 (VER EN-VER-075 sweep); VT-CONF-L3-0461.
 - **EN-L3-462** [SHOULD] Identical outstanding questions SHOULD be coalesced into one network query. *Ref:* RFC 5452 §9.3. *Verify:* T (CONF, TOPO-4, CS-DNS); VT-CONF-L3-0462.
 
+### 13.3 mDNS and DNS-SD (`FEAT_MDNS`, MAY, off by default)
+
+Project Lead ruling OI-L3-10 (2026-12-04): mDNS/DNS-SD (RFC 6762, RFC 6763) is MAY under the tag `FEAT_MDNS`, off by default. The
+tag does not yet exist in ARCH 00: it is requested of the Systems Architect (OI-L3-31, with its CAP_FEAT bit and a REG `CAP0` mirror
+bit). The design is deliberately minimal: a **responder** that probes, announces and defends one host name (and optionally a few
+static DNS-SD service instances) and a **one-shot resolver** that answers IF-05 `resolve` of names under `.local`. There is no
+caching of other hosts' records, no continuous querying, no reverse mapping and no DNS-SD browsing in v1. The scope is the local
+link only.
+
+State (one machine per LIF for the host name, shared service list):
+
+| State | Event | Action | Next |
+|---|---|---|---|
+| OFF | `L3.MDNS_ENABLE` = 1 (LIF up, at least one usable address) | open the responder endpoint, join the groups (EN-L3-464) | PROBE_WAIT |
+| PROBE_WAIT | after rand(0, 250 ms) | send probe 1 (QU, type ANY, proposed records in Authority) | PROBING |
+| PROBING | 250 ms after the previous probe, probes < 3 | send the next probe | PROBING |
+| PROBING | 250 ms after probe 3, no conflict | publish records | ANNOUNCING |
+| PROBING | conflicting response (EN-L3-470), or a simultaneous probe whose proposed records are lexicographically later, i.e. we lose (EN-L3-468) | conflict: rename (EN-L3-470); tie-break lost: wait 1 s and re-probe | PROBE_WAIT |
+| ANNOUNCING | 2 unsolicited responses, 1 s apart (cache-flush bit on unique records) | - | ACTIVE |
+| ACTIVE | query for an owned record | respond (EN-L3-471, EN-L3-472) | ACTIVE |
+| ACTIVE | conflicting response record | reset the conflicted records to probing (EN-L3-470) | PROBE_WAIT |
+| ACTIVE | address added, removed or changed | re-announce, goodbye for removed rdata (EN-L3-469) | ACTIVE |
+| ACTIVE / any | disable, LIF down, link down | goodbye if possible, leave groups, close endpoint (EN-L3-477) | OFF |
+
+- **EN-L3-463** [MAY] [FEAT_MDNS] NET MAY provide a minimal mDNS responder and one-shot resolver as specified in this section, only in
+  builds with `FEAT_MDNS`. The runtime parameter `L3.MDNS_ENABLE` (per device, default **off** even when the tag is built) enables it
+  on every LIF that is up. While it is off, or the tag is not built, NET MUST NOT send any mDNS message, MUST NOT join the mDNS groups,
+  MUST NOT bind UDP/5353, and names under `.local` are resolved exactly as any other name (unicast DNS, §13.2). *Ref:* RFC 6762
+  §1, §13; RFC 6763; Project Lead ruling OI-L3-10; ARCH 00 (tag requested). *Verify:* T (CONF, TOPO-4, CS-DNS); FEAT_MDNS builds: no mDNS
+  or group-join traffic on the wire by default; a non-FEAT_MDNS build lacks the parameter; VT-CONF-L3-0463.
+- **EN-L3-464** [MUST] [FEAT_MDNS] The responder MUST use one NET-internal IF-07 UDP endpoint (`owner = NET`, bound to UDP 5353 on
+  any address, IPv4 and IPv6, `REUSEADDR`) drawn from the `N_INT_CONN` internal set (EN-L3-503), and MUST join the groups 224.0.0.251 and
+  ff02::fb on each enabled LIF **through the existing IF-07 v0.3 `mcast` mechanism** (`udp_join` alias, EN-TCP-460): XPT refcounts per
+  (LIF, group) and drives NET through IF-04 `lif_mcast`, which causes the IGMP/MLD reports of §6.3 and the MAC multicast filter
+  update; the joins count against `L3.MCAST_GROUPS_MAX`. With `L3.IGMP_ENABLE` false the IPv4 join fails with `ST_UNSUPP` (EN-L3-154)
+  and mDNS runs on IPv6 only. The groups are left on disable, LIF down or link down (EN-L3-477). If no internal connection is free
+  the enable fails with `ST_LIMIT`: the default `N_INT_CONN` = 8 has one spare connection, which `FEAT_SNTP` also wants
+  (EN-ARCH-022), so a build with both tags needs `N_INT_CONN` + 1 (OI-L3-31). *Ref:* IFC 01 IF-07 v0.3 `mcast`; spec/21 EN-TCP-460,
+  EN-TCP-062; RFC 1112 §6.1; RFC 3376 §5; RFC 3810 §6; RFC 6762 §5.2, §15; ARCH 00 EN-ARCH-022. *Verify:* T (CONF, TOPO-1/4, CS-UDP) + BLK
+  (IF-07/IF-04 monitors): enabling emits IGMP and MLD reports for the two groups, and disabling sends the leaves; with the internal set
+  exhausted the enable returns `ST_LIMIT`; VT-CONF-L3-0464.
+- **EN-L3-465** [MUST] [FEAT_MDNS] Scope is the local link. Every mDNS message NET sends MUST carry IPv4 TTL 255 or IPv6 hop limit 255 and be
+  sent only on the LIF it concerns, to 224.0.0.251:5353 or [ff02::fb]:5353, or by unicast only in the three cases of EN-L3-471. NET MUST
+  accept a received mDNS message only if (a) it arrived on a LIF where mDNS is enabled, (b) its destination is one of the two groups, or its
+  source is on-link for that LIF (RFC 6762 §11 subnet test; IPv4 link-local counts as on-link), (c) its TTL / hop limit is 255, and
+  (d) a response has UDP source port 5353; any other message is dropped and counted (`MDNS_RX_INVALID`, drop code 0x1016, EN-L3-562).
+  Address records published on a LIF contain only that LIF's addresses, and a query received on one LIF is never answered on or relayed to
+  another. NET never forwards an mDNS message. *Ref:* RFC 6762 §6 (source port 5353), §11 (source address check; TTL 255 is SHOULD there
+  and hardened here), §14 (multiple interfaces); RFC 3927 §2.7, §2.8; RFC 4861 §6.1 (hop limit 255 analogy). *Verify:* T (CONF, SEC,
+  TOPO-4): messages with TTL 254, off-link unicast source, or a response from another source port are dropped and counted; no mDNS frame is
+  seen on another LIF; transmitted TTL is 255; VT-CONF-L3-0465.
+- **EN-L3-466** [MUST] [FEAT_MDNS] The responder MUST own one host name, `L3.MDNS_HOSTNAME` (an LDH label of at most 63 octets, default
+  `eithernet-` followed by the last three octets of the factory MAC in lowercase hexadecimal), in the domain `local.`, and publish
+  as *unique* records: an A record for each valid IPv4 address (including an IPv4 link-local address) and an AAAA record for each valid,
+  non-tentative IPv6 address (including link-local) of the LIF, TTL 120 s. For types it has none of, NET MUST answer a query for the name
+  with an NSEC negative response (it owns the name for all types). It publishes no reverse PTR records and never publishes a
+  tentative or removed address. *Ref:* RFC 6762 §6, §6.1, §6.2, §10, §16; RFC 3927 §2.9 (link-local
+  addresses never in unicast DNS; mDNS is link-local scope). *Verify:* T (CONF, TOPO-4, CS-DNS): queries for A, AAAA and ANY return the LIF
+  addresses and an NSEC for the missing type; VT-CONF-L3-0466.
+- **EN-L3-467** [MUST] [FEAT_MDNS] Probing: before using a unique name NET MUST wait a random delay uniform in 0-250 ms, then send three
+  probe queries 250 ms apart, each a query for the name with type ANY, class IN and the unicast-response (QU) bit set, with the proposed
+  records in the Authority section; probing ends successfully 250 ms after the third probe if no conflicting response arrived. Probes MUST NOT
+  be answered from any cache, and an apparently conflicting response received before the first probe is sent MUST be ignored. A
+  conflicting response during probing makes NET defer and choose a new name (EN-L3-470). If fifteen conflicts occur within ten seconds NET
+  MUST wait at least five seconds before each further probe attempt. *Ref:* RFC 6762 §8.1, §5.4. *Verify:* T (CONF, TOPO-4) + BLK (IF-30
+  timeline): probe count, spacing and content as stated; the 15-in-10 s rule against a conflict generator; VT-CONF-L3-0467.
+- **EN-L3-468** [MUST] [FEAT_MDNS] Simultaneous probes: when NET is probing and receives a probe query for the same name, it MUST compare the
+  proposed records of that query's Authority section with its own as RFC 6762 §8.2 (class without the cache-flush bit, then type, then the
+  raw uncompressed rdata as unsigned bytes; the lexicographically later set wins). If its own set is later NET ignores the other probe; if
+  earlier NET defers, waits one second and probes again. Identical rdata is not a conflict. *Ref:* RFC 6762 §8.2, §8.2.1. *Verify:* T (CONF,
+  TOPO-4): two devices probing the same name end with one name kept and one retry after 1 s; unsigned comparison of bytes above 127; VT-CONF-L3-0468.
+- **EN-L3-469** [MUST] [FEAT_MDNS] Announcing and updating: after probing NET MUST send at least two unsolicited multicast responses 1 s apart
+  with all newly registered records (cache-flush bit set on unique records, answers only for records it is authoritative for); it MAY send up
+  to eight, each interval at least double the previous. It MUST NOT send periodic announcements. When an address of the LIF changes it MUST
+  re-announce the changed records (no re-probe), at most ten updates per minute, and SHOULD send a goodbye (TTL 0) for a removed address
+  record, with the record's name, type, class and rdata. *Ref:* RFC 6762 §8.3, §8.4, §10.1, §10.2. *Verify:* T (CONF, TOPO-4): exactly two
+  announcements 1 s apart; no traffic while idle; an address change causes one re-announcement; VT-CONF-L3-0469.
+- **EN-L3-470** [MUST] [FEAT_MDNS] Conflict: a received response whose record has the same name, type and class as one of NET's unique
+  records but different rdata, in any section, MUST immediately reset the conflicted record set to probing. A name lost during probing, or
+  one that is lost again after a reset, is replaced: NET appends "-2" (then "-3", ...) to the label, probes again and keeps the new name
+  for the current boot (persisting it through MGT is SHOULD, OI-L3-08), raises IF-19 0x200B (WARN, `evt.ctx` = rename count) and counts
+  `MDNS_CONFLICTS`; after one minute without finding a free name it raises 0x200B with `evt.ctx` 0xFFFF and stops retrying until the next
+  link or address change. Records with identical rdata, including from another responder, are not conflicting. *Ref:* RFC 6762 §9, §8.1.
+  *Verify:* T (CONF, TOPO-4): a second host announcing the same name with different addresses makes NET re-probe and rename; the event and
+  counter appear; VT-CONF-L3-0470.
+- **EN-L3-471** [MUST] [FEAT_MDNS] Responding: NET MUST answer only for records it is authoritative for, only for a query whose question
+  matches a record (name, type or ANY, class IN or ANY) or an owned name with an absent type (NSEC), and never place questions in a response.
+  A response to a query from UDP port 5353 is multicast to the group on the receiving LIF, with the destination and source port 5353, unless
+  the question had the QU bit set and the source is on-link, in which case it MAY be unicast to the sender. A query from any other source
+  port is a legacy one-shot query: NET MUST answer it by unicast to that address and port, repeating the query ID and the question, with
+  TTL at most 10 s and without the cache-flush bit. A response to a probe for an owned name MUST be sent at once; other answers for
+  unique records are sent without delay; a query with the TC bit set is answered after a random delay of 400-500 ms. Known-answer
+  suppression (RFC 6762 §7.1) SHOULD be honored for records whose remaining TTL is at least half the original. Responses use a single
+  datagram of at most the LIF MTU minus headers and are never IP-fragmented. *Ref:* RFC 6762 §6, §6.1, §6.2, §6.7, §7.1, §8.1 (probe
+  defense), §17, §18.12. *Verify:* T (CONF, TOPO-4, CS-DNS): multicast, QU and legacy queries get the stated destinations, IDs and TTLs; a
+  probe for the owned name is defended within one frame time; VT-CONF-L3-0471.
+- **EN-L3-472** [MUST] [FEAT_MDNS] Rate limiting is applied per frame. (a) NET MUST NOT multicast a given record on a LIF more often than once
+  per second (once per 250 ms only for the defense of a probe). (b) Outbound: a token bucket per LIF `L3.MDNS_TX_RATE` (default 20 frames/s,
+  burst 10) bounds all mDNS frames NET sends; a response or announcement over the budget is suppressed and counted `MDNS_TX_RATELIMIT`
+  (probes are never suppressed but are subject to EN-L3-467). (c) Inbound: a token bucket per LIF `L3.MDNS_RX_RATE` (default 100 frames/s,
+  burst 20) is checked before parsing; excess frames are dropped and counted (`MDNS_RX_RATELIMIT`, drop code 0x1016); in addition at most
+  `L3.MDNS_SRC_QPS` (default 10) queries per second per source address are answered. (d) A received message with more than
+  `L3.MDNS_RR_MAX` (default 32) questions plus records, a name that fails EN-L3-455 or compression-loop checks (EN-L3-533), or a size above
+  the LIF MTU (an IP-fragmented mDNS datagram) is dropped and counted `MDNS_RX_INVALID`. *Ref:* RFC 6762 §6 (one multicast per record per
+  second; 250 ms for probes), §17, §21; RFC 8085 §3.1; EN-L3-500. *Verify:* T (CONF, SEC, TOPO-4): a flood of queries yields at most the
+  stated frames out; an over-rate inbound flood leaves the NET CPU budget and the DNS resolver unaffected; counters match; VT-CONF-L3-0472.
+- **EN-L3-473** [MUST] [FEAT_MDNS] Resolver: with mDNS enabled, an IF-05 `resolve` whose name ends in `.local` (case-insensitive,
+  `.local.` included) MUST be resolved only by a one-shot mDNS query, never by unicast DNS and never with the search list appended
+  (EN-L3-459), and MUST be queried from an ephemeral UDP source port chosen as in EN-L3-451 (never UDP 5353) over one of the DNS internal
+  UDP endpoints, counted against `L3.DNS_INFLIGHT_MAX`. The query (type A and/or AAAA, class IN, QU bit clear, a fresh random ID from IF-12) is sent to 224.0.0.251:5353 and [ff02::fb]:5353 on every LIF that is up and has the
+  family, at time 0 and again 1 s later, up to `L3.MDNS_QUERY_TIMEOUT_MS` (default 3000). Literals, `localhost` names and the other
+  special names of EN-L3-457 are handled before this rule. With mDNS off, `.local` follows §13.2. *Ref:* RFC 6762 §3, §5.1 (one-shot,
+  not from port 5353), §6.7 (legacy unicast reply), §22.1 (".local" reserved); RFC 6761. *Verify:* T (CONF, TOPO-4, CS-DNS): a `.local` name
+  produces mDNS queries from a port other than 5353, none to the unicast server, no search suffix; VT-CONF-L3-0473.
+- **EN-L3-474** [MUST] [FEAT_MDNS] Resolver acceptance and results: a response is accepted only if its destination port is the query's source
+  port, the source passes the on-link test of EN-L3-465, the ID, QR=1, RCODE 0 and the repeated question match (EN-L3-452 rules, case-insensitive),
+  and the record names are inside the answer chain. The first response that carries an address of a requested type completes the request
+  (`DnsOutcome` OK, addresses ordered by EN-L3-361); an NSEC response asserting that the requested type does not exist completes it with
+  `ST_NOT_FOUND` and `DnsOutcome` NODATA; there is no NXDOMAIN in mDNS; no response by the deadline gives `ST_TIMEOUT`. IPv6 link-local
+  (fe80::/10) answers are returned only when exactly one LIF has IPv6 enabled (EN-L3-145), otherwise they are discarded and counted
+  `MDNS_RX_INVALID`. Answers are cached under EN-L3-456 with the TTL as received (at most 10 s on legacy replies, so entries are short-lived);
+  negative answers are cached for at most 10 s. *Ref:* RFC 6762 §5.1, §6.1, §6.7, §11, §18.11; IFC 01 IF-05 v0.3; RFC 5452 §9.1 (analogy).
+  *Verify:* T (CONF, TOPO-4, CS-DNS): responder replies with and without the queried type; a spoofed response from the wrong port, from off-link,
+  or with the wrong ID is ignored; timeout gives `ST_TIMEOUT`; VT-CONF-L3-0474.
+- **EN-L3-475** [MUST] [FEAT_MDNS] mDNS is not enabled together with shared-IP: `L3.MDNS_ENABLE` = 1 MUST be refused with `CFG_CONFLICT` while
+  `L3.SHARED_IP` = ON (the responder would own UDP/5353 on an address the host also uses), and switching `L3.SHARED_IP` on (a class-N change,
+  EN-L3-600) while mDNS is enabled MUST first disable mDNS (EN-L3-477) and raise IF-19 0x200D. In separate-MAC separate-IP mode the device
+  has its own addresses and MAC, so the host path and the device stack are different nodes on the link: the mDNS names they use are kept
+  distinct by the probing of EN-L3-467 across the wire, and the multicast delivery of the two groups follows the MAC filter set by the
+  group joins (frame handling to be confirmed by the Hardware Engineer, OI-L3-32). *Ref:* SEC 31 EN-SEC-234, EN-SEC-239; EN-L3-612, EN-L3-627;
+  design. *Verify:* T (DEV, TOPO-9): the enable is refused in shared-IP mode with the stated status, and a mode switch disables mDNS; VT-DEV-L3-0475.
+- **EN-L3-476** [MAY] [FEAT_MDNS] NET MAY advertise up to `L3.MDNS_SVC_MAX` (default 2, 0 disables) DNS-SD service instances configured
+  through MGT (service type `_name._tcp` or `_name._udp`, an instance label, port, TXT data of at most 255 octets), as the shared PTR
+  record of the type and the unique SRV (priority 0, weight 0, target the host name) and TXT records of the instance. The unique records
+  are probed together with the host name in one probe (RFC 6762 §8.1) and follow EN-L3-468 to EN-L3-470 (instance label renamed with
+  " (2)" or "-2"). There is no DNS-SD browsing, no subtype and no service-type enumeration response in v1, and NET does not check that the
+  port is a device-owned listener. *Ref:* RFC 6763 §4, §5, §6, §7; RFC 6762 §8.1, §9. *Verify:* T (CONF, TOPO-4, CS-DNS): a configured
+  instance is probed, announced and answered for PTR, SRV and TXT queries; VT-CONF-L3-0476.
+- **EN-L3-477** [MUST] [FEAT_MDNS] Teardown: on `L3.MDNS_ENABLE` = 0, LIF down, link down, address removal or quiesce (EN-L3-029) NET MUST
+  send best-effort goodbye responses (TTL 0) for the records affected when the link still permits, leave the groups through `mcast`, close the
+  endpoint and clear all mDNS state (names and renames held for the boot remain). After link up or an address change NET re-probes the
+  affected unique names if the link or addresses changed while mDNS was active (an address added to an existing record set is a
+  re-announcement, EN-L3-469). *Ref:* RFC 6762 §8.3, §8.4, §10.1, §10.3, §13. *Verify:* T (CONF, TOPO-4): goodbyes and group leaves on disable;
+  after a link flap the names are probed again; quiesce completes with no endpoint left; VT-CONF-L3-0477.
+- **EN-L3-478** [MUST] [FEAT_MDNS] Observability: NET MUST keep per-LIF counters `MDNS_RX`, `MDNS_RX_INVALID`, `MDNS_RX_RATELIMIT`, `MDNS_TX`,
+  `MDNS_TX_RATELIMIT`, `MDNS_QUERIES`, `MDNS_CONFLICTS` and expose the responder state (OFF, PROBING, ANNOUNCING, ACTIVE), the current
+  host name and the rename count through the NET snapshots (EN-L3-563). Drops are attributed to code 0x1016 (EN-L3-562, interim). *Ref:* IFC
+  01 EN-IFC-023; EN-L3-560, EN-L3-562. *Verify:* T: each counter is driven by a scripted case and read back exactly; VT-CONF-L3-0478.
+- **EN-L3-479** [MUST] [FEAT_MDNS] Bounds: the responder holds at most `L3.MDNS_SVC_MAX` + 1 record sets, no cache of other hosts' records
+  (the resolver cache is the DNS cache of EN-L3-456), and one IF-17 timer: all probe, announcement, response-delay, rate-limit and
+  query-retry deadlines are entries of an ordered list driven by one NET class timer (`MDNS`), taken from the unused spare class timers of
+  EN-L3-027. `L3.TMR_MAX` and `TMR_CAP` do not change. Received mDNS traffic MUST NOT make NET allocate beyond these bounds (EN-L3-500).
+  *Ref:* ARCH 00 EN-ARCH-023; EN-L3-027, EN-L3-500. *Verify:* A + T (ST-03 style flood): occupancy and concurrent NET timers stay within the
+  bounds; VT-CONF-L3-0479.
+
+### 13.4 SNTP client (`FEAT_SNTP`, MAY, off by default)
+
+Project Lead ruling OI-L3-19 (2026-12-04): `FEAT_SNTP` is MAY; by default the **host sets the time through MGT** (`TIME_SET`, IF-17 `utc_set`
+with source 0 or 1, MGT 42) and NET sends no NTP packet. The client below exists only in builds with `FEAT_SNTP` (CAP_FEAT bit 12) and only
+when `time.sntp_enable` = 1 (MGT 42 key 0x0901, servers key 0x0902). SEC 31 EN-SEC-155 sets the trust rules (at least 3 servers, 2 must agree
+within 1 s, floor, horizon, maximum step, source 2); NET implements the protocol and hands the result to IF-17.
+
+- **EN-L3-480** [MAY] [FEAT_SNTP] NET MAY host an SNTPv4 client (RFC 4330, client mode, unicast only). Without `FEAT_SNTP`, or with
+  `time.sntp_enable` = 0 (the default), NET MUST NOT send NTP/SNTP packets, MUST NOT use DHCP option 42 or any server learned from
+  DHCP/RA, and time is set only by the host through MGT. The client never listens on UDP/123 and never answers NTP queries. *Ref:* RFC 4330
+  §5, §10; SEC 31 EN-SEC-155; IFC 01 IF-17 `utc_set`; ARCH 00 OI-ARCH-15; Project Lead ruling OI-L3-19. *Verify:* T (CONF, TOPO-4): default
+  and non-`FEAT_SNTP` builds send no UDP/123 packet over a 10-minute capture and ignore DHCP option 42; VT-CONF-L3-0480.
+- **EN-L3-481** [MUST] [FEAT_SNTP] The client MUST use only servers configured through MGT (`time.sntp_servers`, IPv4/IPv6 addresses or names resolved
+  by IF-05 as an internal requester, counted in `L3.DNS_INFLIGHT_MAX`), at most `L3.SNTP_SERVERS_MAX` (default 4), and MUST refuse
+  to start (`CFG_INVALID_VALUE` to MGT) with fewer than 3 distinct servers, as EN-SEC-155 requires at least 3 independently configured
+  servers. Names are re-resolved no more often than the DNS TTL. *Ref:* SEC 31 EN-SEC-155; RFC 4330 §10 (items 4, 6, 7). *Verify:* T (CONF,
+  SEC, TOPO-4): enabling with two servers is refused; VT-CONF-L3-0481.
+- **EN-L3-482** [MUST] [FEAT_SNTP] Each exchange MUST use a transient NET-internal IF-07 UDP endpoint (the spare internal connection, EN-ARCH-022),
+  a random ephemeral source port allocated as in EN-L3-451, destination port 123, VN = 4, mode 3, and a Transmit Timestamp that is a fresh
+  64-bit random nonce from IF-12 (never the local clock) used as the originate check of EN-L3-483. If no internal connection is free the exchange
+  is skipped and retried at the next backoff step (`ST_LIMIT`, counted `SNTP_NOCONN`; see OI-L3-31 for the mDNS overlap). The endpoint is closed
+  after the response or the timeout (`L3.SNTP_TIMEOUT_MS`, default 2000). *Ref:* RFC 4330 §5; RFC 5452 §9.2 (source port and ID randomness,
+  analogy); SEC 31 EN-SEC-155; EN-L3-530. *Verify:* T (CONF, SEC, TOPO-4) + BLK (IF-12 monitor): source ports and nonces are random per exchange;
+  no endpoint remains open between exchanges; VT-CONF-L3-0482.
+- **EN-L3-483** [MUST] [FEAT_SNTP] A response MUST be accepted only if: its source address and port equal the server and 123 and its destination
+  address and port equal those of the request; mode is 4; version is 3 or 4; leap indicator is not 3; stratum is 1 to 15; the Originate Timestamp
+  equals the request's nonce; and the Transmit Timestamp is not zero. A response with stratum 0 is handled as a Kiss-o'-Death (EN-L3-485). Any other
+  response is dropped and counted (`SNTP_RX_INVALID`, drop code 0x1016, EN-L3-562, interim). *Ref:* RFC 4330 §5 (sanity checks 1-4), §4. *Verify:*
+  T (CONF, SEC, TOPO-4): each failing field is injected and the response is dropped; VT-CONF-L3-0483.
+- **EN-L3-484** [MUST] [FEAT_SNTP] Polling: the client MUST NOT send a request to the same server less than 15 s after the previous one under
+  any condition; the default poll interval is `L3.SNTP_POLL_S` = 1024 s (range 64-86400, randomized by +/-10%); on a timeout or invalid
+  response the interval for that server doubles up to `L3.SNTP_POLL_MAX_S` (default 86400 s) and returns to the default after a valid
+  response. The first requests after enabling are spread randomly over `L3.SNTP_START_JITTER_S` (default 5 s) to avoid synchronization. *Ref:*
+  RFC 4330 §10 (items 1, 2). *Verify:* T (CONF, TOPO-4) with IF-17 time scaling: minimum spacing, doubling and jitter are
+  observed on the wire; VT-CONF-L3-0484.
+- **EN-L3-485** [MUST] [FEAT_SNTP] Kiss-o'-Death: a response with stratum 0 and the ASCII code RATE makes the client double that server's poll
+  interval (not below the previous one); DENY or RSTR make it stop using that server until the next reconfiguration or reset and raise an event
+  through MGT; other codes are ignored. A server that sends a KoD is never counted in the agreement of EN-L3-486. *Ref:* RFC 4330 §8, §10 (item 8).
+  *Verify:* T (CONF, TOPO-4): scripted RATE, DENY and unknown KoD codes; VT-CONF-L3-0485.
+- **EN-L3-486** [MUST] [FEAT_SNTP] Result and hand-off: for each valid response the client computes the offset and delay with the RFC 4330 §5
+  formulas and passes a time to IF-17 `utc_set` with `source` = 2 only when at least 2 of at least 3 servers agree within 1 s (EN-SEC-155).
+  The floor `T_floor`, the horizon, the maximum step `SNTP_MAX_STEP_S` and the TLS trust policy are enforced by SEC (and IF-17), not by NET; NET
+  counts a rejected `utc_set` as `SNTP_SET_REJECTED` and does not retry sooner than the next poll. SNTP time never overrides what SEC treats as
+  host-set trusted time (SEC time-source table), and NET never uses SNTP time for anything but `utc_set`. *Ref:* SEC 31 EN-SEC-155, EN-SEC-150..159; IFC
+  01 IF-17; RFC 4330 §5. *Verify:* T (SEC, TOPO-4): two agreeing and one disagreeing server give one `utc_set` with source 2; a lone server or disagreement
+  gives none; a `utc_set` refused by SEC is counted; VT-CONF-L3-0486.
+- **EN-L3-487** [MUST] [FEAT_SNTP] Bounds and observability: at most one exchange is outstanding per device; the client keeps `L3.SNTP_SERVERS_MAX`
+  server records and uses one IF-17 timer, a NET class timer (`SNTP`) taken from the unused spare class timers of EN-L3-027 (ARCH's `TMR_MGT` SNTP-poll
+  entry is therefore not needed by NET; no change to `TMR_CAP`). Counters per device: `SNTP_TX`, `SNTP_RX_OK`, `SNTP_RX_INVALID`, `SNTP_KOD`,
+  `SNTP_TIMEOUT`, `SNTP_SET_REJECTED`, `SNTP_NOCONN`. *Ref:* ARCH 00 EN-ARCH-023, EN-ARCH-022; EN-L3-027, EN-L3-500, EN-L3-560. *Verify:* A + T: counters
+  match a scripted run; concurrent NET timers stay within `L3.TMR_MAX`; VT-CONF-L3-0487.
+
 ## 14. Resource limits and exhaustion behavior
 
 Defaults derive from the ARCH build parameters (`N_SOCKETS` default 8, range 4-1024; `N_INT_CONN` derived, 8 in v1) and the ARCH 00 v0.9 §7.6
@@ -997,6 +1341,14 @@ pool quotas (REASM 32 KiB, CTRL 64 KiB at the default build). Every parameter is
 | Internal connections | `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2 (= 8 in v1; EN-ARCH-022) | build | reserved from CTRL; never exhausted by host; if DNS TCP busy, TC answer returned as `ST_PROTO` | EN-L3-503 |
 | `L3.TMR_MAX` | 16 + 4 x `L3.LIF_MAX` (= 20 at default) | build | cannot exhaust by construction | EN-L3-027 |
 | `L3.IPV4_MDL_S` | 120 s | runtime | - | EN-L3-062 |
+| `L3.IPV4LL_ENABLE` / `L3.IPV4LL_DHCP_WAIT_S` | true / 60 s (15-300) | runtime, per LIF | - | EN-L3-290, EN-L3-295 |
+| `L3.OPT_DAD` | off | runtime, per LIF | - | EN-L3-278 |
+| `L3.MDNS_ENABLE` (`FEAT_MDNS`) | off | runtime | enable refused: `ST_LIMIT`, `CFG_CONFLICT` | EN-L3-463, 464, 475 |
+| `L3.MDNS_HOSTNAME` / `L3.MDNS_SVC_MAX` | `eithernet-` + 6 hex / 2 | runtime / build | rename (-2, -3) / ignore new | EN-L3-466, 470, 476 |
+| `L3.MDNS_TX_RATE` / `L3.MDNS_RX_RATE` / `L3.MDNS_SRC_QPS` / `L3.MDNS_RR_MAX` | 20 (burst 10) / 100 (burst 20) frames per second per LIF / 10 per source / 32 | runtime | suppress / drop and count | EN-L3-472 |
+| `L3.MDNS_QUERY_TIMEOUT_MS` | 3000 | runtime | `ST_TIMEOUT` | EN-L3-473 |
+| `time.sntp_enable` (MGT 0x0901), `L3.SNTP_SERVERS_MAX` / `L3.SNTP_POLL_S` / `L3.SNTP_POLL_MAX_S` / `L3.SNTP_TIMEOUT_MS` / `L3.SNTP_START_JITTER_S` (`FEAT_SNTP`) | off, 4 / 1024 s / 86400 s / 2000 ms / 5 s | runtime | `CFG_INVALID_VALUE`, skip exchange | EN-L3-481..484 |
+| `L3.PORTSET_ACK_TIMEOUT_S` | 5 | runtime | WARN event 0x200D only | EN-L3-666 |
 
 - **EN-L3-500** [MUST] Every NET table and queue MUST be bounded by a parameter in §14, and NET MUST NOT allocate memory
   beyond those bounds in response to received traffic. *Ref:* RFC 6583 §6; RFC 4861 §11.1; ARCH D-04. *Verify:* A (design analysis) + T (stress each table at its bound with ST-03-style floods; pool occupancy via IF-18 never exceeds the bound).
@@ -1005,9 +1357,10 @@ pool quotas (REASM 32 KiB, CTRL 64 KiB at the default build). Every parameter is
   coalesced to at most one record per code per second. *Ref:* ARCH 00 EN-ARCH-008, EN-ARCH-018; IFC 01 IF-19. *Verify:* T: trigger each exhaustion, check counter increment and IF-19 record (code, latency <= 100 ms, coalescing).
 - **EN-L3-502** [MUST] Receive-path buffer shortage in NET MUST result in drop-and-count of the incoming datagram
   (drop reason `NOBUF`), never in de-asserting IF-30 `rx` ready for longer than one frame time. *Ref:* ARCH 00 §7.4; RFC 1122 §1.2.2. *Verify:* T: exhaust REASM/CTRL pools under line-rate load; MAC RX drop counter stays 0 for NET-attributable stalls, NET `NOBUF` counter increments.
-- **EN-L3-503** [MUST] NET-internal clients (DHCPv4, DHCPv6 when `FEAT_DHCP6` is on, DNS, and SNTP when `FEAT_SNTP` is
+- **EN-L3-503** [MUST] NET-internal clients (DHCPv4, DHCPv6 when `FEAT_DHCP6` is on, DNS, the mDNS responder when `FEAT_MDNS` is on, and SNTP when `FEAT_SNTP` is
   on) MUST use IF-07 connections from the internal set of `N_INT_CONN` = 2 x `L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2
-  (8 in v1: DHCPv4 and DHCPv6 per LIF, `L3.DNS_INFLIGHT_MAX` DNS-over-UDP, one DNS-over-TCP, one spare) whose buffers
+  (8 in v1: DHCPv4 and DHCPv6 per LIF, `L3.DNS_INFLIGHT_MAX` DNS-over-UDP, one DNS-over-TCP, one spare, which the mDNS responder
+  (`FEAT_MDNS`, EN-L3-464) holds while enabled and the SNTP client (`FEAT_SNTP`, EN-L3-482) uses transiently; a build with both tags needs one more, OI-L3-31) whose buffers
   come from the PBM CTRL pool; they are not counted in `N_SOCKETS`, and host socket exhaustion MUST NOT prevent DHCP
   renewal or DNS resolution. The retired name `TCP.INTERNAL_MAX` MUST NOT be used. *Ref:* ARCH 00 EN-ARCH-022, §7.5, §7.2 (CTRL pool). *Verify:* T: open `N_SOCKETS` host sockets, then force a DHCP renew and a DNS query; both succeed.
 
@@ -1040,7 +1393,8 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
   counters readable through IF-18, modelled on IP-MIB ipSystemStats: InReceives, InHdrErrors, InAddrErrors,
   InUnknownProtos, InTruncatedPkts, InDiscards, InDelivers, OutRequests, OutNoRoutes, OutDiscards, OutFragReqds,
   OutFragCreates, ReasmReqds, ReasmOKs, ReasmFails; ICMP in/out per type; neighbor-resolution failures; DAD/ACD
-  conflicts; DHCP state transitions; DNS queries/timeouts/cache hits; and one counter per drop reason below. CSR
+  conflicts; DHCP state transitions; DNS queries/timeouts/cache hits; the IPv4 link-local, optimistic-DAD, DHCPv6 Reconfigure, mDNS and SNTP counters
+  named in §8.4, §8.1, §12, §13.3 and §13.4; and one counter per drop reason below. CSR
   encoding is owned by REG/MGT. *Ref:* RFC 4293 §5; ARCH 00 EN-ARCH-018; IFC 01 EN-IFC-023. *Verify:* T: each drop reason is provoked by a VER fuzz/negative case and its counter increments by exactly the number of dropped datagrams.
 - **EN-L3-562** [MUST] Every datagram/frame dropped by NET MUST be attributed to exactly one drop-reason code from the
   table below (values are the device-wide `DropCode`s of IFC 01 §3.12, 0x1001-0x1019), counted, and emitted on IF-20 trace
@@ -1069,7 +1423,7 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
 | 0x1013 | `NOBUF` | buffer pool exhausted (EN-L3-502) |
 | 0x1014 | `TABLE_FULL` | neighbor/route/destination/prefix table full (EN-L3-181, 229, 340, 350) |
 | 0x1015 | `EH_LIMIT` | extension-header chain limits (EN-L3-135) |
-| 0x1016 | `DHCP_DNS_INVALID` | DHCP/DNS response failing validation (EN-L3-382, 390, 452) |
+| 0x1016 | `DHCP_DNS_INVALID` | DHCP/DNS response failing validation (EN-L3-382, 390, 452); interim code for rejected mDNS, SNTP and DHCPv6 Reconfigure messages (EN-L3-425, 465, 472, 483), told apart by local counters until IFC assigns codes (OI-L3-31) |
 | 0x1017 | `FRAG_ORPHAN` | orphan fragment dropped at timeout or eviction, or whose flow could not be decided (EN-L3-625); REG `NET_REASM_LIMIT` (21) |
 | 0x1018 | `HOSTFWD_FAIL` | host copy could not be queued on IF-30 `to_host` (host ring full, `PKT_RX` exhausted, or `to_host` credits exhausted) (EN-L3-620); REG `NET_NOBUF` (26) |
 | 0x1019 | `L2_MISROUTE` | frame delivered to NET against the steering contract (EN-L3-606); REG `NET_POLICY` (25) |
@@ -1088,13 +1442,16 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
 | 0x2008 | WARN | IF-30/IF-04/IF-05/IF-06 protocol violation (EN-IFC-014) |
 | 0x2009 | WARN | Steering rule-set sync failure or steering table full (EN-L3-630, EN-L3-631) |
 | 0x200A | INFO | Coexistence mode and rule set installed (EN-L3-601) |
+| 0x200B | WARN | mDNS name conflict, rename or no free name (EN-L3-470); proposed in v0.7.3 |
+| 0x200C | INFO | Device port set changed, `evt.ctx` = `gen` (EN-L3-666); proposed in v0.7.3 |
+| 0x200D | WARN | Shared-IP enable refused, port set unacknowledged or host overlap reported, mDNS disabled by shared-IP (EN-L3-475, 665, 666); proposed in v0.7.3 |
 
 ### 16.3 State snapshots (DFT-07) and loopback (DFT-01)
 
 - **EN-L3-563** [MUST] NET MUST provide read-only snapshots, through IF-06 `neigh_dump`/`addr_dump` and through IF-18
   CSR windows, of: the neighbor table (all fields of §7.1 except pending datagrams), address list with DAD/ACD state and
   lifetimes, routing table, destination cache (next hop, PMTU, age), reassembly contexts in use, DHCPv4/DHCPv6 client
-  state and lease timers, and DNS cache/in-flight queries; snapshots MUST NOT perturb protocol behavior. *Ref:* VER DFT-07 (OI-VER-10); IFC 01 EN-IFC-023. *Verify:* T: compare snapshot contents with the scripted protocol history; BLK: no extra wire traffic during snapshot.
+  state and lease timers, DNS cache/in-flight queries, IPv4 link-local state, mDNS state and name (EN-L3-478) and the shared-IP port set (§17.13 id 14); snapshots MUST NOT perturb protocol behavior. *Ref:* VER DFT-07 (OI-VER-10); IFC 01 EN-IFC-023. *Verify:* T: compare snapshot contents with the scripted protocol history; BLK: no extra wire traffic during snapshot.
 - **EN-L3-564** [MUST] NET MUST support an internal loopback: datagrams to any own address (and 127/8, ::1) MUST be
   delivered via IF-04 `rx` without reaching IF-30, so that an XPT/SCE socket-to-socket test (VER DFT-01 d) runs without
   a peer or link. With a shared IP, loopback never reaches the host path (EN-L3-621). *Ref:* RFC 1122 §3.2.1.3(g), §3.3.6 (local delivery); VER DFT-01 (OI-VER-04). *Verify:* T with link down: TCP and UDP sockets connect to a local address and exchange data; MAC TX counters unchanged.
@@ -1117,7 +1474,7 @@ the IFC mapping:
 failure is "the host copy could not be queued on IF-30 `to_host`": that includes `PKT_RX` exhaustion (a buffer
 shortage) and also a full host ring or exhausted `to_host` credits (`MAC_TOHOST_MAX`), which are not a NET buffer
 shortage. The fine-grained IF-18 counter remains `HOSTFWD_FAIL`. NET keeps per-`DropCode` counters on IF-18. IF-19
-drop reports use the `DropCode` in `evt.code` (0x1001-0x1019); NET event codes remain 0x2001-0x200A.
+drop reports use the `DropCode` in `evt.code` (0x1001-0x1019); NET event codes are 0x2001-0x200A plus the proposed 0x200B-0x200D of v0.7.3.
 
 ## 17. L2 host-path coexistence (v0.7)
 
@@ -1131,8 +1488,7 @@ range 1-4).
 ### 17.1 Model, terms and alignment
 
 **Terms.** *Device path*: frames delivered to NET on IF-30 (and onward to XPT, TLS, SCE). *Host path*: frames delivered
-to the host OS over the L2 rings, in the host packet pool (ARCH/IFC name `PKT_RX`; `L2_HOST` is treated as that pool or
-an alias). *PSW*: the packet-switch classifier above IF-29 (spec/11-mac.md §12). *Steering actions*: TO_DEVICE, TO_HOST,
+to the host OS over the L2 rings, in the host packet pool (ARCH/IFC name `PKT_RX`; the former name `L2_HOST` is retired). *PSW*: the packet-switch classifier above IF-29 (spec/11-mac.md §12). *Steering actions*: TO_DEVICE, TO_HOST,
 DUP_BOTH, DROP, each with a per-copy counter; first match by priority. *Physical copy*: a DUP_BOTH or host-bound delivery
 writes a copy of the frame into host-path cells; the device path keeps the original cells (EN-MAC-290, EN-ARCH D-15,
 EN-L3-645). *Protected set*: frames PSW always sends to the device stack; NET publishes it through IF-31. *Master /
@@ -1168,7 +1524,8 @@ MGT 42 v0.2, EN-SEC-211, EN-SEC-240). The withdrawn MGT keys `l2.enable`, `l2.ma
 | Parameter | Default | Where | Meaning |
 |---|---|---|---|
 | `L2_ADMIN` ENABLE, MAC_HOST, ALLOW_DEV_IP, ALLOW_HOST_TO_DEV, L2_LOCK | 0, factory+1, 0, 0, 0 | REG 40 Table 4.9 | Host-path enable and policy; ENABLE and MAC_HOST take effect with rings down |
-| `tcp.ephemeral_low` / `tcp.ephemeral_high` | 49152 / 65535 | MGT 42 (class N) | Device ephemeral range |
+| `tcp.ephemeral_low` / `tcp.ephemeral_high` | 49152 / 65535 (separate-IP); **61000 / 65535** when `L3.SHARED_IP` = ON and the keys were not set explicitly (EN-TCP-596) | MGT 42 0x0605 / 0x0606 (class N; "unset" sentinel requested, OI-L3-30) | Device ephemeral range |
+| `HOST_PORTS_REPORT` | none held | management path, proposed command (OI-L3-30) | Host driver's acknowledgement of a published port set, the gate for enabling shared-IP (EN-L3-665) |
 | `L3.SHARED_IP` | OFF | `L2_ADMIN` key requested in OI-L3-25; class N, `L2_LOCK` | Shared-IP under separate MACs, or under `FEAT_SHARED_MAC` |
 | `L3.SHARED_ADDR_MASTER` | HOST | as above | Who configures and defends a shared address |
 | `L3.SHARED_ECHO` | HOST | as above | Who answers echo for a shared address |
@@ -1296,7 +1653,7 @@ are HOST (Project Lead, OI-L3-26 closed). Ownership of TCP and UDP on a shared a
 destination IP, destination L4 port), never port alone (EN-SEC-234, EN-L3-612). Because the default master is HOST,
 peers ARP the shared address to `MAC_host`, so PSW steers a frame for a device-owned (proto, shared IP, port) to
 the device path even when the destination MAC is `MAC_host`. Link-local and any non-shared device address continue to
-follow destination MAC / destination IP. EN-SEC-233..237 apply. There is no device-to-host hairpin in v1 (EN-L3-621,
+follow destination MAC / destination IP. EN-SEC-233, 234, 236 and 237 apply, and for shared-MAC EN-SEC-238..244 (EN-SEC-235 is deleted). There is no device-to-host hairpin in v1 (EN-L3-621,
 §15 and §17.12).
 
 ### 17.5 Shared-MAC mode (`FEAT_SHARED_MAC`)
@@ -1426,7 +1783,7 @@ ephemeral range and its connections; unmatched unicast DROPs; host-owned ports a
 - **EN-L3-620** [MUST] Whenever NET holds a frame that belongs to the host path (ICMP errors, host-owned fragments,
   any datagram not device-owned), NET MUST deliver it to the host path with its bytes unmodified (no hop-limit or TTL
   change, no checksum rewrite): this is L2 delivery, not forwarding (EN-L3-001). The delivery MUST be a physical copy
-  into host-path cells (`PKT_RX` / `L2_HOST` alias) of at most the frame length, with no other device-pool bytes and
+  into host-path cells (`PKT_RX`) of at most the frame length, with no other device-pool bytes and
   no cell sharing with the device path (EN-SEC-210, EN-L3-645); it MUST NOT use the CTRL or TX pools. If the host path
   cannot accept the copy NET MUST drop it with `HOSTFWD_FAIL` (0x1018) rather than wait, and MUST NOT stall device RX.
   `HOSTFWD_FAIL` covers a full host ring, an exhausted `PKT_RX` pool, or exhausted IF-30 `to_host` credits
@@ -1571,6 +1928,51 @@ atomically. When `N_STEER` runs out, new device claims fail and host reservation
   TOPO-9): fill the device-port budget: the next listener fails with `ST_LIMIT`, existing device ports keep working,
   host reservations still succeed; in `FEAT_SHARED_MAC` mode host-reservation TO_HOST entries are retained; a build
   with `N_STEER` < F refuses the mode; VT-FI-L3-0631.
+
+- **EN-L3-664** [MUST] Device port-set publication (Project Lead ruling OI-TCP-22, 2026-12-04). NET MUST publish the device-owned port set as the
+  read-only snapshot `NET_PORTS` (proposed MGT 42 Table 5.4 id 14, layout in §17.13) before shared-IP can be enabled and keep it current
+  while it is on. The set is: the device ephemeral range that applies in shared-IP mode (EN-TCP-596) and the range of the current mode, and
+  every device-owned (protocol, port) of EN-L3-627: listeners, bound UDP endpoints (including those of NET-internal clients that bind a fixed port, such
+  as the mDNS responder, which EN-L3-475 keeps out of shared-IP mode), and ports held by connections, SYN-cache or TIME-WAIT entries
+  (EN-TCP-582). UDP 67/68 and 546/547 are steered by identity, not by port (§17.8 row D1), and are not part of the set. The snapshot carries a
+  generation number `gen` (u32) that increases on every change of the set, and the host driver's last report (EN-L3-665). The entry count is bounded
+  by `L3.STEER_DEV_PORTS_MAX` plus the range. The snapshot is readable with the LIF down. *Ref:* SEC 31 EN-SEC-234, EN-SEC-242; EN-L3-627; EN-TCP-581,
+  EN-TCP-585; MGT 42 §5 (snapshots); design (Project Lead ruling OI-TCP-22). *Verify:* T (DEV, TOPO-9): the snapshot lists the range and each
+  claimed port with `gen` increasing per change and equals the ownership table read back through IF-31; VT-DEV-L3-0664.
+- **EN-L3-665** [MUST] Shared-IP enable gate. NET MUST refuse to enable shared-IP (`L3.SHARED_IP` = ON, with or without `FEAT_SHARED_MAC`) unless it
+  holds a `HOST_PORTS_REPORT` from the host driver, received on the management path only (EN-L3-633), that carries: the `gen` of the `NET_PORTS`
+  snapshot the driver acted on, `reserved_ok` (every port and range of that set is reserved in the host OS), `overlap` and `overlap_count` (host sockets
+  or reservations found inside the set), and the host OS ephemeral range `host_eph_low`/`host_eph_high`. NET accepts the enable only if the report's `gen`
+  equals the current `gen`, `reserved_ok` = 1, `overlap` = 0, and the host OS range does not intersect the device ephemeral range that would apply. A
+  refusal changes nothing (`L3.SHARED_IP` stays OFF, XPT keeps the non-shared behavior, EN-TCP-597), raises IF-19 0x200D and returns the status
+  `CFG_CONFLICT` when `overlap` = 1 or a range intersects, or `CFG_PORTSET_STALE` (proposed, to be allocated by Host SW in REG 40 result
+  codes) when no report is held, its `gen` is stale or `reserved_ok` = 0. The report is volatile: LIF down and reset R2 clear it (as host
+  reservations, EN-L3-628), so the sequence is LIF down, read `NET_PORTS`, reserve, report, set `L3.SHARED_IP`, LIF up. *Ref:* SEC 31 EN-SEC-239, EN-SEC-242;
+  EN-L3-600, EN-L3-628, EN-L3-633; MGT 42 §4.10; design (Project Lead ruling OI-TCP-22). *Verify:* T (DEV, TOPO-9): enable without a report, with a stale
+  `gen`, with an overlapping OS range and with a conflicting reserved port is refused with the stated statuses and no side effect; a correct report lets
+  the enable pass; reports on the data path are ignored and counted; VT-DEV-L3-0665.
+- **EN-L3-666** [MUST] While shared-IP is on, every change of the device-owned set (an acknowledged claim or release, EN-L3-627, EN-L3-630)
+  MUST increase `gen`, update `NET_PORTS` and raise IF-19 0x200C (INFO, `evt.ctx` = `gen`) within 100 ms of the acknowledgement. The claim itself is
+  never delayed by the host driver (device ownership is authoritative through IF-31; a host socket that was not reserved is unprotected, EN-L3-628).
+  If no `HOST_PORTS_REPORT` for the new `gen` arrives within `L3.PORTSET_ACK_TIMEOUT_S` (default 5 s) NET raises IF-19 0x200D (WARN) and counts
+  `PORTSET_UNACKED`; a report with `overlap` = 1 raises 0x200D and counts `PORTSET_OVERLAP`. Neither switches shared-IP off. *Ref:* SEC 31
+  EN-SEC-242; EN-L3-627, EN-L3-628, EN-L3-630; EN-TCP-581; design. *Verify:* T (DEV, TOPO-9): a new listener bumps `gen` and raises the event within
+  100 ms; a missing or overlapping report raises 0x200D and the counters, traffic to the new port still reaches the device; VT-DEV-L3-0666.
+
+**Duties placed on the host driver (coordinated with the Host Software Interface Engineer; normative text belongs in PKT 44 and MGT 42; open as
+OI-L3-30).** The Project Lead ruling makes duties H2 and H3 mandatory for the driver. Message and command encodings, status codes and the snapshot id are
+owned by Host SW.
+
+| # | Duty | Object | Status |
+|---|---|---|---|
+| H1 | While the LIF is down and before enabling shared-IP, read `NET_PORTS` (snapshot id 14) | SNAPSHOT_GET | open, Host SW |
+| H2 | Reserve every port and range of the set in the host OS (Linux: `net.ipv4.ip_local_reserved_ports`, or the OS equivalent) so that the OS never hands them to a local socket, and keep the OS ephemeral range disjoint from the device range (Linux default 32768-60999 is disjoint from 61000-65535) | host OS | open, Host SW |
+| H3 | Send `HOST_PORTS_REPORT` (`gen`, `reserved_ok`, `overlap`, `overlap_count`, `host_eph_low`, `host_eph_high`) on the management path | new command (proposed REG/MGT) | open, Host SW |
+| H4 | Only then set `L2_ADMIN` `SHARED_IP` = ON; on `CFG_CONFLICT` or `CFG_PORTSET_STALE` fix the host side or leave shared-IP off | L2_ADMIN | open, Host SW |
+| H5 | After enable, on IF-19 0x200C re-read `NET_PORTS`, reserve new entries, release freed ones, re-report the new `gen` within `L3.PORTSET_ACK_TIMEOUT_S` | event + snapshot + command | open, Host SW |
+| H6 | Repeat H1-H3 after every LIF down and reset (reservations and the report are volatile) | - | open, Host SW |
+| H7 | MGT keys 0x0605 / 0x0606: accept "unset" (0) meaning the mode default (49152-65535, or 61000-65535 in shared-IP), read back the effective values | MGT 42 | open, Host SW |
+
 
 ### 17.8 Steering rule set and management authority
 
@@ -1737,7 +2139,7 @@ split) and EN-VER-088 (fairness).
   NET snapshots and host-visible NET state; VT-SEC-L3-0663.
 - **EN-L3-645** [MUST] Host-bound frames MUST be physical copies, not shared cells (EN-MAC-290, ARCH D-15). On
   DUP_BOTH the device path keeps the original cells (RX_INGRESS or the pool they already occupy) and the host path
-  receives a copy in the host packet pool (`PKT_RX` / `L2_HOST` alias); the two copies are independent, counters are
+  receives a copy in the host packet pool (`PKT_RX`); the two copies are independent, counters are
   per-copy, and a full host ring or pool MUST drop only the host copy, never the device copy. REASM-to-host replay of
   host-owned fragments (EN-L3-624) is also a copy into host-path cells, not a PBM ownership transfer; copy latency is
   bounded by a 1518-byte (or jumbo, `FEAT_JUMBO`) cell copy on the REASM path and MUST NOT stall device reassembly of
@@ -1839,8 +2241,15 @@ address (32, 16 B); DUID type only (48, u16; no DUID bytes beyond type); reserve
 seconds (12, u32); up to two addresses (16, 32 B); name octets (48, 64 B, truncated if longer, flag bit 0 at offset 7);
 reserved to 128. Kind 2 INFLIGHT: header; qtype, server index, retries, age_ms, name as above. No query payload.
 
+**Proposed id 14 `NET_PORTS` (32-byte records; EN-L3-664).** Kind 1 SUMMARY (one record): `gen` (offset 8, u32); active-mode device
+ephemeral range low/high (12, 14, u16); shared-IP-mode range low/high (16, 18, u16); `shared_ip_on` (20, u8); `entry_count` (22, u16); last host
+report: `report_gen` (24, u32), flags (28, u8; bit 0 `reserved_ok`, bit 1 `overlap`), `overlap_count` (29, u8), `host_eph_low`/`host_eph_high`
+(30, 32, u16); reserved to 32. Kind 2 PORT (one per device-owned entry): `proto` (8, u8; 6 TCP, 17 UDP), `family` (9, u8; 4, 6 or 0 for both),
+`port_low`/`port_high` (10, 12, u16; equal for a single port), `owner_kind` (14, u8; 0 LISTENER, 1 UDP_BOUND, 2 HELD by connection/SYN-cache/
+TIME-WAIT, 3 EPHEMERAL_RANGE), reserved to 32. Pending Host SW confirmation (OI-L3-30).
+
 **Proposed id 11 `NET_ADDR` (48 B):** kind 1 address: family, state (tentative/preferred/deprecated/failed), origin
-(STATIC/DHCP/SLAAC/DHCP6/LL), prefix_len, valid and preferred remaining seconds, 16-byte address. **Proposed id 12
+(STATIC/DHCP/SLAAC/DHCP6/LL; LL covers IPv4 and IPv6 link-local, EN-L3-297), flags (bit 0 Optimistic, EN-L3-279), prefix_len, valid and preferred remaining seconds, 16-byte address. **Proposed id 12
 `NET_ROUTE` (48 B):** kind 1 route or 2 dest-cache: prefix/len, gateway, metric, PMTU, age, flags. **Proposed id 13
 `NET_REASM` (32 B):** kind 1 context (device or orphan): src, dst, id, protocol, bytes_held, age, flags (orphan,
 host-pass); no fragment payload.
