@@ -25,6 +25,19 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 - Markdown, one file per module, Mermaid for diagrams. Open questions go in an "Open issues" section
   at the end of each file with `OI-<MODULE>-<NN>` IDs.
 
+## Document conventions (binding, added by Project Lead)
+- **File header:** every spec file starts with this table:
+  `| Module | <ID> | Version | 0.x | Status | Draft/Review/Stable | Owner | <role> | Depends on | <module IDs> |`
+- **Requirement markup (one format only):** each requirement is a single list item:
+  `- **EN-<MODULE>-<NNN>** [MUST|SHOULD|MAY] <requirement text>. *Ref:* <RFC/IF/other ID, optional>. *Verify:* <test method hint, optional>`
+  The bracketed keyword is the normative strength; do not tag a mandatory behavior MAY.
+- **Requirement IDs are never reused or renumbered.** A deleted requirement stays as
+  `- **EN-X-NNN** [DELETED] <reason>`. Do not cite an ID until it exists.
+- **Feature tags:** optional features are gated by `FEAT_<NAME>` tags; the canonical list lives in
+  00-architecture.md (Systems Architect owns it). Request new tags from the architect.
+- **Capacity parameters:** N_SOCKETS (default 64) and N_TLS_SESSIONS (default 32) are build-time parameters;
+  use these names everywhere, never hard-coded counts.
+
 ## Module map (initial; the Systems Architect owns changes)
 | ID | Module | File | Owner |
 |----|--------|------|-------|
@@ -33,7 +46,7 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | PHY | PHY / SerDes / MDIO, link (1G baseline, 10G option) | spec/10-phy.md | Hardware Engineer |
 | MAC | Ethernet MAC, RX/TX pipelines, filtering, VLAN, flow control | spec/11-mac.md | Hardware Engineer |
 | HIF | Host interface: PCIe and SPI/QSPI variants, DMA, queues, interrupts | spec/12-host-interface.md | Hardware Engineer |
-| MEM | On-device memory, buffer manager, clocks/reset/power | spec/13-platform.md | Hardware Engineer |
+| MEM | On-device memory, buffer manager, control CPU/firmware platform, clocks/reset/power | spec/13-platform.md | Hardware Engineer |
 | L3 | IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver | spec/20-network-layer.md | Protocol Stack Engineer |
 | TCP | TCP (and UDP) engine, connection table, timers, congestion control | spec/21-transport.md | Protocol Stack Engineer |
 | TLS | TLS 1.3 (1.2 optional) record/handshake engine | spec/30-tls.md | Security Engineer |
@@ -41,7 +54,9 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | REG | Register map and device command/mailbox protocol | spec/40-register-map.md | Host Software Interface Engineer |
 | API | Socket API (BSD-like, embedded-friendly), host library contract, driver model | spec/41-socket-api.md | Host Software Interface Engineer |
 | MGT | Configuration, management, telemetry, error handling | spec/42-management.md | Host Software Interface Engineer |
+| SCE | Socket Command Engine (device side of socket API) | spec/43-socket-engine.md | Host Software Interface Engineer |
 | VER | Verification plan, test harness architecture, conformance matrix | spec/50-verification.md | Verification Engineer |
+| DS | Data sheet (living summary: features, block diagram, interfaces, capacity, performance, register summary; pinout/electrical/timing/power/package supplied by Hardware Engineer) | spec/60-datasheet.md | Systems Architect |
 
 ## Process
 1. Systems Architect drafts ARCH + IFC first (block diagram, interface catalog, naming). Everyone else

@@ -6,8 +6,8 @@
 | File | spec/01-interfaces.md |
 | Owner | Systems Architect |
 | Reports to | Project Lead |
-| Status | Draft 1 (first cut; IDs, names, endpoints and owners are stable to design against) |
-| Version | 0.5 |
+| Status | Draft 2 (Project Lead rulings of 2026-12-04 folded in; see Section 6 for per-issue status) |
+| Version | 0.6 |
 | Last updated | 2026-12-04 |
 | Companion | spec/00-architecture.md (ARCH): blocks, data/control paths, glossary |
 
@@ -83,7 +83,7 @@ An interface's IDL is binding-independent. Each catalog entry names one or more 
 |---|---|---|
 | HW_STREAM | RTL to RTL | valid/ready handshake per channel; a transfer occurs on a clock edge with valid and ready both high; producer MUST NOT drop valid or change data until accepted; `valid` MUST NOT depend combinationally on `ready`; detailed RTL conventions (HW-CONV) in MEM (13) Section 3.1 MUST be consistent with this row; multi-beat descriptors framed by `sop`/`eop`; credits implicit in ready |
 | RING | RTL <-> firmware, or RTL <-> host memory | Descriptor ring in memory (PBM or CPU SRAM) with producer index, consumer index and doorbell; explicit credits = free ring slots; interrupt or event on consumer side, moderation per owner |
-| FW_MSG | Firmware to firmware on the control CPU | Message queues between firmware tasks (ARCH OI-ARCH-02); bounded depth = credits; same IDL messages |
+| FW_MSG | Firmware to firmware on the control CPU | Message queues between firmware tasks; transport and runtime specified in MEM (13) (OI-ARCH-02 resolved); bounded depth = credits; same IDL messages |
 | CSR | Register access | Via IF-18 `cfg`; 32-bit registers, little-endian, byte-addressed, naturally aligned |
 | WIRE | Signals | Synchronous to the declared clock unless declared async; async signals MUST be synchronized by the receiver |
 
@@ -174,8 +174,9 @@ copy point MUST be listed in its module file (ARCH EN-ARCH-006).
 `EN-IFC-011` When a request fails, ownership of any `BufChain` passed in the request returns to the requester with the
 response, unless the response is `ST_POISON` or the entry states otherwise; responders MUST NOT leak buffers.
 
-Headroom: RX cells reserve none; TX producers SHOULD allocate the first cell with `TX_HEADROOM` (baseline 128 B) so
-lower layers prepend headers without chaining.
+Headroom: RX cells reserve none; TX producers SHOULD allocate the first cell with `TX_HEADROOM` (baseline 128 B, within the
+256 B default `CELL_SIZE`) so lower layers prepend headers without chaining. Buffers are chains of cells (ARCH 7.2); every data
+port and engine MUST accept chained `BufChain`s.
 
 ### 3.7 Error model
 
@@ -198,8 +199,10 @@ raw at X-02 unless REG defines them as such.
   delivered in the consumer's task context, never by calling the consumer from the producer's ISR.
 - `EN-IFC-017` Every `op` MUST state a maximum response latency or "unbounded with timeout via IF-17"; requesters MUST
   NOT assume faster responses.
-- Firmware runtime (provisional, OI-IFC-02): one RTOS on the control CPU, one task per firmware block (NET, XPT, TLS,
-  SCE, MGT, BOOT-svc), message queues per FW_MSG channel, priority NET/XPT > TLS > SCE > MGT.
+- Firmware runtime: the control CPU, RTOS, task model, IPC and FW_MSG transport are specified in MEM (13) by the Hardware
+  Engineer (OI-IFC-02 resolved, 2026-12-04). IFC requires only: one execution context per firmware block, a bounded
+  message queue per FW_MSG channel (depth = credits), and delivery to the consumer's task context (EN-IFC-016).
+  Architect's recommended task priorities, for 13 to adopt or replace: NET/XPT > TLS > SCE > MGT.
 
 ### 3.9 Flow control, ordering, idle and reset
 
@@ -267,7 +270,7 @@ Owners SHOULD define assertion properties (handshake, credit, ordering) in their
 | IF-24 | nvm | PLT | Hardware Eng. | BOOT, KEY, MGT -> PLT | op | FW_MSG, CSR | 0.1 |
 | IF-26 | cpu_irq | PLT | Hardware Eng. | any RTL block -> PLT interrupt controller -> control CPU (firmware consumers) | signal | WIRE | 0.1 |
 | IF-27 | i2c | PLT | Hardware Eng. | MGT -> PLT (generic I2C master: SFP EEPROM/DDM, board sensors) | op | CSR | 0.1 |
-| IF-25 | (reserved) l2pt | MAC | Hardware Eng. | MAC <-> HIF raw L2 pass-through, feature `L2PT` (ARCH OI-ARCH-09) | stream | - | - |
+| IF-25 | (reserved) l2pt | MAC | Hardware Eng. | MAC <-> HIF raw L2 pass-through, feature `L2PT`; not in v1 (ARCH OI-ARCH-09: provisional, pending Scott) | stream | - | - |
 
 ### 4.2 Entries
 
@@ -438,7 +441,7 @@ interface xpt_svc version 0.1 {
   interface, so its TSI pull model is adopted; mapping: `tcp_tx_data`=`send`, `tcp_rx_data`=`DATA_AVAILABLE` + `recv`,
   `tcp_rx_credit`=`recv_done`, `tcp_tx_space`=`SEND_SPACE`, `tcp_established/rx_fin/reset`=`CONNECTED/PEER_FIN/RESET`,
   `tcp_shutdown_wr`=`shutdown(WR)`, `tcp_abort`=`abort`, `tcp_set_nodelay`=`setopt(NODELAY)`; TLS association is the
-  `owner = TLS` field at `open` (before establishment, as TLS requested). See OI-IFC-05.
+  `owner = TLS` field at `open` (before establishment, as TLS requested). Pull on IF-07, push on IF-08: RESOLVED by Project Lead, 2026-12-04 (OI-IFC-05).
 
 #### IF-08 tls_svc - TLS session service
 - Owner: TLS (Security Engineer, spec/30-tls.md). Consumer: SCE.
@@ -547,6 +550,9 @@ interface hif_sce version 0.1 {
   type HostRxData struct { SockId s; BufChain data; bits<8> flags; Endpoint src_opt; }
 }
 ```
+- `EN-IFC-028` IF-13 behavior toward SCE MUST be identical for the PCIe and SPI/QSPI transports (ARCH EN-ARCH-015): same
+  channels, credits, ordering and `q_state` semantics. Transport-specific limits (queue count, ring depth, completion
+  moderation) are parameters in HIF (12) and REG (40), not different interface versions.
 - Command/completion formats are defined in REG (40) as host-visible layouts; HIF transports them opaquely
   (`HostCmd` = REG-defined entry + qid).
 - Errors: host-bus errors (PCIe UR/CA/poisoned TLP, SPI CRC) -> HIF reports on IF-19 and aborts the affected
@@ -578,7 +584,8 @@ interface mgt_cmd version 0.1 {
 - Owner: PBM (spec/13-platform.md). Consumers: MAC, HIF, NET, XPT, TLS, CRY, SCE, MGT.
 ```
 interface buf version 0.1 {
-  op alloc(in Pool p, in u32 len) -> (Status st, out BufChain b) ctx any;     // ST_NO_BUF if pool below reserve
+  op alloc(in Pool p, in u32 len) -> (Status st, out BufChain b) ctx any;     // Pool: RX_INGRESS|REASM|TX|SOCK|TLS_REC|CTRL (ARCH 7.2)
+                                                                               // ST_NO_BUF if pool below reserve
   op ref  (in BufHandle h) -> (Status st) ctx any;
   op free (in BufChain b) -> (Status st) ctx any;
   op read / write(in BufHandle h, in u32 off, in u16 len, ...) ctx hw|any;    // data port (DMA, CPU window)
@@ -587,6 +594,8 @@ interface buf version 0.1 {
 }
 ```
 - Flow control: per-port arbitration with guaranteed bandwidth for MAC RX and TX; pools with reserves (ARCH 7.2).
+- Observability: per-owner and per-pool occupancy counters via IF-18 (ARCH EN-ARCH-012); SOCK reservations per socket
+  (ARCH EN-ARCH-019) are requested by XPT with an `alloc`-time quota handle.
 - Errors: `ST_NO_BUF`, `ST_NOT_FOUND` (stale handle), `ST_POISON` (uncorrectable ECC; buffer marked err).
 
 #### IF-17 tmr - timer service
@@ -598,12 +607,12 @@ interface tmr version 0.1 {
   channel expire : PLT -> consumer event Expire { TimerId t; u32 cookie; } ;
   op now() -> (u64 us) ctx any;                                  // monotonic
   op utc_now() -> (Status st, out u64 utc_s, out bool trusted, out u8 source) ctx any;   // wall clock (TLS cert validity)
-  op utc_set(in u64 utc_s, in u8 source) -> (Status st);         // MGT only (host-set) or NET (SNTP/NTS, if adopted)
+  op utc_set(in u64 utc_s, in u8 source) -> (Status st);         // MGT (host-set, default). NET SNTP MAY call it only if built and enabled by MGT policy
 }
 ```
-- Resolution and capacity are owner-defined (baseline 10 us granularity for TCP, >= 4*N_SOCK timers).
+- Resolution and capacity are owner-defined (baseline 10 us granularity for TCP, >= 4*N_SOCKETS timers).
 - Test mode: time acceleration factor (VER ask). Errors: `ST_LIMIT` (no timers); `utc_now` returns `trusted=false`
-  until set. Covers TLS (30) IF-TLS-TIME and SEC (31) IF-TIME; who may set trusted time is OI-IFC-10.
+  until set. Covers TLS (30) IF-TLS-TIME and SEC (31) IF-TIME; trusted time is host-set via MGT, on-device SNTP is a MAY (OI-IFC-10 resolved, 2026-12-04).
 
 #### IF-18 cfg - internal CSR bus
 - Owner: PLT. Masters: REG (host path), MGT (firmware). Slaves: every block.
@@ -717,19 +726,23 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 
 ## 6. Open issues
 
-| ID | Issue | Assumption | Needs |
-|---|---|---|---|
-| OI-IFC-01 | Lower-layer-owns rule (Section 3.2) makes MAC own both directions of IF-03 and HIF own IF-13; owners may prefer producer-owns for streams. | Rule as written (ARCH D-05). | Module owners comment; Project Lead confirm |
-| OI-IFC-02 | Firmware runtime (RTOS, task model, FW_MSG transport) has no owning module (ARCH OI-ARCH-02). | Section 3.8 provisional model. | Project Lead |
-| OI-IFC-03 | Status code set (Section 3.5) must map onto host errno values. | API (41) defines the mapping. | Host SW Interface Engineer |
-| OI-IFC-04 | IF-15 command encoding (REG) vs semantics (MGT) split within one role. | REG encodes, MGT defines semantics. | Host SW Interface Engineer |
-| OI-IFC-05 | **Arbitrated conflict:** RX model at the TCP/TLS boundary. TCP (21) TSI uses event + `recv` pull + `recv_done` credit; TLS (30) IF-TLS-TCP proposes push `tcp_rx_data` + `tcp_rx_credit`. | IF-07 adopts the owner's (XPT) TSI pull model; TLS requirements EN-TLS-140/141 remain satisfiable. IF-08 (owned by TLS) keeps TLS's push + `rx_credit`; SCE handles both. Converging IF-08 to pull is invited for v0.2. | Security Engineer accept; Project Lead confirm |
-| OI-IFC-06 | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated. | Owning modules |
-| OI-IFC-07 | IF-25 L2 pass-through reserved pending ARCH OI-ARCH-09. | Not in baseline. | Project Lead / Scott |
-| OI-IFC-08 | Whether CRY should own derived TLS traffic keys or KEY (IF-09 hkdf returns `KeyHandle`). | Derived keys live in KEY via IF-11 `key_store`. | Security Engineer |
-| OI-IFC-09 | MAC RX buffer start (L2 header vs L3 header) and which checksum offloads MAC vs NET performs (L3 OI-L3-04). | IF-03 carries both `l3_offset` and checksum status. | Hardware Engineer, Protocol Stack Engineer |
-| OI-IFC-10 | Trusted wall-clock time: host-set via MGT, on-device SNTP/NTS via NET, or both; is the host trusted (OI-TLS-05, OI-SEC-07)? | IF-17 `utc_set` from MGT only; NET SNTP MAY be added. | Project Lead / Scott |
-| OI-IFC-11 | SEC (31) uses finer sub-blocks (CE, PKA, TRNG, DRBG, KS, OTP, SROM, SCTL). | ARCH blocks CRY = CE+PKA+TRNG+DRBG, KEY = KS+OTP, BOOT = SROM+SCTL; interfaces among them are SEC-internal except IF-11. | Security Engineer confirm |
-| OI-IFC-12 | PHY (10) Section 3.3 routes `phy_irq` through IF-23 `hif_irq`; IFC v0.3 adds IF-26 `cpu_irq` for internal firmware interrupts and keeps IF-23 host-only. | PHY to re-point `phy_irq` to IF-26. | Hardware Engineer |
-| OI-IFC-13 | Common RTL conventions (HW-CONV) are being placed in MEM (13) Section 3.1 by the Hardware Engineer (cited by PHY 10); they must not contradict Section 3.3 HW_STREAM. | IFC states the contract, MEM 13 the RTL detail. | Hardware Engineer |
-| OI-IFC-14 | IF-08 connect/listen/accept ops: ARCH has TLS open the XPT connection itself (`owner = TLS`, TCP 21 Section 3.3) rather than SCE opening it and attaching TLS. | As written. | Security Engineer, Host SW Interface Engineer |
+Status values: **RESOLVED** (ruled by Project Lead, 2026-12-04), **PROVISIONAL, pending Scott** (Project Lead ruled provisionally,
+2026-12-04), **Architect default** (decision delegated to the Systems Architect by the Project Lead, 2026-12-04), **OPEN**.
+
+| ID | Status | Issue | Ruling / default and rationale | Needs |
+|---|---|---|---|---|
+| OI-IFC-01 | Architect default | The lower-layer-owns rule (Section 3.2) makes MAC own both directions of IF-03 and HIF own IF-13. | Keep the rule (ARCH D-05). Rationale: one deterministic owner per interface, and the lower layer is the service provider whose limits define the contract. | Module owners object via their Open issues |
+| OI-IFC-02 | RESOLVED (Project Lead, 2026-12-04) | Firmware runtime has no owning module. | Control CPU and firmware platform, including runtime, task model and FW_MSG transport, are in MEM (13), Hardware Engineer. Section 3.8 states interface-level requirements only. | Hardware Engineer |
+| OI-IFC-03 | Architect default | Status codes (Section 3.5) vs host errno. | API (41) / SCE (43) define the mapping; the IFC set is the internal set and is reserved 0-127 (EN-IFC-015). Rationale: the host-visible error surface belongs to the socket API owner. | Host SW Interface Engineer |
+| OI-IFC-04 | Architect default | IF-15 command encoding (REG) vs semantics (MGT) in one role. | REG owns encoding, MGT owns semantics. Rationale: both are the same role, which avoids a cross-role dependency. | Host SW Interface Engineer |
+| OI-IFC-05 | RESOLVED (Project Lead, 2026-12-04) | RX model at the TCP/TLS boundary. | Pull on IF-07 (event, `recv`, `recv_done`), push on IF-08 (`data_rx` with `rx_credit`). TLS accepts IF-07 as TCP (21) defines it; SCE handles both. | none |
+| OI-IFC-06 | Architect default | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated in each entry; owning modules replace them in their files. Timers: at least 4 x `N_SOCKETS` + 2 x `N_TLS_SESSIONS`. `TX_HEADROOM` 128 B inside a 256 B cell. | Owning modules |
+| OI-IFC-07 | PROVISIONAL, pending Scott (ruled by Project Lead, 2026-12-04) | IF-25 raw L2 pass-through. | Out of v1; IF-25 stays reserved (ARCH OI-ARCH-09). | Scott confirms |
+| OI-IFC-08 | Architect default | CRY or KEY owns derived TLS traffic keys. | Derived keys live in KEY and move to CRY via IF-11 `key_store`; IF-09 `hkdf` returns a `KeyHandle`. Rationale: keeps all secrets under one policy and one zeroization path. | Security Engineer |
+| OI-IFC-09 | Architect default | MAC RX buffer start and checksum offload split (L3 OI-L3-04). | RX buffer starts at the L2 header as received (VLAN tag stripped into `vlan_tci`, FCS removed); `l3_offset` gives the L3 start. MAC reports IPv4 header and TCP/UDP checksum status (`l3_csum_status`, `l4_csum_status`: none/ok/bad) for unfragmented frames; NET MUST compute when status is `none`. On TX, MAC inserts the IPv4 header and L4 checksum when `csum_offload` is set. Rationale: MAC sees the whole frame, NET stays correct without offload. | Hardware Engineer, Protocol Stack Engineer |
+| OI-IFC-10 | RESOLVED (Project Lead, 2026-12-04) | Trusted wall-clock time. | Host-set via MGT (IF-17 `utc_set`); on-device SNTP is a MAY, default disabled. Same as OI-ARCH-15. | none |
+| OI-IFC-11 | OPEN | SEC (31) uses finer sub-blocks (CE, PKA, TRNG, DRBG, KS, OTP, SROM, SCTL). | CRY = CE + PKA + TRNG + DRBG, KEY = KS + OTP, BOOT = SROM + SCTL; interfaces among sub-blocks are SEC-internal except IF-11. | Security Engineer confirm |
+| OI-IFC-12 | Architect default | PHY (10) routes `phy_irq` through IF-23. | IF-26 `cpu_irq` carries internal events to firmware; IF-23 is host-only (EN-IFC-027). Rationale: keeps the host notification path free of internal sources. | Hardware Engineer to re-point `phy_irq` |
+| OI-IFC-13 | OPEN | Common RTL conventions (HW-CONV) placed in MEM (13) Section 3.1 by the Hardware Engineer. | IFC states the HW_STREAM contract (Section 3.3); MEM 13 gives RTL detail and MUST NOT contradict it. | Hardware Engineer |
+| OI-IFC-14 | Architect default | IF-08 `connect`/`listen`/`accept` ops: TLS opens the XPT connection itself. | TLS opens it with `owner = TLS` (TCP 21 Section 3.3), rather than SCE opening it and attaching TLS. Rationale: one consumer per connection from creation, no event race. | Security Engineer, Host SW Interface Engineer |
+| OI-IFC-15 | Architect default | Whether IF-13 differs per transport (new, from ARCH EN-ARCH-015). | No: one IF-13 for PCIe and SPI/QSPI (EN-IFC-028). | Hardware Engineer |

@@ -5,10 +5,10 @@
 | Module ID | `PHY` (requirement IDs `EN-PHY-NNN`, open issues `OI-PHY-NN`) |
 | File | spec/10-phy.md |
 | Owner | Hardware Engineer |
-| Status | DRAFT v0.1 (2026-12-04), not yet reviewed by Project Lead |
-| Depends on | ARCH (00, not yet published), IFC (01 v0.1), MAC (11), MEM/PLT (13), MGT (42), REG (40) |
+| Status | DRAFT v0.2 (2026-12-04), aligned to ARCH v0.5 / IFC v0.5; not yet reviewed by Project Lead |
+| Depends on | ARCH (00 v0.5), IFC (01 v0.5), MAC (11), MEM/PLT (13), MGT (42), REG (40) |
 | Consumed by | MAC (11), MGT (42), VER (50) |
-| Interfaces owned | IF-01 `phy_mac`, IF-02 `phy_mgmt` (IFC catalog) |
+| Interfaces owned | IF-01 `phy_mac`, IF-02 `phy_mgmt` (IFC catalog). Consumed: IF-18 `cfg`, IF-19 `evt`, IF-20 `trace`, IF-21 `crp`, IF-26 `cpu_irq`; SFP management by MGT over IF-27 `i2c` |
 
 ## 0. Conventions used in this document
 
@@ -21,8 +21,9 @@
   each octet LSB first; lane 0 of a multi-byte data bus is the octet transmitted first.
 - Common hardware conventions (valid/ready handshake, clock/reset domain names, CSR access types `RW/RO/W1C/RC/SC`,
   reset values) are defined once in spec/13-platform.md §3 ("HW-CONV") and apply here.
-- Interface IDs and names follow spec/01-interfaces.md (IFC v0.1). VER (50) placeholder names map as:
-  `IF-PHY-MAC` = IF-01 `phy_mac`; `IF-PHY-MDIO` = IF-02 `phy_mgmt` (MDIO part).
+- Interface IDs and names follow spec/01-interfaces.md (IFC v0.5); RTL signal names follow IFC §3.1
+  (`<ifname>_<channel>_<signal>`, e.g. `phy_mac_rx_data`). Provisional names used by VER (50) map per IFC §4.3:
+  `IF-PHY-MAC` = IF-01, `IF-PHY-MDIO` = IF-02. Clock names follow ARCH §8.1 (`clk_tx`, `clk_rx`, `clk_core`).
 - No code: register tables, state tables, signal tables and pseudocode only.
 
 ## 1. Overview and scope
@@ -99,13 +100,14 @@ flowchart LR
   CSR --- MDIO
   CSR --- LSM
   PLT["PLT (13)"] -->|"IF-21 crp: clocks, resets, power"| PHYBLK
-  LSM -->|"phy_irq (level)"| HIFIRQ["IF-23 hif_irq / MGT"]
+  LSM -->|"phy_irq (level)"| CPUIRQ["IF-26 cpu_irq (PLT) -> MGT firmware"]
+  MGTI2C["MGT via IF-27 i2c (PLT)"] -.->|"SFP EEPROM / DDM"| OPT
 ```
 
 ## 3. Interfaces
 
 All interfaces are defined in IDL-style notation. Direction is from the point of view of the named producer.
-Handshake semantics for any `stream<>` follow HW-CONV (13 §3.1): a beat transfers on a rising clock edge where
+Handshake semantics for any `stream<>` follow IFC §3.3 HW_STREAM and HW-CONV (13 §3.1): a beat transfers on a rising clock edge where
 both `valid` and `ready` are 1; `valid` MUST NOT depend combinationally on `ready`.
 
 ### 3.1 IF-01 `phy_mac` (owner: PHY)
@@ -113,36 +115,43 @@ both `valid` and `ready` are 1; `valid` MUST NOT depend combinationally on `read
 A single XGMII-semantic, 64-bit, 8-lane internal bus is used for all speeds so the MAC has exactly one datapath.
 The PHY's reconciliation adapter converts to/from GMII/RGMII/SGMII/USXGMII framing.
 
+Physical-form note: IFC lists GMII/RGMII/SGMII/XGMII/USXGMII as the physical forms of IF-01. Those forms exist at the
+device pins (X-01, §3.4). Inside the device this implementation uses one internal form for every mode: W = 64 bits
+(IFC `XferBeat` with W = 64) at the line clock with a clock enable. This is conformant: IFC leaves W to the owner.
+
 | Signal | Width | Dir | Clock | Description |
 |---|---|---|---|---|
-| `mac_tx_clk` | 1 | PLT -> PHY, MAC | - | TX clock: 156.25 MHz (`10G` build) or 125 MHz (1G builds). Domain `CD_MACTX` (13 §6). |
-| `txd` | 64 | MAC -> PHY | mac_tx_clk | Lane *i* = `txd[8i+7:8i]`; lane 0 transmitted first. |
-| `txc` | 8 | MAC -> PHY | mac_tx_clk | `txc[i]=1`: lane *i* is a control character (XGMII encoding: /I/ 0x07, /S/ 0xFB, /T/ 0xFD, /E/ 0xFE, /LI/ LPI 0x06, sequence 0x9C). |
-| `tx_ce` | 1 | PHY -> MAC | mac_tx_clk | Clock enable. MAC advances `txd/txc` only in cycles where `tx_ce=1`. Rate = line_rate / 64 bits. |
-| `mac_rx_clk` | 1 | PHY -> MAC | - | RX clock, same nominal frequency as TX; in SerDes builds derived from the recovered clock after the elastic buffer is removed, i.e. RX is re-timed to the local reference (domain `CD_MACRX`). |
-| `rxd` | 64 | PHY -> MAC | mac_rx_clk | As `txd`. |
-| `rxc` | 8 | PHY -> MAC | mac_rx_clk | As `txc`. Errors are delivered as /E/ in the affected lane. |
-| `rx_ce` | 1 | PHY -> MAC | mac_rx_clk | Clock enable for `rxd/rxc`. |
-| `link_up` | 1 | PHY -> MAC | mac_rx_clk (level) | LSM state = `LS_UP`. |
-| `link_speed` | 3 | PHY -> MAC | mac_rx_clk (level) | 0=10M, 1=100M, 2=1G, 3=2.5G, 4=5G, 5=10G, 6-7 reserved. Valid while `link_up=1`. |
-| `pause_tx_en` | 1 | PHY -> MAC | level | Resolved 802.3x: MAC MAY transmit PAUSE (802.3 Table 28B-3), or forced by CSR. |
-| `pause_rx_en` | 1 | PHY -> MAC | level | Resolved 802.3x: MAC MUST honor received PAUSE. |
-| `eee_en` | 1 | PHY -> MAC | level | EEE resolved by AN and enabled by CSR; MAC MAY request LPI. |
-| `rx_lpi` | 1 | PHY -> MAC | mac_rx_clk | Link partner is signaling LPI (informational, for counters). |
-| `link_epoch` | 4 | PHY -> MAC | level | Increments on every transition into `LS_UP`; lets MAC/NET detect a down-up glitch shorter than their sampling interval. |
+| `clk_tx` | 1 | PLT -> PHY, MAC | - | TX line clock: 156.25 MHz (`10G` build) or 125 MHz (1G builds). ARCH §8.1 `clk_tx`. |
+| `phy_mac_tx_data` | 64 | MAC -> PHY | clk_tx | Lane *i* = bits [8i+7:8i]; lane 0 transmitted first. |
+| `phy_mac_tx_ctrl` | 8 | MAC -> PHY | clk_tx | `ctrl[i]=1`: lane *i* is a control character (XGMII encoding: /I/ 0x07, /S/ 0xFB, /T/ 0xFD, /E/ 0xFE, /LI/ LPI 0x06, sequence 0x9C). |
+| `phy_mac_tx_sop`, `phy_mac_tx_eop`, `phy_mac_tx_err` | 1 each | MAC -> PHY | clk_tx | IFC `XferBeat` framing flags: beat holds /S/, beat holds /T/, MAC requests error propagation (PHY sends /E/; IFC `tx_er`). Redundant with `ctrl` coding; PHY checks consistency (§12). |
+| `phy_mac_tx_ce` | 1 | PHY -> MAC | clk_tx | Clock enable. MAC advances the TX beat only in cycles where `tx_ce=1`. Rate = line_rate / 64 bits. IFC: "credits none (MAC paces at line rate)". |
+| `clk_rx` | 1 | PHY -> MAC | - | RX line clock, same nominal frequency as `clk_tx`; in SerDes builds the PHY re-times received data from the recovered clock to the local reference before IF-01 (rate-match FIFO), so `clk_rx` is a copy of the reference-derived clock (ARCH §8.1 `clk_rx`). |
+| `phy_mac_rx_data` | 64 | PHY -> MAC | clk_rx | As TX. |
+| `phy_mac_rx_ctrl` | 8 | PHY -> MAC | clk_rx | As TX. Errors are delivered as /E/ in the affected lane. |
+| `phy_mac_rx_sop`, `phy_mac_rx_eop`, `phy_mac_rx_err` | 1 each | PHY -> MAC | clk_rx | Framing flags; `err` = IFC `rx_er` (any /E/ in the beat, or a detected line error inside the frame). |
+| `phy_mac_rx_ce` | 1 | PHY -> MAC | clk_rx | Clock enable (beat valid). IFC: "ready_never_deasserted": the MAC has no `ready`; it MUST accept every beat. |
+| `phy_mac_link_up` | 1 | PHY -> MAC | clk_rx (level) | LSM state = `LS_UP` or `LS_LPBK`. |
+| `phy_mac_speed` | 3 | PHY -> MAC | clk_rx (level) | 0=10M, 1=100M, 2=1G, 3=2.5G, 4=5G, 5=10G, 6-7 reserved. Valid while `link_up=1`. IFC `speed[2:0]`. |
+| `phy_mac_duplex` | 1 | PHY -> MAC | level | Always 1 (full duplex, EN-PHY-005); present for IFC conformance. |
+| `phy_mac_pause_tx_en` | 1 | PHY -> MAC | level | Resolved 802.3x: MAC MAY transmit PAUSE (802.3 Table 28B-3), or forced by CSR. |
+| `phy_mac_pause_rx_en` | 1 | PHY -> MAC | level | Resolved 802.3x: MAC honours received PAUSE. |
+| `phy_mac_eee_en` | 1 | PHY -> MAC | level | EEE resolved by AN and enabled by CSR; MAC MAY request LPI. |
+| `phy_mac_rx_lpi` | 1 | PHY -> MAC | clk_rx | Link partner is signalling LPI. |
+| `phy_mac_tx_lpi` | 1 | PHY -> MAC | clk_tx | PHY TX is in LPI (quiet/refresh), echo of MAC request after PHY acceptance. |
+| `phy_mac_link_epoch` | 4 | PHY -> MAC | level | Increments on every transition into `LS_UP`; lets MAC/NET detect a down-up glitch shorter than their sampling interval. |
 
 ```
-interface phy_mac (owner PHY) {
-  // datapath, per enabled clock cycle (tx_ce / rx_ce)
-  stream_ce<xgmii64> tx;   // MAC -> PHY : {d[64], c[8]}
-  stream_ce<xgmii64> rx;   // PHY -> MAC : {d[64], c[8]}
-  // status sideband (quasi-static levels; MAC synchronizes into its domain per HW-CONV §3.4)
-  level link_up; level<3> link_speed; level pause_tx_en; level pause_rx_en;
-  level eee_en; level rx_lpi; level<4> link_epoch;
+interface phy_mac version 0.1 {
+  id IF-01; owner PHY; binding HW_STREAM, WIRE; clock clk_tx (tx), clk_rx (rx);
+  channel rx : PHY -> MAC stream XferBeat { credits ready_never_deasserted; error err per beat; }
+  channel tx : MAC -> PHY stream XferBeat { credits none (paced by tx_ce); error err per beat; }
+  signal link_up, speed[2:0], duplex, pause_tx_en, pause_rx_en, eee_en, rx_lpi, tx_lpi, link_epoch[3:0];
+  type XferBeat struct { bits<64> data; bits<8> ctrl; bool sop; bool eop; bool err; }   // W = 64 in all modes
 }
 ```
 
-Clock-enable cadence (`tx_ce`, `rx_ce`): 10G at 156.25 MHz = every cycle; 1G at 125 MHz = 1 of 8 cycles;
+Clock-enable cadence (`phy_mac_tx_ce`, `phy_mac_rx_ce`): 10G at 156.25 MHz = every cycle; 1G at 125 MHz = 1 of 8 cycles;
 100M = 1 of 80; 10M = 1 of 800; in the `10G` build at 156.25 MHz, 1G = 8 of 80 cycles (pattern generated by a
 fractional accumulator; jitter of the enable pattern is absorbed by the adapter FIFO, §4.1).
 
@@ -159,7 +168,7 @@ fractional accumulator; jitter of the enable pattern is absorbed by the adapter 
   lock. In 1G modes the adapter MUST generate Local Fault toward the MAC while `link_up=0`, so the MAC sees one fault
   model for all speeds. [trace: 802.3 cl.46.3.4]
 - **EN-PHY-034** (MUST) The sideband signals MUST change only while the datapath is idle or in fault, and
-  `link_speed`/`pause_*_en`/`eee_en` MUST be stable at least 16 `mac_rx_clk` cycles before `link_up` rises and until
+  `speed`/`pause_*_en`/`eee_en` MUST be stable at least 16 `clk_rx` cycles before `link_up` rises and until
   after it falls. [trace: design - lets MAC sample sideband with a 2-flop synchronizer (13 §6.3)]
 - **EN-PHY-035** (MUST) The PHY MUST deassert `tx_ce` (hold the MAC) for no more than 1 cycle in 8 more than the line
   rate requires, i.e. the enable pattern MUST deliver exactly line_rate bits per second averaged over any 1 µs window
@@ -168,28 +177,33 @@ fractional accumulator; jitter of the enable pattern is absorbed by the adapter 
 ### 3.2 IF-02 `phy_mgmt` (owner: PHY)
 
 Consumer: MGT firmware (42) on the device control processor; host access is indirect through MGT commands
-(REG/MGT own the host encoding). Transport: the internal CSR bus IF-18 `cfg` (owned by PLT, 13 §4.6), plus the
+(REG/MGT own the host encoding). Transport: the internal CSR bus IF-18 `cfg` (owned by PLT, 13 §4.3), plus the
 interrupt line.
 
+IFC IF-02 ops and their CSR realization (IFC: "A CSR-mapped realization is conformant"):
+
 ```
-interface phy_mgmt (owner PHY) {
-  // configuration & status (CSR-mapped, §8)
-  cmd    phy_configure(if_mode: enum{RGMII,SGMII,BASEX_1000,BASER_10G,USXGMII},
-                       an_enable: bool, force_speed: u3, adv: an_adv_t, eee: bool);
-  query  phy_status() -> {lsm_state: u4, link_up: bool, speed: u3, an_done: bool,
-                          lp_ability: an_adv_t, faults: u8, link_epoch: u4};
-  // MDIO station management (one outstanding operation)
-  cmd    mdio_c22(op: enum{READ,WRITE}, phyad: u5, regad: u5, wdata: u16) -> {rdata: u16, status};
-  cmd    mdio_c45(op: enum{ADDR,WRITE,READ,READ_INC}, prtad: u5, devad: u5, data: u16) -> {rdata: u16, status};
-  cmd    mdio_autopoll(enable: bool, phyad: u5, interval_ms: u16, regs: u5[2]);
-  // events (level interrupt + W1C cause register)
-  event  phy_irq(causes: u16);         // see PHY_INT_STATUS
-  // test
-  cmd    phy_loopback(mode: enum{NONE,PCS_NEAR,PMA_NEAR,PCS_FAR,EXT_PHY});
-  cmd    prbs(pattern: enum{PRBS7,PRBS9,PRBS15,PRBS23,PRBS31,SQUARE8}, gen: bool, chk: bool);
+interface phy_mgmt version 0.1 {
+  id IF-02; owner PHY; binding CSR (IF-18), WIRE (phy_irq on IF-26); clock clk_core;
+  op mdio_read (in u8 port, in u8 dev, in u16 reg, in u8 clause) -> (Status st, out u16 val) ctx task;
+  op mdio_write(in u8 port, in u8 dev, in u16 reg, in u16 val, in u8 clause) -> (Status st) ctx task;
+  op an_config (in AnAdvert adv) -> (Status st);
+  op link_ctl  (in LinkCmd cmd) -> (Status st);
+  event link_change(LinkState s) coalesce;
+  type AnAdvert  bits<16>;   // = AN_ADV register layout (§8)
+  type LinkCmd   struct { u8 if_mode; bool an_en; u8 force_speed; bool pwrdn; u8 loopback; bool an_restart; }
+  type LinkState struct { bool up; u8 speed; bool duplex; bool pause_tx; bool pause_rx; bool eee; u8 lsm_state; u8 epoch; }
 }
-// status: OK | NO_ACK (no PHY drove TA bit) | BUSY | TIMEOUT
 ```
+
+| IFC op / event | CSR realization (§8) | Max latency (EN-IFC-017) | Status mapping |
+|---|---|---|---|
+| `mdio_read` / `mdio_write` | `MDIO_DATA` (write data or C45 address), then `MDIO_CMD` with START; poll `MDIO_STATUS.DONE` or take `MDIO_DONE` cause. A cl.45 read is issued as ADDR then READ (2 frames); `port` selects the PHY instance (v1: 0 only); `dev` = PHYAD (cl.22) or {PRTAD from `PHY_MDIO_PRTAD`, DEVAD} (cl.45) | 3 frames x 64 MDC + auto-poll wait = 128 µs at 2.5 MHz | `NO_ACK` -> `ST_TIMEOUT`; `BUSY_ERR` -> `ST_BUSY`; FIFO/CSR error -> `ST_HW_ERR` |
+| `an_config` | write `AN_ADV`, then `PHY_CTRL.AN_RESTART` | 1 µs (register); AN completes per §5 | invalid ability combination (no FD bit set) -> `ST_INVAL` (`PHY_INT_STATUS.AN_FAIL` and no restart) |
+| `link_ctl` | write `PHY_CTRL` fields | 1 µs | unsupported mode for build -> `ST_UNSUPP` (field reads back the old value) |
+| `link_change` | `phy_irq` (IF-26) with cause `LINK_CHG`; state read from `PHY_STATUS`; coalescing = sticky W1C cause bit | <= 10 µs after `phy_mac_link_up` changes | - |
+
+Firmware wraps the CSR sequence in a `ctx task` function; there is exactly one outstanding MDIO op per port (IFC).
 
 - **EN-PHY-036** (MUST) All PHY configuration, status, MDIO and test functions MUST be reachable through block CSRs
   (§8) so that MGT firmware and, for debug, the host (through REG-defined indirection) need no side channel. [trace: IFC IF-02]
@@ -198,9 +212,11 @@ interface phy_mgmt (owner PHY) {
 
 | Interface | Owner | Use by PHY |
 |---|---|---|
-| IF-18 `cfg` | PLT (13 §4.6) | CSR target port, 4 KiB window, base address assigned by REG (40). |
-| IF-21 `crp` | PLT (13 §4.7) | `clk_ref_phy` (125 / 156.25 MHz SerDes reference), `mac_tx_clk`, `clk_core`; resets `rst_net_n` (port datapath), `rst_phy_csr_n`; power request/ack for PD_SERDES. |
-| IF-23 `hif_irq` | HIF (12 §3.4) | PHY raises a level request `phy_irq`; routed to MGT firmware first (MGT decides on host notification). |
+| IF-18 `cfg` | PLT (13 §4.3) | CSR target port, 4 KiB window, base address assigned by REG (40). |
+| IF-21 `crp` | PLT (13 §4.4) | `clk_ref_phy` (125 / 156.25 MHz SerDes reference), `clk_tx`, `clk_core`; resets `rst_link_n` (PHY+MAC line side, ARCH 8.2 "link reset") and `rst_dev_n` (CSRs); `quiesce_req/ack`; power request/ack for power domain `PD_PHY` (ARCH 8.3 "PHY"). |
+| IF-26 `cpu_irq` | PLT (13 §4.6) | PHY raises level request `phy_irq` (source `IRQ_PHY0`, 13 §9.4) to the PLT interrupt controller; MGT firmware services it and decides on host notification via IF-15/IF-23 (IFC EN-IFC-027). Resolves IFC OI-IFC-12. |
+| IF-19 `evt` | MGT (42) | PHY reports link changes, AN failures, hi_ber and FIFO errors as `EvtRecord` (block = PHY, codes in §12). |
+| IF-27 `i2c` | PLT (13 §4.7) | Not used by PHY. MGT reads SFP EEPROM/DDM (0xA0/0xA2) over IF-27 bus 0; PHY only exposes the SFP sideband pins (§3.4). |
 | IF-20 `trace` | MGT (42) | Optional: LSM state changes and AN pages as trace events. |
 
 ### 3.4 Device pins (owner: PHY)
@@ -211,7 +227,7 @@ interface phy_mgmt (owner PHY) {
 | SerDes | `SD_TXP/N`, `SD_RXP/N`, `SD_REFCLKP/N` | SGMII, 10G | CML, AC-coupled |
 | MDIO | `MDC` (out), `MDIO` (bidir, open-drain capable, external 1.5 kohm pull-up) | all | |
 | PHY control | `PHY_RST_N` (out), `PHY_INT_N` (in, active-low, open-drain, internal pull-up) | all | |
-| SFP sideband | `SFP_MOD_ABS` (in), `SFP_RX_LOS` (in), `SFP_TX_FAULT` (in), `SFP_TX_DISABLE` (out), `SFP_RS0/RS1` (out) | SGMII, 10G | SFP I2C EEPROM access is OI-PHY-05 |
+| SFP sideband | `SFP_MOD_ABS` (in), `SFP_RX_LOS` (in), `SFP_TX_FAULT` (in), `SFP_TX_DISABLE` (out), `SFP_RS0/RS1` (out) | SGMII, 10G | SFP EEPROM/DDM over IF-27 `i2c` bus 0 (PLT), policy in MGT (OI-PHY-05 closed) |
 
 ## 4. Functional requirements
 
@@ -231,7 +247,7 @@ flowchart LR
   boards with or without "RGMII-ID" delays. Reset default: TXID=1, RXID=1. [trace: RGMII v2.0 §3.3]
 - **EN-PHY-062** (SHOULD) The adapter SHOULD decode RGMII in-band status (link, speed, duplex sent during
   inter-frame) and expose it in `PHY_STATUS.IBS_*` as a second link source besides MDIO auto-poll.
-- **EN-PHY-063** (MUST) The RX path MUST cross from `RGMII_RXC` (or recovered clock) into `CD_MACRX` through an
+- **EN-PHY-063** (MUST) The RX path MUST cross from `RGMII_RXC` (or recovered clock) into `clk_rx` through an
   asynchronous FIFO of at least 32 entries with Gray-coded pointers, and MUST handle +/-100 ppm per side
   (200 ppm total) by inserting or deleting idle octets only in the inter-frame gap, never inside a frame.
   [trace: 13 §6.3 CDC rules; 802.3 cl.35 / cl.46 clock tolerance]
@@ -359,7 +375,7 @@ block lock AND AN word link bit.
 
 ## 7. MDIO station management
 
-MDC is generated as a divided clock-enable in `CD_CORE`; it is not a separate clock domain.
+MDC is generated as a divided clock-enable in `clk_core`; it is not a separate clock domain.
 
 | Frame (MSB first on wire) | PRE | ST | OP | PHYAD/PRTAD | REGAD/DEVAD | TA | DATA |
 |---|---|---|---|---|---|---|---|
@@ -406,7 +422,7 @@ MDIO operation state machine (one operation at a time; auto-poll interleaves bet
 
 Base address: assigned by REG (40) in the global map; this table gives offsets in the PHY 4 KiB window. Access
 types per HW-CONV §3.5. All registers 32-bit, little-endian, naturally aligned; undefined bits read 0, writes ignored.
-Reset domain: `rst_phy_csr_n` (CSR state survives a `rst_net_n` datapath reset) unless noted.
+Reset domain: `rst_dev_n` (CSR state survives a `rst_link_n` datapath reset) unless noted.
 
 | Offset | Name | Field [bits] | Access | Reset | Description |
 |---|---|---|---|---|---|
@@ -439,7 +455,7 @@ Reset domain: `rst_phy_csr_n` (CSR state survives a `rst_net_n` datapath reset) 
 | 0x080 | `EEE_CTRL` | TX_LPI_EN[0]; TW_SYS_US[15:4] (wake time); | RW | 0 / 17 | 1G Tw_sys default 16.5 µs rounded up; 10G 4.48 µs (firmware sets) |
 | 0x084 | `EEE_STATUS` | TX_LPI[0]; RX_LPI[1]; LPI_ENTRY_CNT[31:16] | RO | 0 | |
 | 0x090 | `SERDES_CTRL` | TX_POL[0]; RX_POL[1]; TX_PRESET[5:2]; TX_DISABLE[6] (also drives SFP_TX_DISABLE); RS[8:7] (SFP RS0/RS1) | RW | 0 / 0 / 0 / 1 / 0 | TX starts disabled until firmware enables |
-| 0x0A0 | `PHY_FAULT_INJ` | FORCE_LINK_DOWN[0]; FORCE_RX_ER[1] SC (one /E/ in next frame); FORCE_HI_BER[2]; FORCE_RF[3]; FORCE_NO_ACK[4] SC | RW | 0 | Verification hooks (§11); gated by `DBG_EN` (MEM 13 §9) |
+| 0x0A0 | `PHY_FAULT_INJ` | FORCE_LINK_DOWN[0]; FORCE_RX_ER[1] SC (one /E/ in next frame); FORCE_HI_BER[2]; FORCE_RF[3]; FORCE_NO_ACK[4] SC | RW | 0 | Verification hooks (§13); gated by `DBG_EN` (MEM 13 §9) |
 | 0x0F0 | `PHY_STATS_CLR` | CLR[0] SC | WO | 0 | Clears RO counters |
 | 0x0FC | `PHY_SCRATCH` | [31:0] | RW | 0 | CSR path test |
 
@@ -482,7 +498,7 @@ flowchart LR
 ## 10. Energy-Efficient Ethernet (optional, `FEAT_EEE`)
 
 - **EN-PHY-240** (MAY) The PHY MAY support 802.3az LPI for 1000BASE-X/SGMII (via external PHY), and 10GBASE-R (cl.49
-  LPI). Absent `FEAT_EEE`, `eee_en` MUST be tied to 0 (EN-PHY-241).
+  LPI). Behaviour without `FEAT_EEE` is fixed by EN-PHY-241.
 - **EN-PHY-241** (MUST) When `FEAT_EEE` is absent or `PHY_CTRL.EEE_EN=0`, the PHY MUST drive `eee_en=0` and MUST
   translate any received LPI into /I/ toward the MAC. [trace: 802.3 cl.78.1]
 - **EN-PHY-242** (MUST) When EEE is active, the PHY MUST honour MAC LPI assert/deassert on IF-01 (XGMII /LI/
@@ -534,7 +550,7 @@ flowchart LR
   an /E/ marking in that frame. [trace: 802.3 cl.36/49 error propagation]
 - **EN-PHY-281** (MUST) On `SFP_TX_FAULT` assertion the PHY MUST assert `SFP_TX_DISABLE` within 10 µs and keep it
   asserted until firmware clears `SERDES_CTRL.TX_DISABLE` after the fault clears. [trace: SFF-8431 §2.7 / INF-8074]
-- **EN-PHY-282** (MUST) A `rst_net_n` assertion MUST return the datapath, PCS and LSM to `LS_RESET` within 1 µs and MUST
+- **EN-PHY-282** (MUST) A `rst_link_n` assertion MUST return the datapath, PCS and LSM to `LS_RESET` within 1 µs and MUST
   NOT reset CSR configuration (only counters marked RC/RO are cleared by `PHY_STATS_CLR`). [trace: 13 §7 reset domains]
 
 ## 13. Verification hooks
@@ -560,10 +576,12 @@ flowchart LR
 | OI-PHY-02 | Half-duplex (10/100 CSMA/CD) excluded (EN-PHY-005). Confirm acceptable for target embedded markets (some legacy hubs). | Scott / Project Lead |
 | OI-PHY-03 | PHY CSR block (§8) needs a base address and host-visibility policy (host direct vs MGT mailbox only) in the global map. | Host Software Interface Engineer (REG) |
 | OI-PHY-04 | SerDes analog parameters (presets, CTLE/DFE, reference-clock jitter) depend on the SerDes IP/foundry choice. | Scott (IP selection) |
-| OI-PHY-05 | SFP management (I2C EEPROM/DDM at 0xA0/0xA2): place an I2C master in PHY, or a generic I2C in PLT used by MGT? Proposed: PLT generic I2C, MGT owns SFP policy. | Systems Architect, Host Software Interface Engineer (MGT) |
-| OI-PHY-06 | PTP / IEEE 1588 timestamping at the PHY/MAC boundary is not in v1; L3 already carries an `rx_timestamp` (from MAC, see 11 §4.1) at MAC-level accuracy only. Confirm PTP is out of scope. | Scott / Project Lead |
+| OI-PHY-05 | CLOSED (IFC v0.5): SFP management uses IF-27 `i2c` (PLT generic I2C master, 13 §12.2); MGT owns SFP policy. | - |
+| OI-PHY-06 | PTP / IEEE 1588 timestamping is out of scope for v1 (ARCH OI-ARCH-10 agrees); MAC keeps descriptor timestamps at MAC-level accuracy (11 §4). Keep open only to confirm with Scott that no 1588 product requirement exists. | Scott |
 | OI-PHY-07 | 10GBASE-KR (cl.72 training, cl.73 AN) for backplane use not supported; SFP+/USXGMII only. | Project Lead |
 | OI-PHY-08 | MDIO voltage: cl.45 PHYs at 1.2 V need level shifting; decide whether to offer a 1.2 V MDIO IO option. | Scott |
-| OI-PHY-09 | IFC catalog says IF-02 `phy_mgmt` is "MGT -> PHY"; this spec implements it as CSRs over IF-18 plus `phy_irq` via IF-23. Confirm with IFC that a CSR-mapped interface is acceptable (vs a message interface). Align names with ARCH when published. | Systems Architect |
-| OI-PHY-10 | Strap/OTP selection of `IF_MODE` at boot (which pins, OTP field) must be added to the platform bring-up table and SEC OTP map. | Security Engineer (OTP map), Systems Architect |
-| OI-PHY-11 | VER placeholder interface names (IF-PHY-MAC, IF-PHY-MDIO) should be renamed to IFC IDs (IF-01, IF-02). | Verification Engineer |
+| OI-PHY-09 | CLOSED (IFC v0.5): CSR-mapped IF-02 accepted; `phy_irq` moved to IF-26 `cpu_irq` (IFC OI-IFC-12). | - |
+| OI-PHY-10 | Strap pin `PHY_MODE[1:0]` and the OTP override field for `IF_MODE` (ARCH OI-ARCH-18): PLT latches straps at POR (13 §10.1). The Security Engineer must allocate the OTP override field and say whether it is lifecycle-locked. | Security Engineer |
+| OI-PHY-11 | VER (50) still uses provisional names IF-PHY-MAC / IF-PHY-MDIO; IFC §4.3 maps them to IF-01 / IF-02. VER to rename in its next revision. | Verification Engineer |
+| OI-PHY-12 | IF-01 internal width fixed at W = 64 with clock enable for all speeds (§3.1); IFC skeleton lists W = 8/32/64 per mode. Request IFC to record "W owner-defined, 64 in v1". | Systems Architect |
+| OI-PHY-13 | PHY interrupt causes are forwarded to the host only by MGT policy (IF-15 `async_event`); REG/MGT to define the host-visible link event and whether link state is mirrored in a REG status register for fast polling by the host driver. | Host Software Interface Engineer |
