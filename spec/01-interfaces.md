@@ -1,15 +1,19 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.11 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.12 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_L2PT`, `FEAT_EEE`, and the rest; `FEAT_TLS12` is deleted). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04 19:55 PT (America/Los_Angeles).
+Last updated 2026-12-04 20:00 PT (America/Los_Angeles).
 
 v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
 urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
 ARCH EN-ARCH-023); IF-25 and OI-IFC-07 no longer provisional (decided by Scott, 2026-12-04 19:14 PT).
+
+v0.12 (2026-12-04): External Ethernet PHY (PDL-10): IF-01 and IF-02 describe the on-die xMII adapter and MDIO master to an
+external chip (EN-IFC-038, 1.2 V MDIO option, PDL-12). Timestamp fields on IF-25, IF-29 and IF-30 are confirmed as PTP
+hooks (PDL-11, EN-ARCH-045). New EN-IFC-038. IF-31 SHARED-mode entries and ARP/ND rules are conditional on `FEAT_SHARED_MAC`. No ID reused.
 
 v0.11 (2026-12-04): device-wide drop-reason enum `DropCode` (Section 3.12, EN-IFC-036); IF-13 v0.2 (command references,
 second instance for management queues); IF-05 v0.3 (DNS outcome codes: NXDOMAIN vs NODATA); IF-07 v0.3 (UDP multicast
@@ -367,8 +371,8 @@ XPT 0x21xx, REG 0x40xx, as already used).
 
 | IF | Name | Owner block | Owner role | Producer(s) -> Consumer(s) | Kinds | Binding | Ver |
 |---|---|---|---|---|---|---|---|
-| IF-01 | phy_mac | PHY | Hardware Eng. | PHY <-> MAC | stream, signal | HW_STREAM, WIRE | 0.1 |
-| IF-02 | phy_mgmt | PHY | Hardware Eng. | MGT -> PHY (ops), PHY -> MGT (events) | op, event | CSR, FW_MSG | 0.1 |
+| IF-01 | phy_mac | PHY (on-die xMII adapter) | Hardware Eng. | adapter <-> MAC (external PHY is on X-01) | stream, signal | HW_STREAM, WIRE | 0.2 |
+| IF-02 | phy_mgmt | PHY (on-die MDIO master) | Hardware Eng. | MGT -> adapter (ops), adapter -> MGT (events); MDIO/MDC, PHY_RST_N, PHY_INT_N to the external PHY | op, event, signal | CSR, FW_MSG, WIRE | 0.2 |
 | IF-03 | (retired) mac_net | - | - | Retired in v0.10; replaced by IF-29 `lai` + IF-30 `pkt_net`. ID not reused | - | - | - |
 | IF-04 | net_xpt | NET | Protocol Stack Eng. | NET <-> XPT | stream, event | HW_STREAM, RING | 0.2 |
 | IF-05 | net_dns | NET | Protocol Stack Eng. | SCE -> NET | op | FW_MSG | 0.3 |
@@ -405,41 +409,74 @@ XPT 0x21xx, REG 0x40xx, as already used).
 Each entry gives the contract skeleton. Field-level layouts, widths, limits and owner-specific status codes are
 in the owner's module file (EN-IFC-003).
 
-#### IF-01 phy_mac - media-independent data interface
-- Owner: PHY (Hardware Engineer, spec/10-phy.md). Consumer: MAC (Hardware Engineer, spec/11-mac.md).
-- Binding: HW_STREAM per direction + WIRE status; clocks `clk_rx`/`clk_tx` (line). Physical form: GMII/RGMII/SGMII
-  (1G), XGMII/USXGMII (`FEAT_10G`), selected by build/strap. `rx_lpi` / `tx_lpi` are used when `FEAT_EEE` is on.
+#### IF-01 phy_mac - MAC to external PHY (via the on-die xMII adapter)
+- Owner: PHY, meaning the on-die xMII adapter (Hardware Engineer, spec/10-phy.md). Consumer: MAC (Hardware Engineer,
+  spec/11-mac.md). The Ethernet PHY is an external chip or SFP (PDL-10, ARCH EN-ARCH-044). IF-01 is the internal data
+  and status interface between the adapter and the MAC; the pin-level attach is X-01.
+- Binding: internal HW_STREAM per direction + WIRE status; clocks `clk_rx`/`clk_tx` (line: RGMII_RXC, recovered SerDes
+  clock, or a reference). Physical form at the pins, selected by build and `IF_MODE` strap:
+
+  | Line rate | Variant | Strength | Notes |
+  |---|---|---|---|
+  | 10/100/1000 Mb/s | RGMII v2.0 (12 pins) | MUST | External 10/100/1000BASE-T PHY; in-band status MAY |
+  | 10/100/1000 Mb/s | SGMII (SerDes) | MUST | External SGMII copper PHY |
+  | 1000 Mb/s | 1000BASE-X on the SGMII SerDes | MAY | SFP |
+  | 10 Gb/s (`FEAT_10G`) | USXGMII to an external multi-rate PHY | at least one of USXGMII or XFI/SFI is MUST | OI-ARCH-40 |
+  | 10 Gb/s (`FEAT_10G`) | XFI/SFI (10GBASE-R) to an SFP+ or a 10G PHY | at least one of USXGMII or XFI/SFI is MUST | OI-ARCH-40 |
+  | any | Parallel GMII or XGMII pins | not required in v1 | |
+
+  `rx_lpi` / `tx_lpi` are used when `FEAT_EEE` is on and the attached PHY advertises EEE.
 ```
-interface phy_mac version 0.1 {
+interface phy_mac version 0.2 {
   channel rx : PHY -> MAC stream XferBeat { credits ready_never_deasserted; error rx_er per beat; }
   channel tx : MAC -> PHY stream XferBeat { credits none (MAC paces at line rate); error tx_er; }
-  signal link_up, speed[2:0], duplex, rx_lpi, tx_lpi;   // from PHY
-  type XferBeat struct { bits<W> data; bits<W/8> ctrl; bool sop; bool eop; bool err; }  // W owner-defined; 64 in v1 for all speeds, with clock enable (PHY 10 Section 3.1, OI-PHY-12)
+  signal link_up, speed[2:0], duplex, rx_lpi, tx_lpi;   // from the adapter / discovered PHY
+  type XferBeat struct { bits<W> data; bits<W/8> ctrl; bool sop; bool eop; bool err; u64 time_ns; }
+      // W owner-defined; 64 in v1 for all speeds, with clock enable (PHY 10 Section 3.1, OI-PHY-12)
+      // time_ns is the IF-17 timestamp at the first SFD beat (EN-ARCH-045); 0 if the adapter did not stamp
 }
 ```
 - Flow control: none at this level (line rate); MAC MUST accept every beat. Pause is handled in MAC.
-- Errors: `err`/`rx_er` per beat -> MAC marks frame bad and counts; link loss via `link_up` deassert -> MAC flushes
+- Errors: `err`/`rx_er` per beat -> MAC marks the frame bad and counts; link loss via `link_up` deassert -> MAC flushes
   partial frames.
+- Timestamp: MAC uses `time_ns` if non-zero, otherwise stamps from IF-17 at the internal IF-01 boundary, which is the
+  xMII boundary for this attach (EN-ARCH-045).
 
-#### IF-02 phy_mgmt - PHY management
-- Owner: PHY. Consumer: the Ethernet link-management service (inside the Ethernet link module; firmware run by MGT,
-  spec/42-management.md). Since v0.10 IF-01 and IF-02 are internal to the Ethernet link module: blocks above the link use IF-29.
+#### IF-02 phy_mgmt - MDIO master and external-PHY management
+- Owner: PHY (the on-die MDIO master and reset/IRQ pins; Hardware Engineer, spec/10-phy.md). Consumer: the Ethernet
+  link-management service (inside the Ethernet link module; firmware run by MGT, spec/42-management.md). IF-01 and IF-02
+  stay inside the Ethernet link module: blocks above the link use IF-29. Host-visible PHY management registers and
+  commands are specified by REG (40) and MGT (42).
 - Binding: CSR (PHY CSR window over IF-18 `cfg`) + `phy_irq` level interrupt to the control CPU via IF-26 `cpu_irq`
-  with a W1C cause register. A CSR-mapped realization is conformant (answers OI-PHY-09); `link_change` below is
-  realized as `phy_irq` + cause/status read. PHY (10) Section 3.2 is the detailed definition.
+  with a W1C cause register, driven from `PHY_INT_N` and from local adapter events. A CSR-mapped realization is
+  conformant (answers OI-PHY-09). Pins: `MDC`, `MDIO`, `PHY_RST_N` (out), `PHY_INT_N` (in). PHY (10) Section 3.2 and
+  Section 7 are the detailed definition.
 ```
-interface phy_mgmt version 0.1 {
-  op mdio_read (in u8 port, in u8 dev, in u16 reg, in u8 clause) -> (Status st, out u16 val) ctx task;
+interface phy_mgmt version 0.2 {
+  op mdio_read (in u8 port, in u8 dev, in u16 reg, in u8 clause /*22 or 45*/) -> (Status st, out u16 val) ctx task;
   op mdio_write(in u8 port, in u8 dev, in u16 reg, in u16 val, in u8 clause) -> (Status st) ctx task;
   op an_config (in AnAdvert adv) -> (Status st);
-  op link_ctl  (in LinkCmd cmd) -> (Status st);          // up, down, loopback; not test mode (EN-ARCH-021)
-  event link_change(LinkState s) coalesce;               // up/down, speed, duplex, pause result
+  op link_ctl  (in LinkCmd cmd) -> (Status st);          // up, down, loopback, reset; not test mode (EN-ARCH-021)
+  op phy_id    () -> (Status st, out u32 id);            // clause 22 regs 2-3 or clause 45 equivalent, after reset release
+  event link_change(LinkState s) coalesce;               // up/down, speed, duplex, pause, EEE, FEC
+  signal phy_rst_n;                                      // to the external PHY
+  signal phy_int_n;                                      // from the external PHY
 }
 ```
-- Flow control: one outstanding MDIO op per port. Errors: `ST_TIMEOUT` (no MDIO response), `ST_HW_ERR`.
+- Flow control: one outstanding MDIO op per port. Errors: `ST_TIMEOUT` (no MDIO response or no PHY identifier after
+  reset), `ST_HW_ERR`.
+- Electrical: IEEE 802.3 clause 22 and clause 45 frame formats, both MUST. MDC default 2.5 MHz, not more than 12.5 MHz.
+  The MDIO/MDC IO bank MUST offer a 1.2 V option (PDL-12) so that a clause 45 10G PHY can attach without an external
+  level shifter. Whether 1.8 V, 2.5 V and 3.3 V remain required, and on which bank, is OI-ARCH-41.
+- After `PHY_RST_N` is released (hold and release times as in PHY 10), the consumer MUST call `phy_id` (or the equivalent
+  `mdio_read` sequence) before other management, then read the PHY's advertised abilities and fill LAI `link_caps`
+  (speeds, EEE, FEC, pause).
 - Diagnostics: `link_ctl` loopback and the PHY (10) PRBS/loopback commands reached through this interface are
   non-security diagnostics. They MUST be available in every lifecycle state through MGT and MUST NOT be gated by
   test mode (EN-ARCH-021).
+- **EN-IFC-038** [MUST] The on-die MDIO master MUST implement IEEE 802.3 clause 22 and clause 45, MUST provide a 1.2 V
+  MDIO/MDC IO option (PDL-12), MUST drive `PHY_RST_N` and sample `PHY_INT_N`, and MUST make PHY identifier and ability
+  discovery available to the link-management service as specified above. *Ref:* PDL-10, PDL-12; ARCH EN-ARCH-044. *Verify:* BLK (clause 22 and clause 45 responder BFMs, including a 1.2 V timing case) + T (no-PHY timeout).
 
 #### IF-03 mac_net - RETIRED (v0.10)
 - Retired: replaced by IF-29 `lai` (link module <-> PSW) and IF-30 `pkt_net` (PSW <-> NET), which keeps the IF-03 descriptor
@@ -813,7 +850,7 @@ interface buf version 0.1 {
   PKT_TX. *Ref:* ARCH EN-ARCH-036; SEC EN-SEC-210, EN-SEC-212. *Verify:* BLK (IF-16 access monitor; illegal-access injection).
 
 #### IF-17 tmr - timer service
-- Owner: PLT. Consumers: NET, XPT, TLS, SCE, MGT, link module (`TMR_LNK`).
+- Owner: PLT. Consumers: NET, XPT, TLS, SCE, MGT, link module (`TMR_LNK`). The monotonic `now()` / `time_ns` value is also the source for the RX/TX timestamp hooks (EN-ARCH-045).
 ```
 interface tmr version 0.2 {
   op arm   (in u32 expiry_us, in u32 cookie) -> (Status st, out TimerId t) ctx any;      // class FW_FAST
@@ -931,10 +968,10 @@ interface l2pt version 0.2 {
   channel tx      : HIF -> PSW stream PktTxDesc { credits per-queue (N_PKT_TXQ); error PktTxDone.status; }
   channel tx_done : PSW -> HIF event PktTxDone;                                    // exactly one per accepted PktTxDesc, in order per queue
   type PktRxDesc struct { BufRef data /*PKT_RX cells*/; u8 queue; u8 steer_rule; u16 vlan_tci; bits<8> status; u8 l3_offset;
-                          u8 lro_segs; u8 link_id; u32 rss_hash; u64 timestamp; }   // 40 B, MAC 11 Section 12.2
+                          u8 lro_segs; u8 link_id; u32 rss_hash; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }   // 40 B, MAC 11 Section 12.2
   type PktTxDesc struct { BufRef data /*PKT_TX cells*/; u8 queue; bits<8> flags /*vlan_ins, want_ts, csum_offload[2], tso*/;
                           u8 l3_offset; u8 pcp; u16 vlan_tci; u16 mss; u32 cookie; u8 link_id; }  // 32 B
-  type PktTxDone struct { u32 cookie; u8 status; u8 queue; u16 drop_code; u64 timestamp; }
+  type PktTxDone struct { u32 cookie; u8 status; u8 queue; u16 drop_code; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }
 }
 ```
 - Changes from the MAC 11 draft: the owner block is PSW (the MAC 11 Section 12 sub-block above IF-29); `link_id` uses a
@@ -974,7 +1011,7 @@ interface lai version 0.1 {
   op link_cfg (in u8 link_id, in LinkCfg cfg) -> (Status st);                     // enable, MTU, ucast address list, mcast filter, promisc
   op ps_hint  (in u8 link_id, in u8 hint) -> (Status st);                         // TRAFFIC_PENDING, IDLE
   op sec_bind (in u8 link_id, in KeyHandle k, in u8 role) -> (Status st);          // FEAT_WIFI only; key bytes via IF-32, never here
-  type LaiRx struct { u8 link_id; BufChain frame /*Ethernet II from DA, no FCS*/; u16 vlan_tci; u8 dst_class; bits<8> status /*fcs_ok, vlan_present, l3_csum[2], l4_csum[2]*/; u8 l3_offset; u64 timestamp; }
+  type LaiRx struct { u8 link_id; BufChain frame /*Ethernet II from DA, no FCS*/; u16 vlan_tci; u8 dst_class; bits<8> status /*fcs_ok, vlan_present, l3_csum[2], l4_csum[2]*/; u8 l3_offset; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }
   type LaiTx struct { u8 link_id; BufChain frame; u16 vlan_tci; bits<8> flags /*vlan_ins, want_done, csum_offload*/; u8 class; u32 cookie; }
   type LinkCaps struct { u8 link_type /*0 Ethernet, 1 IEEE 802.11*/; u32 speeds; u16 max_mtu; u8 n_ucast_addr; u16 mcast_filter;
                          bits<32> flags /*vlan, rx_csum, tx_csum, eee, pfc, ps modes, assoc*/; bits<32> sec_suites; }
@@ -985,7 +1022,7 @@ interface lai version 0.1 {
 - Errors: RX status; `LaiTxDone.status` (link down, underrun, `ST_HW_ERR`); `ST_UNSUPP` for a capability the link lacks.
 - **EN-IFC-032** [MUST] IF-29 MUST carry only Ethernet II frames (DA, SA, EtherType, payload; no FCS; at most one 802.1Q tag,
   as `vlan_tci`) and link-type-independent metadata. A consumer MUST NOT depend on a capability that `link_caps` does not
-  report: when RX checksum status is absent it computes, and when `n_ucast_addr` < 2 it offers only SHARED steering. No secret
+  report: when RX checksum status is absent it computes, and when `n_ucast_addr` < 2 the packet path is usable only if `FEAT_SHARED_MAC` is built and SHARED mode is enabled (otherwise the device stack alone uses the link). No secret
   key byte MUST cross IF-29. *Ref:* ARCH EN-ARCH-027, EN-ARCH-029. *Verify:* BLK (LAI BFM with a reduced-capability link).
 
 #### IF-30 pkt_net - device-stack frame service (replaces IF-03)
@@ -996,13 +1033,13 @@ interface pkt_net version 0.1 {
   channel rx : PSW -> NET stream RxFrameDesc { credits ready; error RxFrameDesc.status; }
   channel tx : NET -> PSW stream TxFrameDesc { credits per-queue (N_TXQ, baseline 2: data, ctrl); error tx_done.status; }
   channel tx_done : PSW -> NET event TxDone coalesce;          // only if TxFrameDesc.want_done
-  channel to_host : NET -> PSW stream HostDeliverDesc;         // SHARED mode: reassembled datagrams for host ports (MAC 11 Section 12.5)
+  channel to_host : NET -> PSW stream HostDeliverDesc;         // FEAT_SHARED_MAC only: reassembled datagrams for host ports (MAC 11 Section 12.5)
   event link_event(u8 link_id, LinkEvt e);                     // forwarded from IF-29 (NET restarts DAD/RS/DHCP, EN-L3-005)
   op filter_set(in FilterEntry e) -> (Status st);              // device-path unicast/multicast membership; NET refcounts (EN-L3-004)
   op filter_clr(in FilterEntry e) -> (Status st);
   op link_info (in u8 link_id) -> (Status st, out LinkCaps c, out u16 mtu);
   type RxFrameDesc struct { BufChain data; u16 len; u16 vlan_tci; u8 link_id; u8 lif; u16 ethertype; u8 dst_class; // UNICAST_OURS|BCAST|MCAST|OTHER
-                            u8 src_mac[6]; bits<8> status; u8 l3_offset; u64 timestamp; }
+                            u8 src_mac[6]; bits<8> status; u8 l3_offset; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }
   type TxFrameDesc struct { BufChain data; u16 len; u8 link_id; u8 lif; u8 dst_mac[6]; u16 ethertype; u8 pcp;
                             bits<8> flags; u8 txq; u32 cookie; }
   type HostDeliverDesc struct { BufRef data; u8 link_id; u8 lif; u16 vlan_tci; u8 src_mac[6]; u8 dst_mac[6]; u16 ethertype; u8 queue_hint; }
@@ -1012,9 +1049,9 @@ interface pkt_net version 0.1 {
   plus `link_id` and `to_host`. `to_host` is bounded to `MAC_TOHOST_MAX` (4) outstanding descriptors.
 
 #### IF-31 steer - steering, identity and arbitration configuration
-- Owner: PSW (Hardware Engineer). Writers: NET (device addresses, multicast, internal-client flows), XPT (device endpoint
-  flows in SHARED mode), MGT (policy, `L2_ADMIN` only: mode, `MAC_host`, allowance flags, ethertype deny list, promiscuous,
-  weights, host port bindings from the host driver).
+- Owner: PSW (Hardware Engineer, MAC 11 Section 12; OI-ARCH-29 resolved). Writers: NET (device addresses, multicast, internal-client flows), XPT (device endpoint
+  flows in SHARED mode, only when `FEAT_SHARED_MAC` is built and enabled), MGT (policy, `L2_ADMIN` only: mode, `MAC_host`, allowance flags, ethertype deny list, promiscuous,
+  weights, host port bindings from the host driver). A `policy_set` that selects SHARED MUST return `ST_UNSUPP` if the tag is off, `ST_PERM` if `L2_LOCK` is set, and `ST_BUSY` if the link is up.
 - Binding: CSR (MAC 11 `MAC_STEER_*`, `MAC_PKT_*`, `MAC_DEV_IP4/IP6`) + FW_MSG.
 ```
 interface steer version 0.1 {
@@ -1028,7 +1065,9 @@ interface steer version 0.1 {
 - Errors: `ST_PERM` (writer outside its entries, or not `L2_ADMIN` for `policy_set`, or `L2_LOCK` set), `ST_LIMIT` (`N_STEER`
   full), `ST_INVAL` (weights giving the device stack < 25%, EN-SEC-220).
 - **EN-IFC-033** [MUST] PSW MUST tag each IF-31 entry with its writer and MUST refuse a write or clear of another writer's
-  entry, and `policy_set` from any writer except MGT acting for an `L2_ADMIN` command. *Ref:* SEC EN-SEC-217; ARCH EN-ARCH-033. *Verify:* T (negative tests, SEC EN-SEC-229).
+  entry, and `policy_set` from any writer except MGT acting for an `L2_ADMIN` command. SHARED-mode flow entries and the SHARED
+  ARP/ND and identity rules of EN-ARCH-033 MUST be accepted only when `FEAT_SHARED_MAC` is built and SHARED mode is enabled;
+  otherwise those operations return `ST_UNSUPP`. *Ref:* SEC EN-SEC-217; ARCH EN-ARCH-032, EN-ARCH-033; Project Lead, 2026-12-04 19:59 PT. *Verify:* T (negative tests, SEC EN-SEC-229; tag-off refusal).
 
 #### IF-32 key_lnk - link secret plane (reserved)
 - Reserved for `FEAT_WIFI` (ARCH Section 13). Owner: KEY (Security Engineer). Consumer: a link module. Private HW_STREAM with the
@@ -1122,3 +1161,5 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-IFC-31 | Architect default (answers TLS OI-TLS-13; SCE OI-SCE-03 TCP options, 04, 06, 07) | IF-08 additions. | IF-08 v0.2 adopts `resume_ref`, `psk_id`, `tcp_opts`, `export_keying_material`, `peer_cert`, `sess_event.tls_code`/`alert`, and adds `abort` and `ticket_lifetime_s`, which closes the TLS gaps listed. | Security Engineer (TLS 30 marks adopted), Host SW Interface Engineer |
 | OI-IFC-32 | Architect default (answers SCE OI-SCE-03, multicast part) | UDP multicast membership. | IF-07 v0.3 `mcast` op (join, leave, source filter); XPT refcounts and drives NET through IF-04 `lif_mcast`; PSW device-path multicast membership follows through IF-30 `filter_set`. | Protocol Stack Engineer (TCP 21 / L3 20), Host SW Interface Engineer (API socket options) |
 | OI-IFC-33 | Architect default | Block rename PKT -> PSW (ARCH OI-ARCH-38). | IF-25, IF-30, IF-31 owner block PSW; PKT refers only to spec/44 (packet driver contract). | Hardware Engineer, Verification Engineer |
+| OI-IFC-34 | Architect default (answers the v0.12 PHY rewrite) | IF-01 / IF-02 for an external PHY. | IF-01 v0.2 is the internal adapter-to-MAC stream (W = 64, `time_ns` hook); pin variants and strengths are in the entry and EN-ARCH-044. IF-02 v0.2 adds `phy_id`, `phy_rst_n`, `phy_int_n`, clause 22/45 and the 1.2 V MDIO option (EN-IFC-038). | Hardware Engineer (PHY 10), Host SW Interface Engineer (REG/MGT PHY management), Verification Engineer (xMII and MDIO BFMs, 1.2 V case) |
+| OI-IFC-35 | Architect default | IF-31 SHARED-mode operations under `FEAT_SHARED_MAC`. | SHARED flow entries, SHARED ARP/ND rules and IF-30 `to_host` exist only when the tag is on and the mode is enabled (EN-IFC-033). Security's forthcoming controls (OI-ARCH-43) may add further IF-31 checks; IFC will adopt them in a later revision. | Security Engineer, Hardware Engineer, Protocol Stack Engineer |

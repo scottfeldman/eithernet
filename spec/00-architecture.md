@@ -1,14 +1,20 @@
 # 00 - System Architecture (ARCH)
 
-| Module | ARCH | Version | 0.11 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
+| Module | ARCH | Version | 0.12 | Status | Draft | Owner | Systems Architect | Depends on | IFC |
 
 Companion: spec/01-interfaces.md (IFC). The Systems Architect also owns the living data sheet DS
 (spec/60-datasheet.md), which summarizes features, the block diagram, interfaces, capacity, performance and
 the register map; pinout, electrical, timing, power and package come from the Hardware Engineer. DS is not
-normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 19:55 PT (America/Los_Angeles).
+normative over ARCH or IFC. Reports to Project Lead. Last updated 2026-12-04 20:00 PT (America/Los_Angeles).
 
 Sibling state at this revision: Present: PHY (10), L3 (20, v0.4), TCP (21, v0.4), TLS (30, v0.2), SEC (31, v0.2),
 REG (40), API (41), MGT (42), SCE (43), VER (50), DS (60), MAC (11), HIF (12), MEM (13) (all present).
+
+v0.12 (2026-12-04): Scott decisions PDL-10 to PDL-13 (Section 1.1). The v1 Ethernet PHY is an external chip (PDL-10): the
+on-die PHY block is the xMII adapter and MDIO master only (EN-ARCH-044). IEEE 1588 / PTP is out of v1; timestamp hooks are
+kept (PDL-11, EN-ARCH-045, `FEAT_PTP` reserved). MDIO has a 1.2 V IO option (PDL-12). The specification is licensed CC BY-SA
+4.0; the license for RTL, firmware and tools is still open (PDL-13, OI-ARCH-39). New requirements EN-ARCH-044, EN-ARCH-045.
+Project Lead rulings 2026-12-04 19:59 PT: OI-ARCH-29 and OI-ARCH-32 resolved; SHARED_MAC kept as optional `FEAT_SHARED_MAC` (CAP_FEAT bit 25, default off).
 
 v0.11 (2026-12-04): the packet-switch block is renamed PSW (was PKT in v0.10), because PKT is the module ID of the Host SW
 Interface Engineer's packet driver contract (44); content unchanged. READY sub-states adopted from REG (Section 8.3); CAP_FEAT
@@ -52,15 +58,20 @@ The living data sheet DS (60) is an ARCH companion output, not a source of requi
 ### 1.1 Product-level constraints (Scott decisions)
 
 Scott's product decisions are recorded in the canonical **Product decisions log** in PROJECT.md. This file cites its rows
-as PDL-1 to PDL-9 in table order: PDL-1 default capacity 8/4; PDL-2 both PCIe and SPI/QSPI; PDL-3 L2 packet interface
+as PDL-1 to PDL-13 in table order: PDL-1 default capacity 8/4; PDL-2 both PCIe and SPI/QSPI; PDL-3 L2 packet interface
 concurrent with sockets; PDL-4 pluggable Link Abstraction Interface, Ethernet first, Wi-Fi next; PDL-5 TLS 1.3 only, hybrid
 X25519MLKEM768 MUST; PDL-6 open, signed, unencrypted firmware and owner-controlled boot root of trust; PDL-7 EU CRA plus
-FIPS-ready crypto, certification later; PDL-8 fully open source; PDL-9 data sheet deliverable. All are dated 2026-12-04.
+FIPS-ready crypto, certification later; PDL-8 fully open source; PDL-9 data sheet deliverable; PDL-10 external Ethernet PHY
+chip, no integrated PHY; PDL-11 no IEEE 1588 PTP in v1, timestamp hooks kept; PDL-12 1.2 V MDIO IO option; PDL-13
+specification license CC BY-SA 4.0, with the license for future RTL, firmware and tools still to be chosen. All are dated
+2026-12-04.
 
-- **EN-ARCH-039** [MUST] Open source (PDL-8): every specification, RTL, firmware, ROM source, host driver and library, tool
+- **EN-ARCH-039** [MUST] Open source (PDL-8, PDL-13): every specification, RTL, firmware, ROM source, host driver and library, tool
   (including image signing and verification tools and the image format) and test of the project MUST be publishable under an
   open-source license. Device security MUST NOT depend on the secrecy of any design artifact; it depends only on keys held in
-  KEY and on the owner's signing keys. *Ref:* PDL-8; SEC 31 Section 8.3. *Verify:* I (release review).
+  KEY and on the owner's signing keys. The specification itself is licensed under CC BY-SA 4.0 (PDL-13). The license for RTL,
+  firmware, ROM source, host software, tools and tests is not yet chosen and MUST be an open-source license when it is
+  (OI-ARCH-39). This requirement does not name that future license. *Ref:* PDL-8, PDL-13; SEC 31 Section 8.3. *Verify:* I (release review).
 - **EN-ARCH-040** [MUST] Firmware images MUST be signed and MUST NOT be encrypted (PDL-6): every executable image is readable
   in plain form, its integrity and origin are proven by signature verification in BOOT, and no device key exists whose purpose
   is firmware decryption. *Ref:* PDL-6; SEC 31 Section 8.3. *Verify:* I + T (image inspection; boot of a tampered image fails).
@@ -72,6 +83,8 @@ FIPS-ready crypto, certification later; PDL-8 fully open source; PDL-9 data shee
   specified in SEC (31) Section 17. Formal certification is later and is not a v1 deliverable. *Ref:* PDL-7; SEC 31 Section 17; TLS EN-TLS-215. *Verify:* I (SEC 31 Section 17 checklist).
 - **EN-ARCH-043** [MUST] TLS 1.3 only (PDL-5): the device MUST NOT negotiate TLS 1.2 or earlier, in either role. `FEAT_TLS12`
   is deleted from the canonical tag list and MUST NOT be used. *Ref:* PDL-5; TLS 30. *Verify:* T (a TLS 1.2-only peer fails with `protocol_version`).
+- External PHY and PTP hooks are EN-ARCH-044 and EN-ARCH-045 (Sections 3.2-3.4 and 3.5).
+
 
 Status vocabulary used in Section 12: **RESOLVED** (ruled by Project Lead, decided by Scott and recorded in the PROJECT.md Product decisions log (cited as PDL-n, Section 1.1), or closed with the named owner, with date; no item is provisional), **Architect default** (decision delegated to the Systems Architect by the Project Lead on 2026-12-04; owners may object through their own Open issues), **OPEN** (needs another owner).
 
@@ -86,14 +99,14 @@ Working assumptions from Project Lead (2026-12-04). Any disagreement is recorded
 
 | Item | Baseline | Option (feature tag) |
 |---|---|---|
-| Ethernet rate | 1000BASE-T / SGMII / RGMII, 1 Gb/s full duplex | 10 Gb/s (`FEAT_10G`): XGMII/USXGMII/10GBASE-R; Energy-Efficient Ethernet (`FEAT_EEE`) |
+| Ethernet attach | External PHY chip on RGMII or SGMII (and 1000BASE-X), 1 Gb/s full duplex, no integrated PHY (PDL-10, EN-ARCH-044) | 10 Gb/s (`FEAT_10G`) via USXGMII or XFI/SFI (10GBASE-R) to an external PHY or SFP+ (OI-ARCH-40); Energy-Efficient Ethernet (`FEAT_EEE`) and BASE-R FEC (`FEAT_FEC`) when the attach and the external PHY support them |
 | Host attach | PCIe (`FEAT_PCIE`) **and** SPI/QSPI (`FEAT_QSPI`) on one die, strap-selected, one active per boot; identical queue/command model above the transport (EN-ARCH-015; OI-ARCH-03 resolved). Both transports stay in v1 (PDL-2) | - |
 | Network layer | IPv4 + IPv6 dual stack, ARP, NDP, ICMPv4/v6, DHCPv4, SLAAC, DNS stub resolver | DHCPv6 client (`FEAT_DHCP6`, SHOULD at product level, on in v1; EN-ARCH-026) |
 | Transport | TCP and UDP, NewReno congestion control by default | TCP Fast Open (`FEAT_TFO`); CUBIC (`FEAT_CUBIC`) |
 | Security | TLS 1.3 client and server, TLS 1.3 only (PDL-5, EN-ARCH-043); hybrid X25519MLKEM768 key exchange MUST (EN-ARCH-024) | Post-quantum firmware signatures (`FEAT_PQ_SIG`) |
 | Host data paths | L4 socket interface, and an L2 packet interface (raw Ethernet frames, e.g. Linux netdev) running alongside it (PDL-3, Section 5.5) | Packet path over SPI/QSPI (`FEAT_PKT_SPI`); TSO/GSO (`FEAT_TSO`), RSS (`FEAT_RSS`), LRO (`FEAT_LRO`) |
-| Link | Link Abstraction Interface (IF-29) with one Ethernet link module, `N_LINKS` = 1 (PDL-4, Section 3.4) | Wi-Fi link module (`FEAT_WIFI`, reserved; Section 13) |
-| Time | Host-set time through MGT (OI-ARCH-15); time floor never below firmware build time (SEC EN-SEC-150..159) | SNTP (`FEAT_SNTP`), NTS (`FEAT_NTS`), Roughtime (`FEAT_ROUGHTIME`) |
+| Link | Link Abstraction Interface (IF-29) with one Ethernet link module (MAC + on-die xMII/MDIO + external PHY), `N_LINKS` = 1 (PDL-4, PDL-10, Section 3.4) | Wi-Fi link module (`FEAT_WIFI`, reserved; Section 13) |
+| Time | Host-set time through MGT (OI-ARCH-15); time floor never below firmware build time (SEC EN-SEC-150..159). IEEE 1588 / PTP and 802.1AS are out of v1; 64-bit RX/TX timestamp hooks are kept (PDL-11, EN-ARCH-045) | SNTP (`FEAT_SNTP`), NTS (`FEAT_NTS`), Roughtime (`FEAT_ROUGHTIME`); PTP (`FEAT_PTP`, reserved) |
 | Sockets | `N_SOCKETS` = 8 concurrent host-visible sockets (any mix of TCP/UDP/listen); build-time parameter (PDL-1) | Scalable, 4 to 1024 (memory per Section 7.6) |
 | TLS sessions | `N_TLS_SESSIONS` = 4 concurrent TLS sessions; build-time parameter (PDL-1; OI-ARCH-04 resolved) | 0 to `N_SOCKETS`; 0 disables TLS (TLS EN-TLS-222) |
 
@@ -103,16 +116,16 @@ The **canonical feature-tag list** is the table below. The Systems Architect own
 
 | Tag | Meaning | v1 default | Notes | CAP_FEAT bit |
 |---|---|---|---|---|
-| `FEAT_10G` | 10 Gb/s Ethernet (XGMII/USXGMII/10GBASE-R) | off (1 Gb/s baseline) | Memory and AEAD-lane consequences in Sections 7.5-7.6 and OI-ARCH-07 | 0 |
+| `FEAT_10G` | 10 Gb/s Ethernet attach: USXGMII and/or XFI/SFI (10GBASE-R) to an external PHY or SFP+ | off (1 Gb/s baseline) | Memory and AEAD-lane consequences in Sections 7.5-7.6 and OI-ARCH-07; attach choice OI-ARCH-40 | 0 |
 | `FEAT_PCIE` | PCIe host-attach logic is present | on | Both `FEAT_PCIE` and `FEAT_QSPI` are on in the one-die design; a boot strap selects which is active (EN-ARCH-015) | 1 |
 | `FEAT_QSPI` | SPI/QSPI host-attach logic is present | on | Covers SPI and QSPI modes of the same target | 2 |
 | `FEAT_TLS12` | [DELETED] TLS 1.2 in addition to TLS 1.3 | - | Deleted in v0.10: TLS 1.3 only (PDL-5, EN-ARCH-043). The name is retired and MUST NOT be reused | 3 |
 | `FEAT_TFO` | TCP Fast Open | off | Needed for TLS 1.3 0-RTT data with SYN (OI-ARCH-17) | 4 |
 | `FEAT_JUMBO` | Jumbo frames, MTU 9000 (frame 9018 B untagged, 9022 B with one VLAN tag) | off | Frame-size rule: EN-ARCH-025. Section 7.6 sizing assumes this tag is off (OI-ARCH-12) | 5 |
-| `FEAT_EEE` | Energy-Efficient Ethernet, IEEE 802.3az | off | Behavior is specified in PHY (10); IF-01 already carries `rx_lpi` / `tx_lpi` | 6 |
+| `FEAT_EEE` | Energy-Efficient Ethernet: on-die LPI signalling on the xMII (SGMII / USXGMII); medium EEE only if the external PHY advertises it | off | IEEE 802.3az; reported in LAI `link_caps` only when both the adapter and the PHY support it (EN-ARCH-044) | 6 |
 | `FEAT_L2PT` | L2 packet path to the host OS: PSW block, IF-25, IF-30, IF-31 (Section 5.5) | on (required in every build with `FEAT_PCIE`) | Activated in v0.10 (PDL-3; OI-ARCH-09 overturned); was reserved. REG `CAP_FEAT` bit 7 | 7 |
 | `FEAT_ZCOPY` | Host zero-copy send/receive, PCIe only | reserved, not in v1 | OI-ARCH-08 | 8 |
-| `FEAT_FEC` | Clause 74 BASE-R FEC on 10GBASE-R (PHY EN-PHY-071, MAY) | off | Requires `FEAT_10G`. Added in v0.9 (OI-ARCH-25) | 9 |
+| `FEAT_FEC` | Clause 74 BASE-R FEC on a 10G attach (in the on-die 10G PCS for XFI/SFI, or in the external PHY for USXGMII) | off | Needs `FEAT_10G` and PHY capability, discovered over MDIO | 9 |
 | `FEAT_PFC` | IEEE 802.1Qbb priority flow control in MAC | off | 802.3x pause stays a baseline MAC function. VER's unprefixed `PFC` is retired (OI-ARCH-25) | 10 |
 | `FEAT_DHCP6` | DHCPv6 client (RFC 8415) in NET | on | EN-ARCH-026; REG `CAP0.DHCPV6` mirrors this tag (OI-ARCH-27) | 11 |
 | `FEAT_SNTP` | On-device SNTP client | off | OI-ARCH-15; uses the spare internal connection (EN-ARCH-022); REG `CAP0.SNTP` mirrors it | 12 |
@@ -127,6 +140,8 @@ The **canonical feature-tag list** is the table below. The Systems Architect own
 | `FEAT_ROUGHTIME` | On-device Roughtime client | off | SEC EN-SEC-157; time source code 4 | 21 |
 | `FEAT_PQ_SIG` | Post-quantum hybrid firmware signatures: ECDSA P-384 plus ML-DSA-65 (FIPS 204); LMS verify in SROM MAY | on | SHOULD level, SEC EN-SEC-168, EN-SEC-169 | 22 |
 | `FEAT_EXT_PSK` | External (host-provisioned) TLS 1.3 PSKs, RFC 8446 Section 2.2 / RFC 9258 | on | TLS 30 (OPTIONAL feature); REG `CAP0.PSK` mirrors it (OI-ARCH-37) | 23 |
+| `FEAT_PTP` | IEEE 1588 / 802.1AS (PTP) time synchronization | reserved, not in v1 | PDL-11, EN-ARCH-045; timestamp hooks are present without the tag | 24 |
+| `FEAT_SHARED_MAC` | SHARED steering mode: both paths use `MAC_dev`, with flow-table steering (Section 5.6) | off | Project Lead, 2026-12-04 19:59 PT (OI-SEC-37). Admin-enabled and lockable; SEPARATE (two MAC addresses) is the default. Needed for single-MAC links (Wi-Fi station mode, switch ports with port security) | 25 |
 
 CAP_FEAT bit numbers (REG 40) are permanent: a new tag takes the next free bit, and a deleted tag's bit reads 0 and is never
 reused (OI-ARCH-37).
@@ -185,8 +200,8 @@ flowchart TB
     XPT["XPT<br/>TCP/UDP engine"]
     NET["NET<br/>IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS"]
     PSW["PSW<br/>packet switch + packet path:<br/>steering, egress filter,<br/>TX arbitration, offloads"]
-    MAC["MAC<br/>Ethernet link module with PHY:<br/>LAI, address filter, VLAN, pause"]
-    PHY["PHY<br/>PCS/SerDes, MDIO, AN"]
+    MAC["MAC core<br/>LAI, address filter, VLAN, pause"]
+    PHY["PHY (on-die)<br/>xMII adapter, PCS/SerDes, MDIO master"]
     PBM[("PBM<br/>packet buffer manager + memory")]
     CRY["CRY<br/>crypto engines + RNG"]
     KEY["KEY<br/>key store, trust anchors"]
@@ -214,7 +229,8 @@ flowchart TB
     KEY -- IF-11 --- CRY
     BOOT -- IF-22 --- PLT
   end
-  PHY <== "Ethernet medium (X-01)" ==> WIRE((Network))
+  PHY <== "xMII + MDIO + PHY_RST_N/PHY_INT_N (X-01)" ==> EXTPHY["External PHY chip (PDL-10)"]
+  EXTPHY <== "MDI" ==> WIRE((Network))
 ```
 
 Platform-service interfaces used by many blocks (not drawn as edges): IF-12 `rng`, IF-16 `buf`, IF-17 `tmr`,
@@ -230,10 +246,10 @@ requires a change to this table by the Systems Architect.
 
 | Block | Name | Module (file) | Owner role | Responsibilities | Baseline realization |
 |---|---|---|---|---|---|
-| PHY | PHY / PCS / SerDes | PHY (10) | Hardware Engineer | Line coding (1000BASE-X/SGMII PCS, 10GBASE-R PCS for `FEAT_10G`), RGMII/SGMII/USXGMII adaptation to external copper PHY, MDIO master (C22/C45), auto-negotiation, link-state detection; EEE when `FEAT_EEE` is on | RTL |
-| MAC | Ethernet MAC (with PHY: the Ethernet link module) | MAC (11) | Hardware Engineer | Implements the LAI (IF-29) for the Ethernet link module: framing, preamble/SFD, FCS gen/check, padding, IFG, per-link station-address filter (at least `MAC_dev` and `MAC_host`), multicast/broadcast/promiscuous accept, VLAN tag insert/strip from LAI metadata, optional RX checksum status, 802.3x pause and PFC (`FEAT_PFC`), RX/TX statistics, frame timestamps, writing RX frames into PBM and reading TX frames from PBM; the Ethernet link-management service (MDIO and AN policy through IF-01/IF-02) behind the IF-29 control ops | RTL (+ link-management firmware) |
+| PHY | On-die MAC-side PHY interface (xMII adapter and MDIO master). The Ethernet PHY itself is an external chip (PDL-10, EN-ARCH-044) | PHY (10) | Hardware Engineer | RGMII and SGMII adapters (and 1000BASE-X), optional USXGMII and XFI/SFI (10GBASE-R PCS) when `FEAT_10G` is on; MDIO/MDC master (IEEE 802.3 clauses 22 and 45) with a 1.2 V IO option (PDL-12); `PHY_RST_N` and `PHY_INT_N`; PHY identifier and capability discovery; link-state machine; LPI signalling when `FEAT_EEE` is on and the PHY advertises it. No integrated BASE-T / PMA analog | RTL |
+| MAC | Ethernet MAC (with the on-die PHY adapter and the external PHY chip: the Ethernet link module) | MAC (11) | Hardware Engineer | Implements the LAI (IF-29) for the Ethernet link module: framing, preamble/SFD, FCS gen/check, padding, IFG, per-link station-address filter (at least `MAC_dev` and `MAC_host`), multicast/broadcast/promiscuous accept, VLAN tag insert/strip from LAI metadata, optional RX checksum status, 802.3x pause and PFC (`FEAT_PFC`), RX/TX statistics, RX/TX timestamp capture at the xMII boundary (EN-ARCH-045), writing RX frames into PBM and reading TX frames from PBM; the Ethernet link-management service (MDIO, reset, identifier discovery and AN policy through IF-01/IF-02) behind the IF-29 control ops | RTL (+ link-management firmware) |
 | HIF | Host interface | HIF (12) | Hardware Engineer | PCIe endpoint (BARs, MSI-X, DMA engine) **or** SPI/QSPI target (framing, CRC, IRQ pin); host queue manager (submission/completion queues, socket data rings, doorbells); packet-queue rings, DMA, doorbells and per-queue vectors for the L2 packet path with descriptor copy-in and validation (IF-25 to PSW; SEC EN-SEC-222..226); interrupt moderation; host-bus error handling | RTL |
-| PSW | Packet switch and L2 packet path (above the LAI) | MAC (11) Section 12 (OI-ARCH-29) | Hardware Engineer | Per-link RX steering classifier between NET and the host path (Section 5.6), host copies of frames needed by both, egress filter (anti-spoof, ethertype deny), TX arbitration between the device stack and the host class, steering and identity tables (IF-31), host-path offloads (checksum, VLAN, TSO, RSS, LRO), PKT_RX/PKT_TX pool use, forwarding of link events to NET (IF-30). Link-type independent: a separable sub-block whose lower edge is IF-29 | RTL |
+| PSW | Packet switch and L2 packet path (above the LAI) | MAC (11) Section 12 | Hardware Engineer | Per-link RX steering classifier between NET and the host path (Section 5.6), host copies of frames needed by both, egress filter (anti-spoof, ethertype deny), TX arbitration between the device stack and the host class, steering and identity tables (IF-31), host-path offloads (checksum, VLAN, TSO, RSS, LRO), PKT_RX/PKT_TX pool use, forwarding of link events to NET (IF-30). Link-type independent: a separable sub-block whose lower edge is IF-29. Host packet queues are in HIF (12), Hardware Engineer; host-visible registers are in REG (40) and the netdev driver contract (X-08) is in PKT (44), both Host Software Interface Engineer (OI-ARCH-29 resolved; PROJECT.md PKT row) | RTL |
 | PBM | Packet buffer manager | MEM (13) | Hardware Engineer | Packet memory (on-chip SRAM, optional external DRAM), fixed-size buffer cells, free lists per pool, reference counts, chaining, ECC, pool pressure signalling | RTL |
 | PLT | Platform | MEM (13) | Hardware Engineer | Clock generation and domains, reset sequencing, power states, internal CSR bus fabric, hardware timer wheel service and wall clock, NVM (QSPI flash) controller, generic I2C master (SFP, sensors), interrupt controller for firmware, strap latching, control CPU subsystem (CPU, ITCM/DTCM, IPC mailboxes) on which firmware blocks run | RTL (+ CPU HW) |
 | NET | Network layer | L3 (20) | Protocol Stack Engineer | IPv4/IPv6 header build/parse/validate, header checksum, fragmentation/reassembly, source address and route selection, neighbor cache (ARP/NDP), ICMPv4/v6 (echo, errors, PMTU), DHCPv4 client, SLAAC/DHCPv6, DAD, DNS stub resolver, multicast membership (MLD/IGMP as needed for ND). DHCP and DNS run as internal clients of XPT's UDP/TCP service (IF-07) from a reserved pool | Fast path RTL; control/ARP/ND/ICMP-gen/DHCP/DNS firmware |
@@ -247,9 +263,13 @@ requires a change to this table by the Systems Architect.
 | MGT | Management agent | MGT (42) | Host Software Interface Engineer | Device configuration (persisted and runtime), management command handling, statistics/telemetry aggregation, error/event collection and escalation, link management policy, firmware update orchestration (with BOOT), debug trace | Firmware |
 
 Notes:
-- Owner roles follow the charter module map (which now includes SCE and DS). SCE is owned by the Host Software
-  Interface Engineer in `spec/43-socket-engine.md` (OI-ARCH-01 resolved). The control CPU, firmware runtime, task
-  model, IPC and FW_MSG transport are specified in `spec/13-platform.md` by the Hardware Engineer (OI-ARCH-02).
+- Owner roles follow the charter module map in PROJECT.md, which includes SCE, DS, PKT and WIFI. SCE is owned by the Host
+  Software Interface Engineer in `spec/43-socket-engine.md` (OI-ARCH-01 resolved). The control CPU, firmware runtime, task
+  model, IPC and FW_MSG transport are specified in `spec/13-platform.md` by the Hardware Engineer (OI-ARCH-02). PKT (44) is
+  the host netdev driver contract, Host Software Interface Engineer; the Hardware Engineer owns the switch (MAC 11
+  Section 12, the PSW block) and the packet queues (HIF 12) (OI-ARCH-29 resolved, Project Lead, 2026-12-04 19:59 PT). WIFI
+  is `spec/15-wifi-link.md`, Hardware Engineer, post-v1; v1 carries only a placeholder and a LAI conformance hook
+  (OI-ARCH-32 resolved, same time).
 - The Verification Engineer owns no device block. VER consumes every interface through monitors (IFC 01
   Section 3.10) and the `trace` interface IF-20.
 
@@ -257,7 +277,7 @@ Notes:
 
 | ID | Interface | Device block | Specified in | Owner role |
 |---|---|---|---|---|
-| X-01 | Network medium: Ethernet (MDI, or RGMII/SGMII/USXGMII + MDIO) in v1; radio or radio-chip bus for a `FEAT_WIFI` link module (Section 13) | Link module (PHY in v1) | PHY (10) | Hardware Engineer |
+| X-01 | Ethernet MAC-PHY attach in v1: RGMII or SGMII (and 1000BASE-X) data pins, optional USXGMII or XFI/SFI when `FEAT_10G` is on, plus MDC, MDIO, `PHY_RST_N` and `PHY_INT_N`. The network medium (MDI, magnetics, fiber) belongs to the external PHY or SFP and is not a device pin. Radio or radio-chip bus for a `FEAT_WIFI` link module (Section 13) | On-die PHY adapter (link module) | PHY (10); pinout MEM (13) | Hardware Engineer |
 | X-02 | Host bus: PCIe endpoint, or SPI/QSPI target + IRQ pin | HIF, REG | HIF (12) transport; REG (40) registers and command formats | Hardware Engineer / Host SW Interface Engineer |
 | X-03 | Socket API to host applications | (host) | API (41) | Host SW Interface Engineer |
 | X-04 | Host driver <-> socket library (host internal) | (host) | API (41) | Host SW Interface Engineer |
@@ -278,8 +298,9 @@ named deviation with the requirement ID that permits it.
 ### 3.4 Link abstraction and link modules
 
 A **link module** turns one network medium into Ethernet II frames for everything above it. In v1 there is one link-module
-type: **Ethernet**, made of the PHY and MAC blocks and the Ethernet link-management service (MDIO and auto-negotiation
-policy that uses IF-01 and IF-02 inside the module). The next module after v1 is a **Wi-Fi link module** (`FEAT_WIFI`,
+type: **Ethernet**, made of the MAC core, the on-die xMII adapter and MDIO master (the PHY block), the Ethernet
+link-management service (reset, identifier discovery, auto-negotiation policy over IF-01 and IF-02), and an **external PHY
+chip** (PDL-10, EN-ARCH-044). The next module after v1 is a **Wi-Fi link module** (`FEAT_WIFI`,
 reserved; Section 13). Every block above the link modules uses only the **Link Abstraction Interface** (LAI, IF-29), per
 link instance (`link_id`). PSW, the packet switch and packet-path engine, sits directly above the LAI. It steers frames between
 the device stack (NET) and the host packet path, and arbitrates transmit. So steering, the packet path, NET, XPT, TLS, SCE and
@@ -293,7 +314,9 @@ flowchart TB
   MGT -- "IF-29 control ops" --- ETH
   PSW["PSW: steering, egress filter, TX arbitration, host-path offloads"] -- "IF-29 lai (per link_id)" --- ETH
   subgraph ETH["Ethernet link module (v1)"]
-    MACC["MAC core"] -- IF-01 --- PHY
+    MACC["MAC core"] -- IF-01 --- XMII["On-die xMII adapter + MDIO"]
+    XMII -- "IF-02 MDIO, reset, IRQ" --- MGT2[MGT]
+    XMII <== "X-01" ==> EXT["External PHY chip"]
   end
   PSW -. "IF-29 lai (FEAT_WIFI, roadmap)" .- WLN["Wi-Fi link module (Section 13)"]
   KEY -. "IF-32 key_lnk (reserved, FEAT_WIFI)" .- WLN
@@ -306,8 +329,8 @@ flowchart TB
 | MTU | Per link `mtu`, with an event when it changes | 1500; 9000 with `FEAT_JUMBO` (EN-ARCH-025) | Set by the module (normally 1500) |
 | State and events | UP, DOWN, speed, duplex; association, disassociation, roam start and done (new BSSID), signal and rate updates | UP/DOWN, speed, duplex | All |
 | Link security | Link-layer keys never cross the LAI; only handles and status (EN-ARCH-029) | None in v1 | WPA2/WPA3 keys via IF-32 from KEY |
-| Power save | `ps_state` events (AWAKE, DOZE, frames held) and the `ps_hint` op (traffic pending or idle) | EEE LPI state when `FEAT_EEE` | 802.11 power save, U-APSD, TWT, DTIM handling |
-| Capabilities | `link_caps`: link type, speeds, `max_mtu`, unicast address count, multicast filter size, VLAN, RX checksum status, power-save modes, security suites | Fixed set | Module-defined |
+| Power save | `ps_state` events (AWAKE, DOZE, frames held) and the `ps_hint` op (traffic pending or idle) | EEE LPI on the xMII when `FEAT_EEE` is on and the external PHY advertises EEE | 802.11 power save, U-APSD, TWT, DTIM handling |
+| Capabilities | `link_caps`: link type, speeds, `max_mtu`, unicast address count, multicast filter size, VLAN, RX checksum status, power-save modes, security suites | Filled after PHY identifier and ability discovery over MDIO (EEE, FEC, speeds, pause) | Module-defined |
 | Instances | `link_id` 0 to `N_LINKS` - 1 in every transaction | `N_LINKS` = 1 | 1 or more |
 
 Checksum offload and VLAN offload for the packet path are done in PSW, not in the link module, so they do not depend on the
@@ -336,6 +359,46 @@ link type. RX checksum status from a link module is optional (`link_caps`): when
   separate command range gated by the capability word. A host driver that uses only the independent fields and commands MUST
   work unchanged on any link type. REG (40) and MGT (42) define the encodings. *Ref:* PDL-4. *Verify:* I + T (driver run against an Ethernet build and a stub link type).
 
+
+- **EN-ARCH-044** [MUST] In v1 the Ethernet PHY MUST be an external chip (PDL-10). The device MUST NOT integrate a BASE-T
+  transceiver, a fiber PMA, or any other analog PHY. The on-die PHY block is only the MAC-side attach: xMII data adapters
+  (including any PCS and SerDes those adapters need), the MDIO/MDC master, `PHY_RST_N`, `PHY_INT_N`, and the link-state
+  machine. Attach variants (IFC IF-01): RGMII v2.0 is MUST at 10/100/1000 Mb/s; SGMII is MUST at 10/100/1000 Mb/s;
+  1000BASE-X on the SGMII SerDes is MAY. When `FEAT_10G` is on, at least one of USXGMII (to an external multi-rate PHY)
+  and XFI/SFI / 10GBASE-R (to an SFP+ or a 10G PHY) is MUST; whether both are required, and which is the default, is
+  OI-ARCH-40. A parallel XGMII pin interface is not required in v1. `FEAT_EEE` and `FEAT_FEC` apply only when the built
+  adapter and the attached PHY both support the feature, as discovered over MDIO and reported in LAI `link_caps`. After
+  `PHY_RST_N` is released the link-management service MUST read the PHY identifier (clause 22 registers 2 and 3, or the
+  clause 45 equivalent) and MUST fail the link with a recorded error if none is found. *Ref:* PDL-10; PHY 10; IFC IF-01,
+  IF-02. *Verify:* I (no requirement names an integrated BASE-T) + T (bring-up against a clause 22 and a clause 45 PHY).
+
+### 3.5 Time-synchronization hooks (PTP out of v1)
+
+IEEE 1588 and 802.1AS (PTP) are out of scope for v1 (PDL-11). The tag `FEAT_PTP` is reserved and MUST NOT be built in v1.
+The following hooks MUST still be present, so a later PTP module can be added without changing the frame path:
+
+1. The MAC captures a 64-bit RX timestamp and a 64-bit TX timestamp at the xMII boundary (first SFD beat on IF-01), from
+   the IF-17 `time_ns` / `now()` timebase.
+2. Those timestamps are carried in the reserved `timestamp` fields of IF-29 `LaiRx` / `LaiTxDone`, IF-30 `RxFrameDesc` /
+   `TxDone`, and IF-25 `PktRxDesc` / `PktTxDone`. A zero value means "no timestamp" (for example a `from_stack` frame).
+3. The timebase itself is IF-17 (host-set wall clock plus the monotonic counter). A future PTP module would steer that
+   timebase; v1 does not.
+
+The v1 accuracy is that of the IF-17 counter at the xMII boundary (MAC 11 Section 4, on the order of tens of nanoseconds).
+It is not IEEE 1588 grade.
+
+- **EN-ARCH-045** [MUST] The device MUST NOT implement IEEE 1588 or 802.1AS in v1. It MUST provide the timestamp hooks
+  listed above on every build. *Ref:* PDL-11; OI-ARCH-10. *Verify:* I (no PTP state machine or header parse in v1) + T (RX
+  and TX descriptor timestamps are monotonic around a loopback frame).
+
+Architecture-level consequences of the external PHY (not a memory change: Section 7.6 is unchanged). Removing an
+integrated BASE-T analog front end saves die area, analog IP and MDI / magnetics package balls. The device instead
+exposes an xMII, MDIO, `PHY_RST_N` and `PHY_INT_N` (already in MEM 13 Section 17). A 1.2 V MDIO option (PDL-12) may need
+its own IO bank (`VDDIO_MDIO`); whether 1.8 V, 2.5 V and 3.3 V stay on `VDDIO_ETH` is OI-ARCH-41. The board supplies the
+PHY chip and, for copper, the magnetics. SGMII and 10G attaches still need the on-die SerDes. Device power domains lose
+a PHY analog rail; board-level power must include the PHY. PHY (10) is the external-PHY attach and management
+requirements specification; MEM (13) owns the pinout (OI-ARCH-42).
+
 ---
 
 ## 4. Hardware / firmware partition (baseline)
@@ -351,6 +414,7 @@ infrequent work runs as firmware (the **slow path**) on the PLT control CPU.
 | Work item | Fast path (RTL) | Slow path (firmware) |
 |---|---|---|
 | L2 framing, FCS, address filtering, VLAN tag (Ethernet link module) | MAC | - |
+| xMII adaptation, MDIO master, external-PHY reset and discovery | PHY (on-die adapter) | Link-management firmware |
 | L2 steering, egress filter, TX arbitration, checksum/VLAN/TSO/RSS/LRO offloads | PSW | Steering-table and identity programming (NET, MGT firmware) |
 | Packet-queue rings and descriptor validation | HIF | - |
 | Link management (Ethernet MDIO/AN policy; later Wi-Fi association and roaming) | - | Link-module service |
@@ -560,9 +624,14 @@ Step notes:
 
 ### 5.6 Steering, address ownership and coexistence
 
-Each link instance has a steering mode, set by a privileged `L2_ADMIN` command (EN-SEC-217): **SEPARATE** (default, as the
-Project Lead ruled) or **SHARED** (configurable alternative). MAC (11) Section 12.1 encodes them as `MAC_PKT_CFG.MODE` 1
-SEPARATE_MAC and 2 SHARED_MAC (0 OFF in builds without `FEAT_L2PT`). `MAC_dev` is the device stack's station address.
+Each link instance has a steering mode, set by a privileged `L2_ADMIN` command (EN-SEC-217). The default, and the only
+mode in a build without `FEAT_SHARED_MAC`, is **SEPARATE**: each path has its own unicast MAC address. **SHARED** (both
+paths use `MAC_dev`, with flow-table steering) is an optional mode, present only when `FEAT_SHARED_MAC` is built (CAP_FEAT
+bit 25, default off). It is admin-enabled, changeable only with the link down, and lockable (`L2_LOCK`). The rationale is
+links that can offer only one station address: a Wi-Fi station, or a switch port with port security (Project Lead,
+2026-12-04 19:59 PT, keeping SHARED_MAC in answer to OI-SEC-37). Security is writing the required controls for this mode
+(OI-ARCH-43). MAC (11) Section 12.1 encodes the modes as `MAC_PKT_CFG.MODE` 1 SEPARATE_MAC and 2 SHARED_MAC (0 OFF in
+builds without `FEAT_L2PT`). `MAC_dev` is the device stack's station address.
 `MAC_host` (MAC 11: `MAC_HOST_SA`) is the packet path's address: a second factory/OTP address by default, or one set by
 `L2_ADMIN`. It MUST differ from `MAC_dev` and MUST be unicast.
 
@@ -597,11 +666,14 @@ SEPARATE_MAC and 2 SHARED_MAC (0 OFF in builds without `FEAT_L2PT`). `MAC_dev` i
   the table above, by default-deny hardware rules applied before any cell is allocated (EN-SEC-211; MAC 11 EN-MAC-289). A frame
   that matches device-stack identity MUST go only to NET. Frames needed by both paths MUST reach the host path as a copy in
   PKT_RX cells, never as shared cells. Defaults: SEPARATE, `BCAST_POLICY` BOTH, ALLMULTI off, promiscuous off, no path-to-path
-  delivery. Steering MUST NOT depend on the link type. *Ref:* Project Lead ruling (b); SEC EN-SEC-211, EN-SEC-218, EN-SEC-219. *Verify:* T: per-row frame tests in both modes (VER).
-- **EN-ARCH-033** [MUST] Address and port ownership: in SHARED mode NET and XPT MUST install a TO_DEVICE steering entry (IF-31)
-  before the first frame of a device endpoint is sent, and remove it when the endpoint is closed, after TIME-WAIT. Device active
-  opens MUST use the reserved device ephemeral port range `XPT.EPH_SHARED_LO`..`HI`, which the host driver MUST reserve in the
-  host OS (API 41). Exactly one side MUST answer ARP/NS, run DAD/ACD and run DHCP for each address. *Ref:* Project Lead ruling (b). *Verify:* T: SHARED-mode ARP/ND, DHCP and port-collision tests.
+  delivery. SHARED mode MUST be offered only when `FEAT_SHARED_MAC` is built; a request to enter it MUST be refused if the tag
+  is off, if `L2_LOCK` is set, or if the link is up. Steering MUST NOT depend on the link type. *Ref:* Project Lead ruling (b), 2026-12-04 19:59 PT; SEC EN-SEC-211, EN-SEC-218, EN-SEC-219. *Verify:* T: per-row frame tests in SEPARATE and, when the tag is on, in SHARED (VER).
+- **EN-ARCH-033** [MUST] Address and port ownership: when `FEAT_SHARED_MAC` is on and SHARED mode is enabled, NET and XPT MUST
+  install a TO_DEVICE steering entry (IF-31) before the first frame of a device endpoint is sent, and remove it when the
+  endpoint is closed, after TIME-WAIT. Device active opens MUST use the reserved device ephemeral port range
+  `XPT.EPH_SHARED_LO`..`HI`, which the host driver MUST reserve in the host OS (API 41). Exactly one side MUST answer ARP/NS,
+  run DAD/ACD and run DHCP for each address. In a build without the tag, or with SHARED disabled, those IF-31 SHARED-mode flow
+  entries and the SHARED ARP/ND rules MUST NOT be used. *Ref:* Project Lead ruling (b), 2026-12-04 19:59 PT. *Verify:* T: SHARED-mode ARP/ND, DHCP and port-collision tests when the tag is on; a build without the tag refuses SHARED.
 - **EN-ARCH-034** [MUST] TX arbitration per link (PSW): device-stack control frames (ACK, RST, ARP/ND, ICMP, TLS alerts) have
   strict priority within a token bucket (MAC 11 Section 12.6, default 20% of line rate). The rest is shared by byte-based deficit
   weighted round robin between device-stack data and the host class, with weights `MAC_TX_W_STACK`:`MAC_TX_W_HOST` (default
@@ -1050,7 +1122,7 @@ reserved.
 
 | Domain | Typical frequency | Blocks | Source |
 |---|---|---|---|
-| `clk_rx` / `clk_tx` (line) | 125 MHz (1G GMII/SGMII); 156.25 MHz (`FEAT_10G`, 64-bit XGMII) | PHY, MAC line side | PHY recovered / reference clock |
+| `clk_rx` / `clk_tx` (line) | 125 MHz (1G RGMII/SGMII); 156.25 MHz (`FEAT_10G`, 64-bit internal datapath) | On-die xMII adapter, MAC line side | RGMII_RXC, recovered SerDes clock, or reference clock |
 | `clk_core` | 250 MHz (128-bit datapath, sufficient for `FEAT_10G`; 1G may run 125 MHz) | MAC core side, PSW, NET, XPT, TLS record, PBM, CRY | PLT PLL |
 | `clk_cpu` | 200-400 MHz | Control CPU, firmware blocks | PLT PLL |
 | `clk_pcie` | PCIe user clock (125/250 MHz) | HIF PCIe side | PCIe hard IP |
@@ -1067,7 +1139,7 @@ crossing (IFC 01 Section 3.3); no undeclared CDC is permitted.
 | POR | Entire device | Power-on, brown-out |
 | Device warm reset | All except AO domain and sticky error logs | Host register write, watchdog, MGT FATAL policy |
 | Function reset | Host-facing state (HIF queues, SCE sockets, host packet queues; teardown within 100 us, SEC EN-SEC-225) | PCIe FLR / SPI reset command |
-| Link reset | Link module (Ethernet: PHY + MAC line side); PSW and NET see link DOWN on IF-29 | Link down, MGT command |
+| Link reset | Ethernet link module (on-die adapter and MAC line side) and `PHY_RST_N` to the external PHY; PSW and NET see link DOWN on IF-29 | Link down, MGT command |
 | Block soft reset | Single block | MGT via `cfg` (debug/recovery) |
 
 - **EN-ARCH-012** [MUST] Every reset MUST leave all interfaces of the reset block in their defined idle state (IFC 01 Section 3.9)
@@ -1075,6 +1147,11 @@ and MUST release all PBM buffers the block owned. PBM MUST expose per-owner and 
 that release is observable on silicon (adopts VER finding TF-ARCH-07).
 
 ### 8.3 Power domains and states
+
+There is no on-die PHY analog power domain. The Ethernet copper or fiber front end is powered on the board, on the
+external PHY. The device has a digital IO bank for the xMII and MDIO (`VDDIO_ETH`, and a 1.2 V `VDDIO_MDIO` if that
+option is a separate rail, PDL-12, OI-ARCH-41). SGMII and 10G attaches still have a SerDes analog rail.
+
 
 Domains: AO (always-on), CORE (all logic and memories), PHY (SerDes/analog), HOSTIF (PCIe PHY). Device states:
 `OFF`, `BOOT`, `READY` (active), `IDLE` (clock-gated, link up, wake on packet or doorbell), `SLEEP` (CORE retained,
@@ -1186,18 +1263,21 @@ power manager does not depend on the link type.
 | Trust anchor | Root CA public key/certificate in KEY used for chain validation. |
 | WoL | Wake on LAN. |
 | LAI | Link Abstraction Interface, IF-29: the only interface between a link module and the blocks above it (Section 3.4). |
-| Link module | Everything that turns one medium into Ethernet II frames behind the LAI; v1: PHY + MAC core (Ethernet). |
+| Link module | Everything that turns one medium into Ethernet II frames behind the LAI; v1 Ethernet: MAC core + on-die xMII/MDIO adapter + external PHY chip. |
 | Link instance (`link_id`) | One attached link; `N_LINKS` per build (EN-ARCH-028). |
 | Link type | Host-visible code of a link module: 0 Ethernet, 1 IEEE 802.11 (EN-ARCH-037). |
 | Packet path (L2 packet path) | Raw Ethernet frames between the network and a host OS through HIF packet queues and PSW (Section 5.5). |
 | PSW | Packet switch and packet-path engine above the LAI (Section 3.2); named PKT in v0.10. |
 | PKT (module) | Packet driver contract, spec/44-packet-driver.md (Host SW Interface Engineer): the host side of the L2 packet path (X-08). |
-| SEPARATE / SHARED | Steering modes: own host MAC address (default) / one shared MAC address with flow steering (Section 5.6). |
+| SEPARATE / SHARED | Steering modes (Section 5.6): own host MAC address (default, always present) / one shared MAC address with flow steering (`FEAT_SHARED_MAC` only). |
 | `MAC_dev`, `MAC_host` | Device-stack station address; packet-path unicast address (MAC 11 `MAC_HOST_SA`). |
 | PKT_RX, PKT_TX | PBM pools of the host packet path (SEC 31 `L2_HOST`). |
 | Egress filter | Anti-spoof and ethertype checks on host TX frames (EN-ARCH-035). |
 | `L2_ADMIN` | Privilege class for packet-path configuration (SEC EN-SEC-217). |
 | PDL-n | Row n of the PROJECT.md Product decisions log (Section 1.1). |
+| External PHY | The off-die Ethernet PHY chip (or SFP/SFP+ module) attached on X-01; not a device block (EN-ARCH-044). |
+| xMII | A MAC-PHY media-independent interface at the pins: RGMII, SGMII, 1000BASE-X, USXGMII or XFI/SFI in v1. |
+| Timestamp hook | 64-bit RX/TX capture at the xMII boundary from IF-17, reserved for a future `FEAT_PTP` module (EN-ARCH-045). |
 
 ---
 
@@ -1216,7 +1296,7 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-ARCH-07 | Architect default | TLS throughput at `FEAT_10G`. | `EN-ARCH-004` applies when `FEAT_10G` is on for AES-GCM suites (AES_128 and AES_256); ChaCha20-Poly1305 is not required at 10G rate. Build parameter `N_AEAD_LANES` = 2 when `FEAT_10G` is on, 1 at 1G, where a lane is a fully pipelined 128-bit-per-cycle AES-GCM datapath at `clk_core` = 250 MHz (32 Gb/s per lane, so 10 Gb/s full duplex = 20 Gb/s needs 1 lane of throughput; the second lane gives independent TX/RX lanes and headroom). Packet memory for `FEAT_10G`: Section 7.6 (11.00 MiB at 8/4 and 13.13 MiB at 64/32 with the packet path, 2 ms; 16 MiB tier). | Security Engineer (CRY area), Hardware Engineer |
 | OI-ARCH-08 | Architect default | Host send/receive copy vs zero-copy. | v1 is copy: `send()` completes once bytes are in PBM, `recv()` copies into the host buffer (D-09). Zero-copy is not in v1; tag `FEAT_ZCOPY` is reserved for a PCIe-only option. Rationale: simple host buffer lifetime and SPI hosts cannot do zero-copy. | Host SW Interface Engineer (API 41, SCE 43) |
 | OI-ARCH-09 | RESOLVED (Scott, PDL-3; overturns the earlier out-of-v1 ruling) | Raw Ethernet (L2 pass-through) path to a PC host. | In v1: an L2 packet interface runs alongside the socket interface (Sections 5.5, 5.6; EN-ARCH-030..036). `FEAT_L2PT` is active and on with `FEAT_PCIE`; IF-25 is active. The Project Lead's rulings (a)-(f) of 2026-12-04 19:29 PT are requirements EN-ARCH-030..035. | none |
-| OI-ARCH-10 | Architect default | PTP / 802.1AS and hardware timestamps. | Out of v1. MAC keeps the 64-bit RX/TX timestamp field in descriptors (IF-29 metadata, IF-25) for future use. Rationale: not in the working assumptions; field costs nothing. | none |
+| OI-ARCH-10 | RESOLVED (Scott, PDL-11; closes PHY OI-PHY-06 and MAC OI-MAC-05) | PTP / 802.1AS and hardware timestamps. | Out of v1. Timestamp hooks are required (EN-ARCH-045): 64-bit RX/TX capture at the xMII boundary from IF-17, carried in IF-25, IF-29 and IF-30; `FEAT_PTP` reserved, CAP_FEAT bit 24, not built in v1. Accuracy is not IEEE 1588 grade. | none |
 | OI-ARCH-11 | Architect default | DTLS, QUIC, raw IP sockets. | Out of v1. UDP and TCP sockets only. Rationale: not in the working assumptions; QUIC and DTLS would need a separate engine. | none |
 | OI-ARCH-12 | Architect default (frame-size ruling added v0.9) | Jumbo frames and maximum frame size. | Feature tag `FEAT_JUMBO`, off by default, MTU 1500; when enabled MTU 9000. EN-ARCH-025 fixes the frame limits: 1518 B untagged and 1522 B with one VLAN tag without jumbo; 9018 B and 9022 B with `FEAT_JUMBO`. PHY EN-PHY-260 and EN-PHY-063 use 9600 B: that is a PHY datapath and FIFO design margin (a superset), not a supported frame size; MAC enforces the limits above. Cell chaining carries jumbo frames with no PBM change. The Section 7.6 sizing assumes `FEAT_JUMBO` off. | Hardware Engineer (PHY keeps 9600 B as margin or aligns to 9022 B; MAC) |
 | OI-ARCH-13 | Architect default | Clock frequencies in Section 8.1. | Indicative only; final values in MEM (13). | Hardware Engineer |
@@ -1235,24 +1315,34 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-ARCH-26 | Architect default | IF-17 timer capacity (TCP OI-TCP-04, L3 OI-L3-16). The earlier fixed `4 x N_SOCKETS` capacity is not a valid bound. | Derived `TMR_CAP` (EN-ARCH-023, EN-IFC-030): sum of per-consumer budgets, 102 at 8/4 (TCP's proposed closed form gives 104, L3's proposed sum 88). Per-consumer budgets for XPT and NET adopted as the owners wrote them; TLS term `2 x N_TLS_SESSIONS + 4` is TCP's proposal and confirmed by the Security Engineer (TLS 30 v0.2; 0 at `N_TLS_SESSIONS` = 0); SCE (4 multiplexed timers, confirmed by SCE 43 EN-SCE-052) and MGT (8, confirmed by MGT 42 Section 12) were Architect defaults; LNK (2 per link, v0.10) is an Architect default. v0.10 total 102 at 8/4. PLT implements the value rounded up to 16 (112 at 8/4, 336 at 64/32): accepted as implementation rounding, because the requirement is >= `TMR_CAP`. | none |
 | OI-ARCH-27 | Architect default | DHCPv6 normative strength differed (ARCH SHOULD, L3 EN-L3-420 MUST, REG optional capability bit). | EN-ARCH-026: SHOULD at product level, tag `FEAT_DHCP6` on in v1; L3's MUST behaviors apply when the tag is on; REG `CAP0.DHCPV6` mirrors the tag. All three positions are then consistent. | Protocol Stack Engineer (mark EN-L3-420..425 with `FEAT_DHCP6`), Host SW Interface Engineer (REG) |
 | OI-ARCH-28 | Architect default (revised v0.10) | Default packet memory at 8/4 and scaling of fixed pools. | 2 MiB default, unchanged with the packet path: 1,598,138 B required, 23.8% headroom. The 1.5 MiB cost-down is withdrawn for PCIe builds (25,274 B short); it remains possible only for SPI/QSPI builds (1.318 MiB without the packet path; 1.472 MiB with `FEAT_PKT_SPI`, 1.8% headroom). TX and CTRL pools scale with `N_SOCKETS`; RX_INGRESS scales with line rate and `N_LINKS`; REASM fixed; PKT_RX/PKT_TX per MEM 13 Section 5.3 (OI-MEM-18 adopted). | Hardware Engineer (MEM 13) confirm |
-| OI-ARCH-29 | OPEN (proposal for Project Lead) | Owner and spec file of the packet path. | Proposal: PSW (steering, egress filter, TX arbitration, host-path offloads) stays in MAC (11) Section 12, Hardware Engineer, as a separable sub-block above IF-29; host packet queues in HIF (12), Hardware Engineer; host-visible ring, descriptor and CSR layouts in REG (40) and the netdev driver contract (X-08) in PKT (44), Host SW Interface Engineer; the LAI contract in IFC (Systems Architect). When a second link type arrives, PSW moves to its own file `spec/14-packet-path.md` with the same owner. The PROJECT.md module map needs a PSW row. | Project Lead rule; update PROJECT.md module map |
+| OI-ARCH-29 | RESOLVED (Project Lead, 2026-12-04 19:59 PT), as proposed | Owner and spec file of the packet path. | The Hardware Engineer owns the packet switch (PSW) in MAC (11) Section 12 and the host packet queues in HIF (12). The Host Software Interface Engineer owns the host-visible registers in REG (40) and the netdev driver contract in PKT (44). The LAI contract stays in IFC (Systems Architect). The PROJECT.md module map has a PKT row with this split. A later move of PSW into `spec/14-packet-path.md` is not required for v1. | none |
 | OI-ARCH-30 | Architect default | Project Lead's "RX steering in the MAC filter" vs steering above the LAI (PDL-4). | Realized as the link module's address filter (accepts `MAC_dev`, `MAC_host`, multicast) plus the PSW classifier directly above IF-29. In v1 both are in MAC (11) RTL, so the ruling holds physically; logically steering is link-independent. | Project Lead note |
 | OI-ARCH-31 | Architect default | Naming and semantics conflicts between SEC 31 Section 13.2, MAC 11 Section 12 and MEM 13. | (1) Pool names: PKT_RX/PKT_TX (IF-16 enum 6/7, already in MEM, MAC, HIF); SEC's `L2_HOST` means that pair, and SEC should rename. (2) Frames for both paths: host copy, not shared cells (D-15); MAC EN-MAC-290 must change. (3) SEC EN-SEC-211 "exactly one destination" should read "exactly one destination per copy; a host copy only for frames not classified DEVICE_STACK". (4) SHARED mode: SEC EN-SEC-214 needs a SHARED clause (source IP = shared device address allowed; source port must be host-owned, as MAC 11 `PORT_CHK`). (5) Ethertype deny list default 0x8808 and 0x8809: MAC 11 Section 12.7 adds 0x8809. (6) ARP/ND for a device address must not be copied to the host (MAC 11 steps 2-3 classify by target address). (7) Arbitration weights 1-15 (MAC) with SEC's 25% device floor enforced on write. | Security Engineer (1, 3, 4), Hardware Engineer (2, 5, 6, 7) |
-| OI-ARCH-32 | OPEN (proposal for Project Lead) | Owner of the future Wi-Fi link module. | Proposal: module WLN, `spec/15-wifi-link.md`, Hardware Engineer with the Security Engineer for link security (IF-32); starts after v1 (PDL-4); scope in Section 13. | Project Lead |
+| OI-ARCH-32 | RESOLVED (Project Lead, 2026-12-04 19:59 PT) | Owner of the future Wi-Fi link module. | Module WIFI, `spec/15-wifi-link.md`, owned by the Hardware Engineer, started after v1 (PDL-4). Security contributes link-security (IF-32). v1 carries only a placeholder and a LAI conformance hook (Section 13): reserved `FEAT_WIFI`, link-type code 1, IF-32, and an IF-29 BFM that exercises the upper layers with a second, non-Ethernet link type (EN-ARCH-027). | Hardware Engineer after v1; Verification Engineer (LAI hook in v1) |
 | OI-ARCH-33 | Architect default | `FEAT_L2PT` meaning and REG exposure. | Redefined from "reserved" to "packet path present, on with `FEAT_PCIE`"; REG keeps `CAP_FEAT` bit 7 and its 0x0700-0x07FF range and opcodes 0x90-0x9F; adds per-link link-type and capability records (EN-ARCH-037). | Host SW Interface Engineer (REG 40, MGT 42), Verification Engineer |
 | OI-ARCH-34 | Architect default | Neighbor-table size (L3 OI-L3-01: 8 is tight). | EN-ARCH-038: `L3.NBR_MAX` >= max(`N_SOCKETS` + `N_INT_CONN`, 16), 16 at 8/4. | Protocol Stack Engineer adopt |
 | OI-ARCH-35 | Architect default (answers MAC OI-MAC-07, HIF OI-HIF-02) | Defaults of the optional packet-path tags. | `FEAT_TSO` on, `FEAT_RSS` on, `FEAT_LRO` off (and disabled at run time when built), `FEAT_PKT_SPI` off. LRO off because it alters frames seen by host bridges and firewalls. The 144-ball SPI-only package (MEM 13 Section 17.2) has no PCIe, so `FEAT_L2PT` is available there only with `FEAT_PKT_SPI`; its data-sheet entry lists the packet path as optional. | Hardware Engineer, DS |
 | OI-ARCH-36 | Architect default (answers REG OI-REG-04) | REG sub-states of `READY`. | Adopted as written in REG 40 Section 5.1 (Section 8.3): READY, ENABLING, RUN, DISABLING are sub-states of ARCH `READY`; FW_ACTIVATE is a `BOOT` sub-state; RESETTING is transitional. | none |
-| OI-ARCH-37 | Architect default (answers REG OI-REG-17, OI-REG-20, OI-REG-27) | Untagged CAP0 capabilities; CAP_FEAT bit assignment; `FEAT_TLS12`. | External PSK is an optional product feature (TLS 30), so it gets `FEAT_EXT_PSK` (bit 23, on); `CAP0.PSK` mirrors it. Persistent configuration, A/B slots, crash dump, INLINE, SGL and MSIX are implementation capabilities with no tag (confirmed). CAP_FEAT bits follow the tag table column (bits 0-23); bits never move. `FEAT_TLS12` is `[DELETED]`, bit 3 reads 0 and is not reused. | Host SW Interface Engineer (REG 40) |
+| OI-ARCH-37 | Architect default (answers REG OI-REG-17, OI-REG-20, OI-REG-27) | Untagged CAP0 capabilities; CAP_FEAT bit assignment; `FEAT_TLS12`. | External PSK is an optional product feature (TLS 30), so it gets `FEAT_EXT_PSK` (bit 23, on); `CAP0.PSK` mirrors it. Persistent configuration, A/B slots, crash dump, INLINE, SGL and MSIX are implementation capabilities with no tag (confirmed). CAP_FEAT bits follow the tag table column (bits 0-25); bits never move. `FEAT_TLS12` is `[DELETED]`, bit 3 reads 0 and is not reused. | Host SW Interface Engineer (REG 40) |
 | OI-ARCH-38 | Architect default | Block name clash: ARCH v0.10 named the packet switch PKT, the module ID of spec/44-packet-driver.md. | Block renamed PSW in v0.11 (no content change); PKT stays the packet driver contract module. IF-25, IF-30 and IF-31 owner block is PSW. | Hardware Engineer (MAC 11 Section 12 wording), Verification Engineer |
+| OI-ARCH-39 | OPEN (for Project Lead / Scott) | License for RTL, firmware, ROM source, host software, tools and tests. | The specification is licensed CC BY-SA 4.0 (PDL-13). EN-ARCH-039 requires those other artifacts to be publishable under an open-source license but does not name one; PDL-13 leaves that choice until such content exists. No license is assumed here. | Project Lead, Scott, when the first RTL or firmware is published |
+| OI-ARCH-40 | OPEN (for Hardware Engineer) | Default and required 10G attach when `FEAT_10G` is on. | EN-ARCH-044 requires at least one of USXGMII (external multi-rate PHY) and XFI/SFI / 10GBASE-R (SFP+ or 10G PHY). PHY 10 today treats 10GBASE-R as the `10G` mode and USXGMII as SHOULD. Confirm whether both must be built, which is the strap default, and whether a parallel XGMII pin interface is ever needed (ARCH says no in v1). | Hardware Engineer (PHY 10) |
+| OI-ARCH-41 | OPEN (for Hardware Engineer) | MDIO IO voltages besides 1.2 V. | A 1.2 V MDIO option is MUST (PDL-12, EN-IFC-038), so a clause 45 10G PHY can attach without an external level shifter. PHY 10 currently lists 1.8 / 2.5 / 3.3 V on `VDDIO_ETH`. Confirm which of those remain required, on the same bank or a second bank, and the default for 1G PHYs. | Hardware Engineer (PHY 10, MEM 13 pinout) |
+| OI-ARCH-42 | Architect default | Follow-up in PHY (10) and MEM (13). | PHY (10) is the external-PHY attach and management requirements specification (no integrated PHY language remains; OI-PHY-01, OI-PHY-06 and OI-PHY-08 are closed by PDL-10..12). MEM (13) Section 17 updates the pinout and package: no MDI balls, xMII + MDIO + `PHY_RST_N` / `PHY_INT_N`, optional 1.2 V MDIO bank, board-level PHY power. | Hardware Engineer |
+| OI-ARCH-43 | OPEN (for the Security Engineer) | Security controls for `FEAT_SHARED_MAC`. | The Project Lead (2026-12-04 19:59 PT) kept SHARED_MAC as an optional, off-by-default, admin-enabled and lockable mode under `FEAT_SHARED_MAC` (CAP_FEAT bit 25), rather than withdrawing it from v1 as OI-SEC-37 / EN-SEC-235 asked. The rationale is single-MAC links (Wi-Fi station mode, switch ports with port security). SEPARATE remains the default and the only mode when the tag is off. Security is writing the required controls; ARCH does not specify them here. This OI asks SEC to publish those controls (privilege, `L2_LOCK`, fragments, ARP/ND, default-deny, relation to shared-IP EN-SEC-235) against the tag, and then to close or narrow OI-SEC-37. | Security Engineer (SEC 31); then MAC 11, REG 40, MGT 42, L3 20, PKT 44 align |
 
 ---
 
 ## 13. Roadmap: Wi-Fi link module
 
-Scott decided that Wi-Fi is the next module after v1 (PDL-4). v1 reserves `FEAT_WIFI`, link-type code 1, IF-32 `key_lnk`, and
-the LAI capability, event and power-save fields (IF-29). The future Wi-Fi link-module specification (proposed module WLN,
-`spec/15-wifi-link.md`; owner to be assigned, OI-ARCH-32) MUST cover at least:
+Scott decided that Wi-Fi is the next module after v1 (PDL-4). The Project Lead assigned it (OI-ARCH-32 resolved,
+2026-12-04 19:59 PT) as module WIFI, `spec/15-wifi-link.md`, owned by the Hardware Engineer, started after v1. Security
+contributes link-security (IF-32).
+
+v1 carries no Wi-Fi RTL or firmware. It carries only a placeholder and a LAI conformance hook: reserved `FEAT_WIFI`
+(CAP_FEAT bit 19), link-type code 1, IF-32 `key_lnk`, the LAI capability, event and power-save fields already on IF-29, and
+an IF-29 BFM (or stub link-type-1 endpoint) that MUST be able to drive NET, PSW, MGT and the host APIs with no
+Ethernet-specific change (EN-ARCH-027). The future Wi-Fi link-module specification MUST cover at least:
 
 1. **Radio attach options**: integrated 802.11 MAC/baseband/radio, or an external radio chip on SDIO, SPI, PCIe or USB, with the
    split of 802.11 MAC functions (full MAC in the radio vs soft MAC in the device), firmware download and the bus security of an

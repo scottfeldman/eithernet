@@ -9,15 +9,20 @@ RFC 8174. Every MUST, SHOULD, and MAY in this document that carries a requiremen
 charter list format: `- **EN-VER-NNN** [MUST|SHOULD|MAY] <text>`. Requirement IDs are never reused; a
 deleted requirement stays as `- **EN-VER-NNN** [DELETED] <reason>`.
 
-Revision 0.8 adds the Section 16.1 review of PKT (44) v0.1 (TF-PKT-01..07), replaces provisional
-`EN-PKT-*` names in Section 5.11, EN-VER-081..091 and SV-24..27 with the landed IDs, and narrows
-OI-VER-30 to the remaining ARCH/IFC activation of `FEAT_L2PT` / IF-25. Project Lead rulings in this
-revision: PM-01..13 and API (41) §9.6 budgets are adopted as v1 spec targets (revisable) and
-OI-VER-11, OI-VER-17 and TF-API-05 are closed; lab equipment and side-channel lab funding move to
-the non-normative program-dependency list (Section 17.1) and OI-VER-21 and OI-VER-22 are closed for
-spec purposes; EN-VER-088 fairness is adopted (consistent with EN-MAC-304) and TF-MAC-02 is closed
-from VER's side; the residual of OI-VER-05 / TF-MAC-03 is re-owned to the Systems Architect (enum
-in IFC); OI-VER-33 stays with Security (Project Lead is asking them).
+Revision 0.8 adds the Section 16.1 review of PKT (44) v0.1 (TF-PKT-01..07), cites landed
+`EN-PKT-001`..`031` in Section 5.11, EN-VER-081..091 and SV-24..27, and folds ARCH/IFC v0.11 and
+L3/TCP v0.6. Packet-path and LAI names are re-keyed to the Architect's IDs (IF-25 `l2pt` PSW<->HIF,
+IF-29 LAI, IF-30 `pkt_net`, IF-31 `steer`, IF-28 `sec_ctl`; IF-03 retired; IF-32 reserved;
+`EN-ARCH-027`..`043`, `EN-IFC-031`..`037`). OI-VER-30 and OI-VER-32 are closed; the `DropCode` enum
+(IFC §3.12, EN-IFC-036) closes the drop-enum residual of OI-VER-05 and TF-MAC-03. EN-VER-086 is
+aligned to L3 §17.8 miss actions and OI-L3-27 is closed from VER's side; EN-L3-638/639/640 trace to
+EN-VER-086/087/088. Appendix A methods follow L3/TCP v0.6 *Verify:* lines (EN-L3-021 is BLK P-SIM +
+A; bound IDs are A + T at bound and bound+1). TF-TCP-09 and TF-TCP-11 are closed. Project Lead
+rulings in this revision: PM-01..13 and API (41) §9.6 budgets are adopted as v1 spec targets
+(revisable) and OI-VER-11, OI-VER-17 and TF-API-05 are closed; lab equipment and side-channel lab
+funding move to the non-normative program-dependency list (Section 17.1) and OI-VER-21 and
+OI-VER-22 are closed for spec purposes; EN-VER-088 fairness is adopted (consistent with EN-MAC-304)
+and TF-MAC-02 is closed from VER's side; OI-VER-33 stays with Security (Project Lead is asking them).
 
 Revision 0.7 folds in TLS/SEC v0.2.1 (0-RTT not in v1: EN-TLS-070/175, deleted EN-TLS-074 and
 EN-TLS-133 mappings obsolete; key-slot exhaustion rebased to EN-SEC-032; TEST_INJECT class N/S
@@ -114,12 +119,13 @@ fourteen block names and IFC's interface IDs without change:
 | REG | REG (40) | TB-REG |
 | MGT | MGT (42) | TB-MGT |
 
-Internal interfaces are IF-01..IF-27, from the IFC (01) catalog. IFC still lists IF-25 as reserved for
-`FEAT_L2PT` and out of v1; the v1 packet interface may reuse IF-25, reopen `FEAT_L2PT`, or take a new
-ID and tag (remaining OI-VER-30). The packet-driver contract has landed as PKT (44) v0.1
-(`EN-PKT-001`..`031`). Until IFC activates IF-25, VER may still write `IF-PKT` as an alias for it. External
-interfaces are X-01..X-07 (ARCH Section 3.3). The diagram below is a VER **view** of ARCH Section 3.1. It
-shows where the harness attaches; it is not a separate architecture.
+Internal interfaces are the IFC (01) v0.11 catalog: IF-01..IF-32. IF-25 `l2pt` is active (PSW <->
+HIF, `FEAT_L2PT`). IF-29 is the Link Abstraction Interface (`lai`); IF-30 `pkt_net` (old IF-03
+shape plus `to_host`) and IF-31 `steer` complete the packet path; IF-03 `mac_net` is retired.
+IF-28 `sec_ctl` is new; IF-32 `key_lnk` is reserved (`FEAT_WIFI`). The packet-driver contract is
+PKT (44) v0.1 (`EN-PKT-001`..`031`). `link_id` is carried on every link-facing interface
+(EN-ARCH-028). External interfaces are X-01..X-07 (ARCH Section 3.3). The diagram below is a VER
+**view** of ARCH Section 3.1. It shows where the harness attaches; it is not a separate architecture.
 
 ```mermaid
 flowchart LR
@@ -485,13 +491,21 @@ placeholders (OI-VER-02).
 
 #### 5.2.3 Interface BFM catalogue (every internal interface)
 
-The authoritative interface list is the IFC (01) v0.9 catalog: IF-01..IF-27. IFC still lists IF-25 as
-reserved for `FEAT_L2PT` (remaining OI-VER-30, OI-PKT-01). The v1 L2 packet interface (Section 5.11)
-uses IF-25 as already consumed by MAC, HIF and PKT; `IF-PKT` is only an alias until IFC activates it. VER owns none of these interfaces (IFC Section 5). For each one, VER provides a BFM agent built
-from the IFC IDL. The agent follows the IFC conventions: channel kinds (Section 2), bindings (3.3), common
-`Status` types and handles (3.5), buffer ownership (3.6), the error model (3.7), credit flow control,
-ordering, idle and reset (3.9), and the link-up `hello`/versioning (3.11). The owner's module file supplies
-field encodings, limits, and owner-range status codes (EN-IFC-003).
+The authoritative interface list is the IFC (01) v0.11 catalog: IF-01..IF-32. IF-25 `l2pt` is
+active (PSW <-> HIF). IF-03 `mac_net` is retired and is replaced by IF-29 `lai` and IF-30
+`pkt_net`. VER owns none of these interfaces (IFC Section 5). For each one, VER provides a BFM
+agent built from the IFC IDL. The agent follows the IFC conventions: channel kinds (Section 2),
+bindings (3.3), common `Status` types and handles (3.5), buffer ownership (3.6), the error model
+(3.7), credit flow control, ordering, idle and reset (3.9), and the link-up `hello`/versioning
+(3.11). The owner's module file supplies field encodings, limits, and owner-range status codes
+(EN-IFC-003).
+
+**v0.12 heads-up (IF-01 / IF-02).** ARCH/IFC v0.12 will rework IF-01 and IF-02 for an external PHY.
+There is no PTP / 802.1AS in v1; descriptor and LAI timestamp hooks are kept. The IF-01 and IF-02
+BFMs and the PHY tests that use them MUST be kept easy to revise (no hard-coded internal-PHY-only
+assumptions beyond what IFC v0.11 states). DUT PTP tests, if any are later added, MUST be
+feature-gated and are not a v1 obligation. Lab time-synchronization of capture points (EN-VER-033)
+is unrelated and is unchanged.
 
 - **EN-VER-016** [MUST] When the IFC catalog adds, removes, or re-versions an interface, the BFM catalogue below, and the matching agents and assertion sets, MUST be updated before the next nightly regression counts towards coverage. An agent MUST check the interface version against the IFC catalog version it was built from.
 
@@ -526,9 +540,9 @@ field encodings, limits, and owner-range status codes (EN-IFC-003).
 
 | IF | Name | Owner (role) | Initiator BFM plays | Responder BFM plays | Transactions (IFC IDL) | Interface-specific protocol checks (in addition to AC-01..18) |
 |----|------|--------------|---------------------|---------------------|------------------------|------------------------------------------------------------------|
-| IF-01 | phy_mac | PHY (HW) | MAC TX beats into PHY; PHY RX beats into MAC | MAC sink that is always ready; PHY sink | `XferBeat` stream rx/tx; signals link_up, speed, duplex, rx_lpi/tx_lpi | MAC accepts every beat (no flow control); `rx_er` marks the frame bad (EN-PHY-280); no data while link_up=0; /S/ lane alignment; sideband stable around link_up edges; LPI rules (`FEAT_EEE`) |
-| IF-02 | phy_mgmt | PHY (HW) | MGT issuing mdio_read/write, an_config, link_ctl (incl. loopback modes) | PHY + external-PHY MDIO register file with no-ack mode | ops `mdio_read`, `mdio_write`, `an_config`, `link_ctl`; event `link_change` | One outstanding MDIO op per port; `ST_TIMEOUT` on no response; cl.45 address-before-data; link_change coalescing never loses the final state |
-| IF-03 | mac_net | MAC (HW) | MAC RX frames to NET; NET TX frames to MAC; filter ops | NET sink (ready, stall modes); MAC TX sink with TxDone | stream `RxFrameDesc`, `TxFrameDesc` per queue; event `TxDone`, `link_event`; ops `filter_set`/`filter_clr` | NET keeps ready at line rate in steady state; MAC RX drops are counted when NET stalls; ctrl TX queue not blocked by data; FCS-bad frames dropped by default; filter refcount semantics (EN-L3-004) |
+| IF-01 | phy_mac | PHY (HW) | MAC TX beats into PHY; PHY RX beats into MAC | MAC sink that is always ready; PHY sink | `XferBeat` stream rx/tx; signals link_up, speed, duplex, rx_lpi/tx_lpi; timestamp hooks kept | MAC accepts every beat (no flow control); `rx_er` marks the frame bad (EN-PHY-280); no data while link_up=0; /S/ lane alignment; sideband stable around link_up edges; LPI rules (`FEAT_EEE`). Keep easy to revise for v0.12 external PHY (no DUT PTP in v1). |
+| IF-02 | phy_mgmt | PHY (HW) | MGT issuing mdio_read/write, an_config, link_ctl (incl. loopback modes) | PHY + external-PHY MDIO register file with no-ack mode | ops `mdio_read`, `mdio_write`, `an_config`, `link_ctl`; event `link_change` | One outstanding MDIO op per port; `ST_TIMEOUT` on no response; cl.45 address-before-data; link_change coalescing never loses the final state. Keep easy to revise for v0.12 external PHY. |
+| IF-03 | mac_net | — | **[RETIRED]** in IFC v0.11. Replaced by IF-29 `lai` (link module <-> PSW/NET) and IF-30 `pkt_net` (PSW <-> NET, old IF-03 shape plus `to_host`). | — | — | Existing agents named IF-03 MUST be renamed to IF-29/IF-30 before the next nightly that counts towards coverage (EN-VER-016). Do not treat IF-03 as the stack's link contract. |
 | IF-04 | net_xpt | NET (Protocol) | NET delivering L4 datagrams up; XPT sending segments down | XPT sink; NET TX sink with tx_status, icmp_ind | stream `L4RxDesc`, `L4TxDesc`; events `TxStatus`, `IcmpInd`, `addr_event`; op `route_query`; post `nbr_confirm` | ctrl class (ACK/RST) never blocked by data; ICMP indications carry the quoted tuple/seq (EN-L3-009); PMTU events for all affected flows (EN-L3-324); neighbor-miss hold queue bounded |
 | IF-05 | net_dns | NET (Protocol) | SCE issuing resolve/cancel | NET resolver stub with scripted answers, timeouts | ops `resolve`, `cancel` | <= `N_DNS_OUTSTANDING`, else `ST_BUSY`; every resolve answered or times out within `timeout_ms`; cancel-after-answer race returns a defined status |
 | IF-06 | net_cfg | NET (Protocol) | MGT issuing addr/route/dhcp/dns config, dumps | NET config stub | ops `addr_add/del`, `dhcp_ctl`, `route_add/del`, `dns_servers_set`, `neigh_dump`/`addr_dump`; events `addr_change`, `net_stats_tick` | Dump cursors complete with no duplicates or omissions under concurrent change; `ST_ADDR_IN_USE` on DAD conflict; events ordered per address |
@@ -552,7 +566,12 @@ field encodings, limits, and owner-range status codes (EN-IFC-003).
 | IF-24 | nvm | PLT (HW) | BOOT/KEY/MGT flash ops | Flash model with power-loss and bit-error injection | op read/write/erase | Atomicity per owner; power-loss behavior (FC-12, FC-18) |
 | IF-26 | cpu_irq | PLT (HW) | RTL blocks raising interrupts | Interrupt-controller model | signal | Level/pulse semantics; no lost interrupt; mask/unmask with pending |
 | IF-27 | i2c | PLT (HW) | MGT I2C transactions (SFP EEPROM/DDM, sensors) | I2C device models (SFP 0xA0/0xA2) with NAK/clock-stretch | op | NAK -> defined status; clock stretching; bus-hang recovery |
-| (IF-25 / IF-PKT) | packet path (v1; PKT 44 contract landed) | HIF (HW) rings; MAC classification; Host SW netdev | BFM + scoreboard (Section 5.11) | Packet-path monitor; isolation scoreboard | Descriptor / offload mismatches, spoofed src, socket-path leakage | PKT (44) v0.1, MAC §12 and HIF §11 have landed. IF-25 / `FEAT_L2PT` still reserved in IFC/ARCH v0.9 (remaining OI-VER-30, OI-PKT-01). TSO/LRO/RSS gated by `FEAT_TSO` / `FEAT_LRO` / `FEAT_RSS` (behavior: OI-VER-31; TSO: EN-PKT-022). |
+| IF-25 | l2pt | PSW (HW, MAC 11 §12) | PSW <-> HIF host packet path (`FEAT_L2PT`): TX/RX frame streams, completions, offload metadata | HIF ring BFM and PSW sink/source; packet-path scoreboard (Section 5.11) | HW_STREAM frame transfers with `link_id`, checksum/VLAN/RSS metadata, ring id | Identical behavior on PCIe and SPI/QSPI except queue counts and moderation (EN-IFC-031); descriptor/completion contract of EN-HIF-300..305 and EN-PKT-010..018; no socket/TLS leakage (EN-ARCH-036, EN-VER-089) |
+| IF-28 | sec_ctl | SEC/BOOT (Security) | Security control and status towards PSW/HIF/MGT | Status-only consumer on the host path (EN-ARCH-036) | control/status as IFC IDL | Host-path functions read IF-28 for status only and MUST NOT be connected to IF-08/09/10/11/32 or REG/MGT command paths |
+| IF-29 | lai | Link module (HW) | Frames, link state, MTU, capabilities, power-save and link-management between a link module and PSW/NET | LAI BFM (stands in for any link module) and monitor on a real Ethernet module (Section 5.12) | Ethernet II frames and link-type-independent metadata; `link_id` on every transaction (EN-ARCH-028, EN-IFC-032) | Stack tests bind only here (EN-VER-097, EN-ARCH-027); no PHY/MAC-private signals; `link_caps` gates optional features; CS-LAI |
+| IF-30 | pkt_net | PSW (HW) | PSW <-> NET: old IF-03 `mac_net` shape plus `to_host` (frames also delivered to the host path) | NET sink (ready, stall modes); PSW TX sink with TxDone | stream `RxFrameDesc`, `TxFrameDesc` per queue; `to_host`; event `TxDone`, `link_event`; `link_id` | NET keeps ready at line rate in steady state; ctrl TX not blocked by data; FCS-bad dropped by default; host-copy / `to_host` isolation (EN-ARCH-032, EN-L3-640) |
+| IF-31 | steer | PSW (HW) | Steering and identity tables (TO_DEVICE / TO_HOST / DUP_BOTH), written by NET/XPT/MGT | PSW steering model; writer-tag checker | ops to install, clear and swap steering entries; `policy_set`; `link_id` | Writer tags enforced (EN-IFC-033); PSW refuses a write or clear of another writer's entry; default-deny before cell allocation (EN-ARCH-032); rule set matches L3 §17.8 (EN-L3-632) |
+| IF-32 | key_lnk | KEY (Security) | **Reserved** (`FEAT_WIFI`): KEY -> link module secret plane | Not instantiated in v1 | stream (secret plane) | `n/a-tag` in v1. A BFM hook is reserved so a future Wi-Fi module can be dropped in; no v1 test obligation (EN-ARCH-029) |
 | X-02 | Host bus (external) | HIF/REG | Host model: PCIe root complex (TLPs) or SPI/QSPI master | Device-side monitor | `PcieTlpTxn`, `SpiTxn` | PCIe ordering, completion timeout, MPS/MRRS; SPI mode/CPOL/CPHA, CS framing, CRC, max SCLK 50 MHz (ARCH 8.1) |
 | X-01 | Ethernet medium | PHY | Line-side symbol BFM / link partner | Link model | Symbols/frames, AN pages | 802.3 conformance (CS-ETH) |
 
@@ -843,12 +862,12 @@ See Section 14.
 Scott, relayed by Project Lead, added to v1 an **L2 packet interface**: raw Ethernet frames presented to
 a Linux-style netdev driver, running **alongside** the existing socket path. The host contract is PKT
 (44) v0.1 (`EN-PKT-001`..`031`). MAC (11) v0.4 and HIF (12) v0.3 specify the datapath
-(EN-MAC-280..304, EN-HIF-300..305, IF-25 as used by those modules). ARCH/IFC v0.9 still list
-`FEAT_L2PT` / IF-25 as reserved (OI-MAC-07, OI-HIF-01, OI-PKT-01, remaining OI-VER-30); v0.10 is
-expected to activate them. Packet-path tests cite the landed PKT, MAC, HIF and SEC IDs. `IF-PKT` is
-kept only as an alias for IF-25 until IFC activates the interface. This section answers OI-MAC-11
-and OI-HIF-10. Defaults remain `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4; both host transports stay
-in v1 (EN-VER-077).
+(EN-MAC-280..304, EN-HIF-300..305). ARCH/IFC v0.11 activate the path: `FEAT_L2PT` is on with
+`FEAT_PCIE` (bit 7), IF-25 `l2pt` is PSW <-> HIF, IF-30 is `pkt_net`, IF-31 is `steer`
+(EN-ARCH-030..036). Tags: `FEAT_PKT_SPI` bit 15 (off by default), `FEAT_TSO` 16 (on), `FEAT_RSS`
+17 (on), `FEAT_LRO` 18 (off). Packet-path tests cite PKT, MAC, HIF, SEC, ARCH and L3 IDs. This
+section answers OI-MAC-11 and OI-HIF-10. Defaults remain `N_SOCKETS` = 8 and `N_TLS_SESSIONS` = 4;
+both host transports stay in v1 (EN-VER-077). OI-VER-30 is closed.
 
 This section consumes the Hardware Engineer's packet-path IDs (OI-MAC-11, OI-HIF-10 answered):
 
@@ -908,11 +927,11 @@ and DEMU MUST implement, and tests MUST check, this contract:
 
 #### 5.11.4 Coexistence with the socket path
 
-- **EN-VER-086** [MUST] Steering tests MUST demonstrate that each inbound frame is delivered to exactly one of: the on-device stack (socket path), the L2 packet path, or a documented drop, for unicast, multicast and broadcast, including VLAN-tagged frames. The expected classification is the published classifier of REG 40 Section 4.6.2, EN-MAC-284..292 and EN-PKT-014: the device MUST deliver to the host path only frames that the classifier assigns to HOST_L2, and MUST NOT replicate frames for a device-stack identity or flow (including ARP and ND for device-stack addresses) to any RX ring. In summary, frames destined to a device-owned stack unicast MAC and a stack-owned IPv4/IPv6 unicast address, and ARP/ND for those addresses, go to the stack; other frames that match the netdev's configured RX filter go to the L2 path; the remainder are dropped and counted. *Ref:* EN-PKT-014, EN-MAC-284..292.
+- **EN-VER-086** [MUST] Steering tests MUST demonstrate that each inbound frame is classified per link instance, for unicast, multicast and broadcast, including VLAN-tagged frames, against the Protocol Stack Engineer's rule set in L3 (20) Section 17.8 (EN-L3-632, EN-ARCH-032, IF-31). First match wins. A frame that matches a device-stack identity or flow MUST go only to NET and MUST NOT be replicated to a host RX ring (EN-PKT-014, EN-L3-638). Miss action, which replaces VER's earlier "remainder dropped and counted" default: in SEPARATE-MAC mode (`l2.mac_mode` = 1, default) unmatched frames follow the destination MAC (`link.mac` -> TO_DEVICE, `l2.mac` -> TO_HOST; other broadcast TO_HOST per rule S7); in SHARED-MAC mode unmatched unicast is delivered to the host. OI-L3-27 is closed from VER's side. *Ref:* EN-L3-632, EN-L3-638, EN-ARCH-032, EN-PKT-014, EN-MAC-284..292, IF-31.
 
-- **EN-VER-087** [MUST] ARP/ND split tests MUST show: (a) exactly one responder answers for a given target address (no double ARP reply and no double Neighbor Advertisement); (b) the on-device stack answers only for stack-owned addresses, and the host netdev path is the responder only for addresses the host has configured on that netdev, if any; (c) an ARP/ND packet injected by the L2 host MUST NOT install, modify or poison a stack neighbor-cache entry, and a stack ARP/ND exchange MUST NOT poison the host's neighbor cache except for addresses the host has a legitimate reason to learn. *Ref:* EN-PKT-014, EN-SEC-211, EN-MAC-297.
+- **EN-VER-087** [MUST] ARP/ND split tests MUST show: (a) exactly one responder answers for a given target address (no double ARP reply and no double Neighbor Advertisement); (b) the on-device stack answers only for stack-owned addresses, and the host netdev path is the responder only for addresses the host has configured on that netdev, if any; (c) an ARP/ND packet injected by the L2 host MUST NOT install, modify or poison a stack neighbor-cache entry, and a stack ARP/ND exchange MUST NOT poison the host's neighbor cache except for addresses the host has a legitimate reason to learn. *Ref:* EN-L3-638, EN-L3-639, EN-PKT-014, EN-SEC-211, EN-MAC-297.
 
-- **EN-VER-088** [MUST] Fairness tests MUST run both paths concurrently, on both host transports, at the default capacity (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4). Pass criteria, adopted as a v1 spec target (revisable) and consistent with EN-MAC-304's reset defaults (`MAC_TX_W_STACK` : `MAC_TX_W_HOST` = 1 : 1, `MAC_CTRL_RATE` = 20 %): (a) when both paths are backlogged, each path receives at least 40% of the bottleneck (the Ethernet link on a PCIe host, or the host bus on SPI/QSPI at 50 MHz) measured as goodput over a 30 s window; (b) neither path is starved (zero completions or zero stack progress) for longer than 10 ms while it has queued work; (c) socket-path goodput remains at least 50% of its solo goodput when the L2 path offers a full-load flood, and symmetrically the L2 path remains at least 50% of its solo goodput when the socket path runs the EN-ARCH-004 default mix. On SPI/QSPI the DO MUST also arbitrate the bus so that neither path waits more than one maximum-size window transfer behind the other (EN-PKT-030). Exhaustion of RX entries or of the `L2_HOST` pool MUST only drop host-path frames and MUST NOT delay or drop device-stack traffic (EN-PKT-016). *Ref:* EN-PKT-016, EN-PKT-030, EN-MAC-293..295, EN-MAC-304.
+- **EN-VER-088** [MUST] Fairness tests MUST run both paths concurrently, on both host transports, at the default capacity (`N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4). Pass criteria, adopted as a v1 spec target (revisable) and consistent with EN-MAC-304's reset defaults (`MAC_TX_W_STACK` : `MAC_TX_W_HOST` = 1 : 1, `MAC_CTRL_RATE` = 20 %): (a) when both paths are backlogged, each path receives at least 40% of the bottleneck (the Ethernet link on a PCIe host, or the host bus on SPI/QSPI at 50 MHz) measured as goodput over a 30 s window; (b) neither path is starved (zero completions or zero stack progress) for longer than 10 ms while it has queued work; (c) socket-path goodput remains at least 50% of its solo goodput when the L2 path offers a full-load flood, and symmetrically the L2 path remains at least 50% of its solo goodput when the socket path runs the EN-ARCH-004 default mix. On SPI/QSPI the DO MUST also arbitrate the bus so that neither path waits more than one maximum-size window transfer behind the other (EN-PKT-030). Exhaustion of RX entries or of the `L2_HOST` pool MUST only drop host-path frames and MUST NOT delay or drop device-stack traffic (EN-PKT-016). *Ref:* EN-L3-640, EN-PKT-016, EN-PKT-030, EN-MAC-293..295, EN-MAC-304, EN-ARCH-034.
 
 #### 5.11.5 Isolation and anti-spoofing
 
@@ -943,22 +962,21 @@ and DEMU MUST implement, and tests MUST check, this contract:
 
 ### 5.12 Link Abstraction Interface (LAI) conformance
 
-Scott wants the device reusable as a Wi-Fi NIC (relayed by Project Lead). In v1 the Systems Architect
-is adding a **Link Abstraction Interface (LAI)**. Ethernet is the first link module; Wi-Fi is a later
-module (`FEAT_WIFI` reserved). ARCH/IFC v0.10 is expected to assign LAI IDs and `N_LINKS`. Until that
-lands, this section uses the provisional names `IF-LAI` and `EN-LAI-*`. The packet-driver IDs
-`EN-PKT-001`..`031` have landed (PKT 44); `IF-PKT` remains only an alias for IF-25 until ARCH/IFC
-v0.10 activates `FEAT_L2PT` / IF-25 (remaining OI-VER-30) and adds `FEAT_PKT_SPI`, `FEAT_TSO`,
-`FEAT_RSS` and `FEAT_LRO`.
+Scott wants the device reusable as a Wi-Fi NIC (relayed by Project Lead). ARCH/IFC v0.11 define the
+**Link Abstraction Interface (LAI)** as IF-29 `lai` (EN-ARCH-027, EN-ARCH-028, EN-ARCH-029,
+EN-ARCH-037, EN-IFC-032). Ethernet is the first link module; Wi-Fi is a later module (`FEAT_WIFI`
+reserved, bit 19; secret plane IF-32 reserved). `N_LINKS` default is 1, range 1-4; every
+link-facing transaction carries `link_id` (EN-ARCH-028). OI-VER-32 is closed. Packet-path IDs are
+IF-25 / IF-30 / IF-31 and `EN-ARCH-030`..`036` plus PKT (44) `EN-PKT-001`..`031`.
 
-The on-device stack (NET and, through NET, XPT/TLS) consumes the link **only** through LAI, not
+The on-device stack (NET and, through NET, XPT/TLS) consumes the link **only** through IF-29, not
 directly through PHY or MAC. PHY and MAC remain the Ethernet link-module implementation behind LAI.
-Tests of the stack are driven and observed at `IF-LAI` (EN-VER-097). Ethernet-specific wire and PCS
-tests stay on IF-01 / X-01 and in CS-ETH.
+Tests of the stack are driven and observed at IF-29 (EN-VER-097, EN-ARCH-027). Ethernet-specific
+wire and PCS tests stay on IF-01 / X-01 and in CS-ETH.
 
 ```mermaid
 flowchart LR
-  NET[NET / stack] <--> LAI[IF-LAI]
+  NET[NET / stack] <--> LAI[IF-29 lai]
   LAI <--> ETH[Ethernet link module: MAC + PHY]
   LAI <-.future.-> WIFI[Wi-Fi link module]
   LAI --- BFM[LAI BFM or monitor]
@@ -967,7 +985,7 @@ flowchart LR
 #### 5.12.1 LAI BFM and monitor
 
 - **EN-VER-093** [MUST] The verification program MUST provide a link-module BFM that stands in for any
-  LAI-compliant link module at `IF-LAI`, and a monitor/checker that can be bound to a real link module
+  LAI-compliant link module at IF-29, and a monitor/checker that can be bound to a real link module
   (the Ethernet module in v1). The BFM MUST implement the same transaction-level IDL as the real
   module so that stack-level tests are independent of which module is bound. Until ARCH/IFC publish
   the IDL, the BFM is `blocked-spec` (OI-VER-32).
@@ -992,9 +1010,9 @@ flowchart LR
   the stack still sees as a data frame). No CS-WIFI case is required for a v1 release.
 
 - **EN-VER-097** [MUST] Wherever the on-device stack consumes the link, verification MUST be keyed to
-  LAI (`IF-LAI` / `EN-LAI-*` until v0.10). DEV, CONF, FI and PERF tests of NET, XPT and TLS MUST bind
-  the stack to the LAI BFM or to a real module's LAI monitor, and MUST NOT treat IF-01 or IF-03 as the
-  stack's link contract. Ethernet-module implementation tests remain against PHY and MAC.
+  IF-29 `lai` (EN-ARCH-027, EN-IFC-032). DEV, CONF, FI and PERF tests of NET, XPT and TLS MUST bind
+  the stack to the LAI BFM or to a real module's IF-29 monitor, and MUST NOT treat IF-01 or retired
+  IF-03 as the stack's link contract. Ethernet-module implementation tests remain against PHY and MAC.
 
 | VT ID | Reqs | Stimulus | Pass | Level / platform | Coverage |
 |-------|------|----------|------|------------------|----------|
@@ -1508,7 +1526,7 @@ A 7-day soak SHOULD be run once per silicon revision.
 
 ### 10.6 Capacity parameter sweep and host-transport axis
 
-ARCH v0.9 publishes the defaults and the supported ranges. `N_INT_CONN` and `TMR_CAP` are **derived**
+ARCH v0.11 publishes the defaults and the supported ranges, including `N_LINKS` (1-4). `N_INT_CONN` and `TMR_CAP` are **derived**
 per device (EN-ARCH-022, EN-ARCH-023), not independent build knobs. The retired name `TCP.INTERNAL_MAX`
 MUST NOT appear in tests or oracles.
 
@@ -1523,7 +1541,7 @@ MUST NOT appear in tests or oracles.
 | `L3.REASM_BYTES_MAX` | 32 KiB | 8 KiB | 256 KiB | fill to the cap and cap+1 (evict oldest) | EN-L3-106 |
 | `PKT_MEM_SIZE` | 2 MiB | 1 MiB | 64 MiB (DRAM above on-chip capacity) | Builds at 1 MiB, 2 MiB and 64 MiB; formula result of ARCH 7.6 MUST be satisfied (EN-ARCH-016) | ARCH 7.5, 7.6 |
 | `TCP.MEM_POOL_BYTES` | 900 KiB required at the default N=8 / 2 MiB (TCP v0.4 formula, 10% margin) | follows `PKT_MEM_SIZE` and N | follows `PKT_MEM_SIZE` and N | pressure states of TCP §15.2 | TCP v0.4; ARCH 7.6 |
-| `N_LINKS` | 1 (proposed default (VER) until ARCH v0.10) | 1 | TBD (ARCH v0.10) | occupancy 1 and, when max > 1, max and max+1 refused | OI-VER-32; axis of EN-VER-098 |
+| `N_LINKS` | 1 | 1 | 4 | occupancy 1, 2, max (4) and max+1 refused (EN-VER-098) | EN-ARCH-028 |
 | `FEAT_PKT_SPI` | tag (on or off) | — | — | Packet-path HDRV/DEV/PERF/FI on SPI/QSPI run when the tag is on; otherwise `n/a-tag` | Expected ARCH v0.10; EN-VER-099 |
 
 - **EN-VER-074** [MUST] Every default-dependent test, performance target, stress or exhaustion case, soak mix, and coverage bin in this plan MUST use the ARCH v0.9 defaults `N_SOCKETS` = 8, `N_TLS_SESSIONS` = 4, `PKT_MEM_SIZE` = 2 MiB and `TMR_CAP` = 100, unless it is an explicit non-default point of the Section 10.6 sweep. Hard-coded counts of 64 sockets, 32 TLS sessions, 4 MiB packet memory, or a fixed IF-17 timer count MUST NOT appear as defaults.
@@ -1540,7 +1558,7 @@ MUST NOT appear in tests or oracles.
 
 - **EN-VER-080** [MUST] Covergroup CG-CAP-01 (Section 11.3) MUST cross host transport (PCIe, SPI 1-lane, QSPI 4-lane) with each defined capacity sweep point of Section 10.6. EN-ARCH-004 occupancy points are the parametric set of Section 10.3, not a hard-coded list.
 
-- **EN-VER-098** [MUST] `N_LINKS` MUST be a sweep axis of the verification program. Until ARCH v0.10 publishes the default and range, VER uses the proposed default 1 (v1 Ethernet-only). Tests of a multi-link build, and of a second link module, stay `blocked-spec` or `n/a-tag` until that publication and until a second module exists (OI-VER-32). When a max greater than 1 is published, occupancy points 1, max and max+1 (refused) MUST be run.
+- **EN-VER-098** [MUST] `N_LINKS` MUST be a sweep axis of the verification program. The official default is 1 and the official range is 1-4 (EN-ARCH-028). Tests MUST include a 2-link build (`N_LINKS` = 2) and the occupancy sweep 1, 2, max (4) and max+1 (refused). A second link *module type* (Wi-Fi, `FEAT_WIFI`) stays `n/a-tag` in v1. `link_id` MUST appear on every LAI, steering, counter and host-visible link record used in these tests.
 
 - **EN-VER-099** [MUST] Packet-path suites on SPI/QSPI (TOPO-9-SPI, TOPO-10-SPI, and the SPI/QSPI columns of EN-VER-085..088) MUST be gated by `FEAT_PKT_SPI`. When the tag is off those cases are `n/a-tag` and MUST NOT be treated as a fail. PCIe packet-path cases are not gated by this tag.
 
@@ -1971,7 +1989,7 @@ before the content. When the file lands, the placeholder is replaced by one row 
 | EN-REG-* | REG | Register map, mailbox protocol | T, I | STA (map consistency), BLK, HDRV, DEV | VT-BLK-REG-*, VT-HDRV-REG-* | untraced (file absent) |
 | EN-API-* | API | Socket API, host library contract, driver model (`41-socket-api.md` has landed; reviewed in Section 16.2, TF-API-01..08; TF-API-05 closed) | T, I | HDRV, DEV, IOP | VT-HDRV-API-* | traced |
 | EN-PKT-001..031 | PKT | L2 packet driver contract (`44-packet-driver.md` v0.1; Section 16.1 review in this revision, TF-PKT-01..07) | T, I | HDRV, DEV, SEC | VT-HDRV-PKT-* | traced |
-| EN-LAI-* | LAI (provisional) | Link Abstraction Interface: module-agnostic CS-LAI, Ethernet module first, Wi-Fi hook (Section 5.12). Owner IDs replace this prefix when ARCH/IFC v0.10 lands (OI-VER-32). | T, I | BLK, DEV, CONF, FI | VT-BLK-LAI-*, VT-DEV-LAI-* | untraced (file absent; placeholder) |
+| EN-ARCH-027..029, 037; IF-29 | LAI | Link Abstraction Interface (IF-29), Ethernet module first, Wi-Fi hook (`FEAT_WIFI` reserved). CS-LAI and Section 5.12. `N_LINKS` 1-4 (EN-ARCH-028, EN-VER-098). | T, I | BLK, DEV, CONF, FI | VT-BLK-LAI-*, VT-DEV-LAI-* | traced |
 | EN-MGT-* | MGT | Config, telemetry, errors, trace (IF-19/IF-20). `42-management.md` has landed; IDs are in Appendix A; reviewed in Section 16.2 (TF-MGT-01..08) | T, I | BLK, DEV, HDRV, FI | VT-DEV-MGT-*, VT-HDRV-MGT-* | traced |
 | EN-SCE-* | SCE | Socket command engine (device side of the socket API), file 43-socket-engine.md | T | BLK, DEV, HDRV | VT-BLK-SCE-*, VT-HDRV-SCE-* | untraced (file absent) |
 | EN-DS-* | DS | Data sheet (if it gains MUSTs) | I | STA | VI-DS-* | untraced (file absent) |
@@ -2351,6 +2369,10 @@ adversarially, with at least one scenario that plays the adversary.
 
 - **EN-VER-113** [MUST] Verification of EN-TLS-070 and EN-TLS-175 MUST treat 0-RTT as not in v1: setting a reserved early-data option (`TLS_EARLY_DATA`, `TLS_EARLY_STATUS`, `MSG_TLS_EARLY`, IF-08 `flags.EARLY`, IF-07 early-data TLV, `CAP0.EARLY_DATA`) MUST return `ST_UNSUPP` (or read as 0); the DUT as client MUST NOT send `early_data`; as server it MUST abort a ClientHello that carries `early_data` with `unexpected_message`; as client it MUST abort `early_data` in EncryptedExtensions with `unsupported_extension`. Early data MUST never be accepted. Mappings that cited deleted EN-TLS-071..074 or EN-TLS-133 are obsolete; those IDs are never reused. *Ref:* SV-05.
 
+- **EN-VER-114** [MUST] The device feature bitmap (`CAP_FEAT` or the equivalent host-visible word) MUST read bit 3 as 0 in every build and every lifecycle state. `FEAT_TLS12` is [DELETED] (EN-ARCH-043); bit 3 is permanently reserved as 0 and MUST NOT be reported as present. *Ref:* EN-ARCH-043; TF-ARCH-07; TF-TLS-02.
+
+- **EN-VER-115** [MUST] Drop-reason mapping tests MUST show that every block's local drop codes map into the device-wide `DropCode` enum of IFC Section 3.12 (EN-IFC-036, EN-ARCH-018): each local code has exactly one `DropCode` (16-bit value, `block << 8 | reason`), assigned codes are unique and stable across revisions except through an IFC change, a block MUST NOT use a value outside its range or one not assigned in that section, and an injected drop cause is counted and reported on IF-19 under that `DropCode`. Oracle O4 uses this enum. *Ref:* EN-IFC-036, DFT-08.
+
 
 ### 15.3 Side-channel test criteria (adopted from EN-SEC-124)
 
@@ -2473,7 +2495,7 @@ The owners decide. Until resolved, the affected rows in Appendix A carry status 
 | TF-ARCH-04 | EN-ARCH-010 | TR-02/TR-03 | [RESOLVED] ARCH v0.7 states the bound Q_sock(C)+I_tls(C)×2×CEIL_CELL(L_rec) and that advertised rwnd reaches 0 within 2×RTT_d (default 4 ms) once the receive and record buffers are full. | No further action. VER tests the bound and the 2×RTT_d window-close. |
 | TF-ARCH-05 | Section 7.4 / EN-ARCH-018 | TR-01 | [RESOLVED] ARCH v0.7 retains EN-ARCH-018 (per-drop-point counter and drop-reason code, reported on IF-19). | No further action. DFT-08 remains a uniformity ask across modules. |
 | TF-ARCH-06 | EN-ARCH-014, EN-ARCH-020, OI-ARCH-21 | TR-06 | [RESOLVED] Nested model as previously recorded. SEC v0.2 now publishes the entry/exit procedure (TF-SEC-07 closed). | No further action. |
-| TF-ARCH-07 | `FEAT_TLS12` in ARCH Section 2 | TR-07 | ARCH v0.9 still lists `FEAT_TLS12`. Scott dropped TLS 1.2 (TLS v0.2, EN-TLS-002 [DELETED]). | Remove the tag in ARCH v0.10. VER has retired it (TF-TLS-02 obsolete). |
+| TF-ARCH-07 | `FEAT_TLS12` in ARCH Section 2 | TR-07 | [RESOLVED] ARCH/IFC v0.11 delete `FEAT_TLS12`; bit 3 is permanently 0 (EN-ARCH-043). EN-VER-114 tests that the bit reads 0. | Resolved in VER v0.8. |
 | TF-ARCH-07 | EN-ARCH-012 | TR-02 | "Release all PBM buffers the block owned" is observable only with buffer accounting | Accept DFT-07 (per-owner PBM accounting snapshot) so the requirement is testable on silicon |
 
 ARCH v0.9 additions EN-ARCH-022 (`N_INT_CONN` derived), EN-ARCH-023 (`TMR_CAP` derived), EN-ARCH-024
@@ -2523,9 +2545,9 @@ TF-TCP-01..08 and TF-TCP-10 are closed; TF-TCP-09 and TF-TCP-11 remain open.
 | TF-TCP-06 | Section 3 interfaces | TR-06 | [RESOLVED] TCP v0.4 is keyed to IF-07 / IF-04; `tsi_*` names remain only as documented aliases. | No further action. |
 | TF-TCP-07 | EN-TCP-061, EN-TCP-151 | TR-13 | [RESOLVED] TCP adopted I + BLK (IF-12) + T (statistical) as the *Verify:* method. | No further action. |
 | TF-TCP-08 | EN-TCP-420, `TCP.INTERNAL_MAX`, EN-ARCH-022 | TR-06 | [RESOLVED] `TCP.INTERNAL_MAX` is retired. `N_INT_CONN` is a derived per-device parameter (EN-ARCH-022): `N_INT_CONN` = 2×`L3.LIF_MAX` + `L3.DNS_INFLIGHT_MAX` + 2, which is 8 at the v1 defaults (`L3.LIF_MAX` = 1). Tests and oracles MUST use `N_INT_CONN`, never `TCP.INTERNAL_MAX` or a literal 8, and MUST apply the derived cap (host sockets cannot consume those entries; cap+1 internal opens are refused). IF-17 capacity is `TMR_CAP` (100 at the default; EN-ARCH-023, EN-IFC-030), not a fixed `4×N_SOCKETS`. | No further action. Tests: VT-DEV-ARCH-0022, VT-BLK-ARCH-0023, VT-BLK-IFC-0030. |
-| TF-TCP-09 | EN-TCP-426 | TR-06 | Still open. TCP v0.4 now requires all XPT timing to derive from IF-17 so acceleration scales every timer, but the text still says "VER test-mode time acceleration". | Reword onto ARCH test mode (EN-ARCH-020 / EN-IFC-029), not "VER test mode". |
+| TF-TCP-09 | EN-TCP-426 | TR-06 | [RESOLVED] TCP v0.6: all XPT timing derives from IF-17 `tm_scale` / `tm_warp` / `tm_freeze` in ARCH test mode (EN-ARCH-020, EN-IFC-029). Tests: VT-BLK-TCP-0426, VT-CONF-TCP-0426. | Resolved in VER v0.8. |
 | TF-TCP-10 | EN-TCP-500 | TR-02/TR-08 | [RESOLVED] TCP v0.4 uses MUST NOT allocate beyond the §15.1 bounds, with *Verify:* A + T (floods; IF-18 never exceeds bounds). | No further action. |
-| TF-TCP-11 | EN-TCP-392 | TR-08 | A MUST requirement whose operative clause is MAY ("A new SYN matching a TIME-WAIT entry MAY reopen...") | Split: the conditions under which reopen is allowed are MUST, or retag the requirement MAY |
+| TF-TCP-11 | EN-TCP-392 | TR-08 | [RESOLVED] TCP v0.6: EN-TCP-392 is MUST NOT reopen unless conditions (a)/(b) hold; new MAY EN-TCP-398 (`TCP.TW_REOPEN`, default ON) covers the optional reopen. Tests cover both settings (VT-CONF-TCP-0392, VT-CONF-TCP-0398). | Resolved in VER v0.8. |
 
 **L3 (20-network-layer.md v0.4)**
 
@@ -2651,9 +2673,9 @@ module specs when they differ (EN-DS-007) and uses ARCH Section 2 `FEAT_*` tags 
 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
-| TF-MAC-01 | Document, IF-25, `FEAT_L2PT` | TR-06/TR-12 | MAC specifies IF-25 and the packet path in detail, but ARCH/IFC v0.9 still reserve `FEAT_L2PT` / IF-25 (OI-MAC-07). | Activate in ARCH/IFC v0.10 (OI-VER-30). VER already plans the path (Section 5.11) and cites EN-MAC-280..303. |
+| TF-MAC-01 | Document, IF-25, `FEAT_L2PT` | TR-06/TR-12 | [RESOLVED] ARCH/IFC v0.11 activate `FEAT_L2PT` and IF-25 (OI-ARCH-09, OI-IFC-07, OI-VER-30 closed). | Resolved in VER v0.8. |
 | TF-MAC-02 | OI-MAC-10, EN-MAC-294, EN-MAC-304 | TR-03 | [RESOLVED] Project Lead adopted EN-MAC-304 reset defaults (`MAC_TX_W_STACK` : `MAC_TX_W_HOST` = 1 : 1, `MAC_CTRL_RATE` = 20 %) and EN-VER-088's >=40% / <=10 ms (and 50% solo) floors as a v1 spec target (revisable), consistent with the 1:1 DWRR. Closed from VER's side. | Resolved in VER v0.8. |
-| TF-MAC-03 | OI-MAC-06, drop codes | TR-09 | MAC has a local drop-reason table (EN-MAC-200..202) but the device-wide enum is still open (OI-L3-05 / OI-TCP-18). The unified enum belongs to the Systems Architect and is defined in IFC (residual of OI-VER-05). | Systems Architect defines the device-wide drop-reason / IF-19 enum in IFC. Oracle O4 uses MAC-local codes until then. |
+| TF-MAC-03 | OI-MAC-06, drop codes | TR-09 | [RESOLVED] IFC v0.11 Section 3.12 defines the device-wide `DropCode` enum (EN-IFC-036, EN-ARCH-018). EN-VER-115 tests mapping, uniqueness and stability. The drop-enum residual of OI-VER-05 is closed. | Resolved in VER v0.8. |
 | TF-MAC-04 | OI-MAC-11 | TR-12 | [RESOLVED from VER] Packet-path verification content (reference classifier, spoof set, mixed-traffic fairness) is in Section 5.11 and the hook table, keyed to EN-MAC-284..297 and EN-MAC-303. | No further VER action. Hardware may close OI-MAC-11. |
 
 **HIF (12-host-interface.md v0.3)** — first-pass Section 16.1 review (56 requirements, IDs through 305, charter form, every MUST has a *Verify:*). Owner: Hardware Engineer, except where noted.
@@ -2678,7 +2700,7 @@ module specs when they differ (EN-DS-007) and uses ARCH Section 2 `FEAT_*` tags 
 | TF ID | Req | Checklist | Problem | Proposed fix |
 |-------|-----|-----------|---------|--------------|
 | TF-PKT-01 | EN-PKT-001..031 | TR-02 | None of the 31 requirements has a *Verify:* line. Section 13 is a useful area-level test-idea table (coexistence, ring protocol, interrupts, reset, filters, offloads) but does not map each ID to a method or test. | Add a *Verify:* on every MUST/SHOULD, or extend Section 13 to a per-ID map. VER already covers the areas in Section 5.11 and EN-VER-081..091. |
-| TF-PKT-02 | Header, OI-PKT-01, IF-25 | TR-06 | ARCH/IFC v0.9 still mark `FEAT_L2PT` / IF-25 reserved and out of v1, contradicting Scott's later v1 scope change. PKT Section 12 lists the IF-25 IDL the path needs (bindings, metadata, classifier config, `L2_HOST` pool, flow control, counters, HW_FAST). | Systems Architect activates the tag and IF-25, and adds the `L2_HOST` pool to ARCH Section 7.6 sizing (OI-PKT-01; remaining OI-VER-30). |
+| TF-PKT-02 | Header, OI-PKT-01, IF-25 | TR-06 | [RESOLVED] ARCH/IFC v0.11 activate `FEAT_L2PT` / IF-25 and size PKT_RX/PKT_TX (SEC `L2_HOST`) in ARCH Section 7.6. PKT's header still cites ARCH/IFC v0.9; that rebase is editorial on the PKT owner. OI-VER-30 is closed. | Resolved from VER's side in v0.8. |
 | TF-PKT-03 | Scope table, Section 5.2, OI-PKT-02 | TR-06 | PKT states that HIF 12 "does not exist yet" and leaves descriptor, completion, SPI-window and DMA layouts as OI-PKT-02. HIF (12) v0.3 has landed with 16 B TX/RX descriptors, write-back completions with a phase bit, STATUS codes including `PERMISSION`, and EN-HIF-300..305. | Rebase Section 5.2 and the scope table on HIF v0.3; close or narrow OI-PKT-02 to any residual (for example SPI window timing still not cited). |
 | TF-PKT-04 | OI-PKT-03, OI-PKT-04, OI-PKT-07 | TR-03 / TR-06 | Completion indication (write-back with phase versus `HEAD`; SPI may prefer `HEAD` to save bus time), RSS hash function, key size, indirection and ring count, and the informative ~40 Mb/s QSPI L2 throughput estimate are still open. HIF already uses write-back with a phase bit on the completion ring. | Hardware confirms the PCIe/SPI completion rule against EN-HIF-300.., publishes RSS parameters (`FEAT_RSS`, OI-VER-31), and confirms the SPI throughput bound (EN-PKT-031). |
 | TF-PKT-05 | OI-PKT-05, TX completion STATUS | TR-14 | Open whether a TX completion should report "dropped by egress filter" (an oracle of the filter state) or plain success. HIF already has `PERMISSION` for an anti-spoof drop. | Security closes OI-PKT-05; if reporting is allowed, encode it as a documented STATUS (possibly `PERMISSION`) and test it in EN-VER-090. |
@@ -2692,9 +2714,9 @@ API (41) and MGT (42) were reviewed in v0.6 (TF-API-01..08, TF-MGT-01..08; TF-AP
 v0.8). MAC (11), HIF (12) and MEM (13) were reviewed in v0.7 (TF-MAC-01..04, TF-HIF-01..04,
 TF-MEM-01..03; TF-MAC-02 closed in v0.8). PHY v0.3 is updated (TF-PHY-02, 03, 06 closed; OI-PHY-11
 and OI-PHY-15 answered). `44-packet-driver.md` (PKT v0.1, 31 IDs) is harvested in Appendix A and
-reviewed in this revision (TF-PKT-01..07). The LAI still has no module file (`EN-LAI-*`,
-OI-VER-32). MAC, HIF and PKT together specify the packet path (IF-25 / `FEAT_L2PT` activation
-remains OI-VER-30). REG, SCE, DS, TLS v0.2.1 and SEC v0.2.1 are reviewed in Section 16.2. TCP is
+reviewed in this revision (TF-PKT-01..07). LAI IDs have landed as IF-29 and `EN-ARCH-027`..`029`,
+`037` (OI-VER-32 closed). MAC, HIF, PKT and ARCH/IFC v0.11 together specify the packet path
+(OI-VER-30 closed). REG, SCE, DS, TLS v0.2.1 and SEC v0.2.1 are reviewed in Section 16.2. TCP is
 complete and is reviewed in Section 16.2 (OI-VER-28 closed).
 
 
@@ -2706,15 +2728,15 @@ them. Resolved issues stay in this table so their IDs are never reused.
 
 | ID | Issue | VER assumption / resolution | Needs (owner) |
 |----|-------|------------------------------|---------------|
-| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, SCE, API, MGT, PKT, and DS are traced in Appendix A. MAC, HIF, MEM and PKT are harvested and reviewed in Section 16.2 (TF-MAC-01..04, TF-HIF-01..04, TF-MEM-01..03, TF-PKT-01..07). A placeholder remains for the LAI prefix `EN-LAI-*` (OI-VER-32). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
+| OI-VER-01 | The conformance matrix must be populated as modules land. At this revision: ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, SCE, API, MGT, PKT, and DS are traced in Appendix A. MAC, HIF, MEM and PKT are harvested and reviewed in Section 16.2 (TF-MAC-01..04, TF-HIF-01..04, TF-MEM-01..03, TF-PKT-01..07). LAI IDs are IF-29 and `EN-ARCH-027`..`029`, `037` (OI-VER-32 closed). Every MUST in every module must map to >= 1 verification item (EN-VER-050). | Re-trace on every spec change (EN-VER-051). | All module owners (land files); VER (trace) |
 | OI-VER-02 | Terminology alignment with ARCH/IFC. This draft adopts the ARCH block names and IFC IF-IDs (OI-ARCH-14 closed from VER's side). Remaining provisional names are in sibling files (L3, TCP, TLS, SEC, and some PHY comments). | IFC Section 4.3 mapping is authoritative for traceability. | L3, TCP, TLS, SEC, PHY owners (rename); Systems Architect |
 | OI-VER-03 | [RESOLVED] IFC v0.7 makes EN-IFC-023 a MUST: owners MUST define or approve assertion properties for each interface. EN-VER-017 stands. | Resolved (TF-IFC-02 closed). VER still authors the sets; owners approve them. | — |
 | OI-VER-04 | [RESOLVED] DFT-01 loopbacks (Class MGT). All four paths have IDs: EN-PHY-220..222, EN-MAC-220/221, EN-HIF-260/261, EN-L3-564, EN-TCP-564. | Resolved. Tests are no longer `blocked-dft` for lack of a hook. | — |
-| OI-VER-05 | [NARROWED] DFT-02/08. Hardware counters and drop codes are **accepted**: EN-PHY-283, EN-MAC-180..184 and 200..202, EN-HIF-240..242 and 245, EN-MEM-380..382. NET/XPT remain accepted (EN-L3-560/562, EN-TCP-560/561). Remaining: a device-wide drop-reason / IF-19 enum, to be defined in IFC by the Systems Architect (OI-L3-05, OI-TCP-18, OI-MAC-06, TF-MAC-03); and TLS counter IDs. | HW portion closed. Oracle O4 uses per-block codes until the Architect publishes the IFC enum. | Systems Architect (device-wide drop-reason enum, in IFC); Security Engineer (TLS counters) |
+| OI-VER-05 | [NARROWED] DFT-02/08 and the device-wide drop-reason enum are **accepted**: HW counters as before; the enum is IFC Section 3.12 `DropCode` (EN-IFC-036, EN-ARCH-018, OI-IFC-26). TF-MAC-03 and the drop-enum residual are closed. EN-VER-115 tests mapping, uniqueness and stability. Remaining: TLS counter IDs. | Enum landed. Oracle O4 uses `DropCode`. | Security Engineer (TLS counters) |
 | OI-VER-06 | [NARROWED] The TEST_INJECT class N / class S split is **accepted** (EN-REG-126, MGT Table 7.6, SEC v0.2.1). Class N hooks landed: EN-PHY-182, EN-MAC-222, EN-HIF-262/263, EN-MEM-424/425. Class S: EN-MEM-435 (`TM`); CRY/KEY ids 0x0080-0x0083 remain with SEC. TF-REG-03 is closed. The TEST_INJECT-split part of OI-SEC-18 is accepted from VER; residuals of OI-SEC-18 are `SEC_TM_ENTER`/`SEC_TM_EXIT` opcodes and the IF-22 lifecycle enum (not VER). DFT-11 boundary-scan is answered by EN-MEM-429..433 and EN-PHY-300/301. | Class N is testable on SECURED parts; class S is refused with `PERMISSION` when the latch is off. Remaining: CRY/KEY hook IDs in a SEC/REG requirement (the fault ids exist in MGT 7.6). | Security Engineer (CRY/KEY hooks); Host SW Interface Engineer (`SEC_TM_ENTER`/`EXIT`, OI-SEC-18 residual) |
 | OI-VER-07 | DFT-04 trace. EN-ARCH-021 / EN-IFC-026 already make secret-free IF-20 a Class-MGT diagnostic in every lifecycle (DFT-04n). Still needed: a timestamp source shared with IF-19, per-block source masks, and (as a test-mode-gated ask, DFT-04s) a lossless backpressure option usable as a silicon oracle, never carrying keys or plaintext. | Lossy Class-MGT trace is triage only, never an oracle. | Hardware Engineer (buffer/pins); Host SW Interface Engineer (MGT); Security Engineer (lossless option, if any) |
 | OI-VER-08 | [RESOLVED, Project Lead 2026-12-04, architect and Security Engineer concurring] Test mode is nested: ARCH test mode (EN-ARCH-020, EN-IFC-029, OI-ARCH-21) may be entered only while in lifecycle `TEST` via the SEC procedure; leaving `TEST` forces test mode off; test mode is unavailable in every later lifecycle state; IF-12/IF-17 `tm_*` require test mode to be active; non-security diagnostics (loopbacks, counters, secret-free snapshots) are not test mode and MUST work in every lifecycle state via MGT. | Resolved. VER Section 9.1 and EN-VER-040..042, EN-VER-068..073, EN-VER-109, CG-TM-01 implement the ruling. SEC v0.2 published the procedure (EN-SEC-140..149); TF-SEC-07 is closed. | — |
-| OI-VER-09 | [NARROWED] DFT-06 time scaling is **accepted** in PLT (EN-MEM-135, EN-MEM-136). Still needed: confirmation that every protocol timer (TCP, NET, TLS, SCE, MGT) is armed only through IF-17, and that EN-TCP-426 is reworded off "VER test mode" onto ARCH test mode (TF-TCP-09). | HW hooks landed. Long-timer tests still run with harness time until owners confirm IF-17 use. | Protocol Stack Engineer (EN-TCP-426 and timer use); Security Engineer (TLS timers) |
+| OI-VER-09 | [NARROWED] DFT-06 time scaling is **accepted** in PLT (EN-MEM-135, EN-MEM-136). EN-TCP-426 and TF-TCP-09 are closed: XPT uses IF-17 `tm_*` ops in ARCH test mode. Still needed: confirmation that NET, TLS, SCE and MGT timers are armed only through IF-17. | TCP confirmed. Long-timer tests still run with harness time for the unconfirmed blocks. | Protocol Stack Engineer (NET timers); Security Engineer (TLS timers); Host SW / MGT (SCE, MGT timers) |
 | OI-VER-10 | [NARROWED] DFT-07. Hardware accounting snapshots are **accepted**: EN-MEM-077, EN-MEM-078, EN-MEM-028, EN-MAC-184, EN-HIF-246. NET/XPT remain accepted. Still needed: `*_BUF_HELD` in NET/XPT/TLS/CRY/SCE (OI-MEM-14), TLS session state with no secrets, SCE socket table (TF-SCE-05), and REG/MGT opcodes. | HW portion closed. Remaining silicon leak checks are `blocked-dft` only for the unset owners. | Protocol Stack / Security / Host SW (OI-MEM-14, TLS, SCE, MGT) |
 | OI-VER-11 | [RESOLVED] Project Lead adopted PM-01..PM-13 in Section 10.3, including the former proposals and the PM-11 host-CPU targets, as **v1 spec targets (revisable)**. EN-ARCH-004 and TLS Section 16 remain binding network-path sources. PERF verdicts are against those targets, not "measured vs proposed". | Resolved. Section 10.3 retitled and marked revisable. | — |
 | OI-VER-12 | [RESOLVED, Project Lead 2026-12-04] SCE belongs to the Host Software Interface Engineer in `spec/43-socket-engine.md` (module ID SCE). Firmware runtime and the control CPU belong to the Hardware Engineer in `spec/13-platform.md` (MEM). | Resolved. TB-SCE, the EN-SCE-* matrix placeholder, and firmware structural coverage (Section 11.5, OI-VER-24 closed) follow this assignment. | — |
@@ -2735,9 +2757,9 @@ them. Resolved issues stay in this table so their IDs are never reused.
 | OI-VER-27 | [RESOLVED] IF-11 is observable pre-silicon and on TEST-lifecycle samples with test mode active (EN-SEC-143), and never on silicon in SECURED (EN-IFC-025). | Resolved. Section 5.2.3 BFM row updated. | — |
 | OI-VER-28 | [RESOLVED] TCP (21) is now complete through Section 17 (loss detection, congestion control, connection management, timers, UDP, resource limits, security, counters). Appendix A of this revision retraces all defined EN-TCP-* IDs. | Resolved. Retraced again at v0.4. | — |
 | OI-VER-29 | [RESOLVED] Capacity ranges. ARCH v0.9 publishes `N_SOCKETS` 4-1024 (default 8), `N_TLS_SESSIONS` 0-`N_SOCKETS` (default 4), `PKT_MEM_SIZE` 1-64 MiB (default 2 MiB), and derived `TMR_CAP` (100 at the default, EN-ARCH-023). EN-ARCH-004 occupancies are applied parametrically (Section 10.3). | Resolved. Section 10.6 sweep uses the published min/default/max. TF-DS-01 closed. | — |
-| OI-VER-30 | [NARROWED] Module files have landed: PKT (44) v0.1 (`EN-PKT-001`..`031`), MAC §12, HIF §11, SEC §13.2 and REG §4.6. Steering, isolation, anti-spoofing and exhaustion now have IDs (EN-PKT-014, EN-PKT-005, EN-PKT-016, EN-MAC-284..297, EN-SEC-210..220); EN-VER-088 fairness is adopted. Still missing in ARCH/IFC (and DS): `FEAT_L2PT` remains reserved and marked out of v1, contradicting Scott's later scope change (OI-PKT-01, OI-ARCH-09, OI-IFC-07); IF-25 is still reserved and needs activation plus the IDL in PKT Section 12 (bindings, per-frame metadata, classifier configuration, `L2_HOST` pool, flow control, counters, HW_FAST); and the `L2_HOST` pool in ARCH Section 7.6 sizing. | Packet-path tests cite landed IDs. `IF-PKT` is only an alias for IF-25 until IFC activates it. The earlier "out of v1" resolution is treated as superseded for planning. | Systems Architect (activate `FEAT_L2PT` / IF-25 and the `L2_HOST` pool; OI-PKT-01) |
-| OI-VER-31 | [NARROWED] ARCH/IFC v0.10 is expected to add `FEAT_TSO`, `FEAT_RSS` and `FEAT_LRO`. Tests are feature-gated (EN-VER-083). TSO segment behavior is now specified by EN-PKT-022 (template headers, IP length, IPv4 IP-id, TCP sequence, FIN/PSH on the last segment, egress filter per segment). Remaining: RSS hash, key, indirection and ring count (OI-PKT-04), and LRO behavior. Checksum and VLAN insert/strip are planned (EN-VER-082, EN-PKT-021). | `n/a-tag` when the feature is off; `blocked-spec` only on still-unspecified enabled-tag behavior (RSS, LRO). | Hardware Engineer (RSS, LRO); Host Software Interface Engineer as needed |
-| OI-VER-32 | OPEN. LAI (Link Abstraction Interface) is planned for v1 (Ethernet first, Wi-Fi later) but has no ARCH/IFC IDs yet. VER uses provisional `IF-LAI` / `EN-LAI-*` (Section 5.12, CS-LAI, CG-LAI-01). `N_LINKS` default 1 is a VER proposal until v0.10. `FEAT_WIFI` is reserved as a hook, not a v1 test obligation. | Stack tests are re-keyed to LAI (EN-VER-097). CS-LAI is `blocked-spec` until the IDL lands. | Systems Architect (IF ID, feature tags, `N_LINKS` default and range, stack consumption of LAI); Hardware Engineer (Ethernet link module bound to LAI) |
+| OI-VER-30 | [RESOLVED] ARCH/IFC v0.10/v0.11 activate the v1 L2 packet path: `FEAT_L2PT` is on with `FEAT_PCIE` (bit 7; OI-ARCH-09 overturned), IF-25 `l2pt` is PSW <-> HIF (OI-IFC-07, OI-IFC-25), IF-30 `pkt_net` and IF-31 `steer` are defined, `FEAT_PKT_SPI` / `FEAT_TSO` / `FEAT_RSS` / `FEAT_LRO` are in the tag table, and PKT_RX/PKT_TX (SEC's `L2_HOST` pair) are sized in ARCH Section 7.6. PKT (44), MAC §12, HIF §11, SEC §13.2, REG §4.6 and L3 §17 have landed; tests cite those IDs plus `EN-ARCH-030`..`036`. Residual pool-naming wording is OI-ARCH-31, not this issue. | Resolved in VER v0.8 against ARCH/IFC v0.11. Use IF-25, not `IF-PKT`. | — |
+| OI-VER-31 | [NARROWED] Tags have landed in ARCH v0.11: `FEAT_TSO` on (bit 16), `FEAT_RSS` on (bit 17), `FEAT_LRO` off and disabled at run time when built (bit 18), `FEAT_PKT_SPI` off (bit 15) (EN-ARCH-031, OI-ARCH-35). Tests stay feature-gated (EN-VER-083). TSO behavior is EN-PKT-022. Remaining: RSS hash, key, indirection and ring count (OI-PKT-04), and LRO behavior when the tag is built. | `n/a-tag` when the feature is off; `blocked-spec` only on still-unspecified enabled-tag behavior (RSS, LRO). | Hardware Engineer (RSS, LRO) |
+| OI-VER-32 | [RESOLVED] LAI IDs have landed in ARCH/IFC v0.11: IF-29 `lai` (EN-ARCH-027, EN-ARCH-028, EN-ARCH-029, EN-ARCH-037, EN-IFC-032); `N_LINKS` default 1, range 1-4, `link_id` on all link-facing IFs; `FEAT_WIFI` reserved (bit 19); IF-32 reserved. Section 5.12, CS-LAI, CG-LAI-01 and EN-VER-097 are re-keyed to IF-29. EN-VER-098 runs a 2-link build and the sweep 1..4. A Wi-Fi module remains a hook, not a v1 test obligation. | Resolved in VER v0.8. CS-LAI is no longer `blocked-spec` for lack of an IDL. | — |
 | OI-VER-33 | OPEN. FIPS 140-3-ready plan (Section 15.6, EN-VER-107) needs the Security Engineer to declare the approved algorithm list and the cryptographic module boundary, including the status of X25519 and ECDH in approved mode (EN-TLS-215 notes lab confirmation of the hybrids). **Project Lead is asking the Security Engineer for this declaration.** | Algorithm rows not in the declaration stay `blocked-spec`. The plan is readiness, not certification. | Security Engineer (Project Lead is asking them) |
 
 ### 17.1 Program dependencies (not normative)

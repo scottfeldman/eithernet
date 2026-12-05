@@ -55,12 +55,14 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | MEM | On-device memory, buffer manager, control CPU/firmware platform, clocks/reset/power | spec/13-platform.md | Hardware Engineer |
 | L3 | IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver | spec/20-network-layer.md | Protocol Stack Engineer |
 | TCP | TCP (and UDP) engine, connection table, timers, congestion control | spec/21-transport.md | Protocol Stack Engineer |
-| TLS | TLS 1.3 (1.2 optional) record/handshake engine | spec/30-tls.md | Security Engineer |
+| TLS | TLS 1.3 only record/handshake engine (PQ hybrid X25519MLKEM768) | spec/30-tls.md | Security Engineer |
 | SEC | Crypto engines, key store, RNG, secure boot, firmware update, threat model | spec/31-security.md | Security Engineer |
 | REG | Register map and device command/mailbox protocol | spec/40-register-map.md | Host Software Interface Engineer |
 | API | Socket API (BSD-like, embedded-friendly), host library contract, driver model | spec/41-socket-api.md | Host Software Interface Engineer |
 | MGT | Configuration, management, telemetry, error handling | spec/42-management.md | Host Software Interface Engineer |
 | SCE | Socket Command Engine (device side of socket API) | spec/43-socket-engine.md | Host Software Interface Engineer |
+| PKT | L2 packet path: host netdev driver contract and coexistence (registers in REG; switch in MAC 11 §12; queues in HIF 12) | spec/44-packet-driver.md | Host Software Interface Engineer (HW parts: Hardware Engineer) |
+| WIFI | Wi-Fi link module behind the LAI (post-v1; placeholder only in v1) | spec/15-wifi-link.md | Hardware Engineer (post-v1) |
 | VER | Verification plan, test harness architecture, conformance matrix | spec/50-verification.md | Verification Engineer |
 | DS | Data sheet (living summary: features, block diagram, interfaces, capacity, performance, register summary; pinout/electrical/timing/power/package supplied by Hardware Engineer) | spec/60-datasheet.md | Systems Architect |
 

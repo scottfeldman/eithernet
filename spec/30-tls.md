@@ -1,6 +1,6 @@
 # 30 — TLS Engine (TLS)
 
-| Module | TLS | Version | 0.3.1 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
+| Module | TLS | Version | 0.3.2 | Status | Draft | Owner | Security Engineer | Depends on | ARCH, IFC, TCP, SEC, REG, API, SCE, MGT, MEM |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | TLS (record layer in RTL, handshake in firmware on the control CPU) |
 | Requirement / open-issue IDs | `EN-TLS-NNN` / `OI-TLS-NN` |
 | Interfaces | Provides IF-08 `tls_svc` (to SCE). Consumes IF-07, IF-09, IF-10, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21. IF-11 (secret plane) and IF-24 (NVM) are used only by KEY and CRY on TLS's behalf (ARCH Section 9 rule 1 and 4); TLS never touches them. |
-| Aligned with | PROJECT.md document conventions; ARCH 00 v0.9 (v0.10 in progress, not landed); IFC 01 v0.9; L3 20 v0.5; TCP 21 v0.5; REG 40 v0.4; API 41 v0.2; MGT 42 v0.2; SCE 43 v0.3; PKT 44 v0.1; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3.1 |
-| Last updated | 2026-12-04 (v0.3.1) |
+| Aligned with | PROJECT.md document conventions; ARCH 00 v0.10; IFC 01 v0.10; L3 20 v0.6; TCP 21 v0.6; REG 40 v0.4; API 41 v0.2; MGT 42 v0.2; SCE 43 v0.3; PKT 44 v0.1; VER 50 v0.6; DS 60 v0.2; SEC 31 v0.3.2 |
+| Last updated | 2026-12-04 (v0.3.2) |
 | Capacity parameters | `N_SOCKETS` (default 8) and `N_TLS_SESSIONS` (default 4) are build-time parameters (Scott's decision relayed by Project Lead, 2026-12-04; ARCH 00 v0.9 uses the same defaults). Every limit, buffer and table size in this file is stated as a function of them (Section 16); no count is hard-coded. |
 | Decided by Scott (final) | Post-quantum hybrid X25519MLKEM768 is MUST in TLS 1.3, both roles (EN-TLS-210). |
 | Decided by Scott (final, 2026-12-04) | TLS 1.2 is dropped: v1 is TLS 1.3 only (Section 2). Certification: EU CRA compliance plus a FIPS-ready design now, certification later (Section 3.6, SEC Section 17). The FIPS 140-3 boundary is the whole chip, so the TLS 1.3 KDF is a module service (SEC EN-SEC-199). |
@@ -827,7 +827,7 @@ Status values follow ARCH 00 Section 12: **RESOLVED**, **PROVISIONAL, pending Sc
 | OI-TLS-15 | OPEN | IF-09 gaps for TLS: `verify` takes a digest so Ed25519 (PureEdDSA over the message) is not expressible (Ed25519 is MAY); no requester domain or session tag; no in-place flag; no `hash` abort; no session flush; scatter-gather over 256 B cells (OI-ARCH-19) is stated in SEC EN-SEC-135. | Proposed IF-09 v0.2. | Systems Architect |
 | OI-TLS-16 | OPEN | The record-path IF-07 ops must be bound to the RTL fast path (EN-TLS-187); IF-07 v0.1 allows HW_STREAM or RING but ops are described as FW messages. | Confirm. | Protocol Stack Engineer, Hardware Engineer |
 | OI-TLS-17 | OPEN | PBM accounting. Receive: ARCH 7.2 and TCP EN-TCP-022 have TLS move ciphertext into its TLS_REC RX buffer and post `recv_done` at that point; this needs the moved cells to change pool (SOCK to TLS_REC) without a copy. Transmit: a sealed record handed to XPT stays in the retransmit queue until ACKed; if its cells stay charged to the session's TLS_REC TX buffer a session moves one record per round trip (16,645 B x 8 / 2 ms = 66.6 Mb/s). ARCH EN-ARCH-017 (truesize accounting) vs payload-byte caps in TCP also needs one statement. | Proposed: `recv` and `send` move cell ownership between SOCK and TLS_REC (no copy); TLS_REC TX is staging only. | Systems Architect, Hardware Engineer (PBM), Protocol Stack Engineer |
-| OI-TLS-18 | OPEN | 0-RTT is out of v1, but other files still carry it: REG `CAP0.EARLY_DATA` and SEND flag `TLS_EARLY` (must read 0 / be rejected); API 41 TLS_EARLY_DATA / TLS_EARLY_STATUS as live options and SCE 43 TLS_INFO early-data status; IF-07 `open` early-data field; TCP 21 v0.5 EN-TCP-411 and OI-TCP-13 (TFO may stay an XPT option, but must not be coupled to TLS 0-RTT); ARCH OI-ARCH-17 and DS 60 Section 6.1 ("0-RTT supported but disabled by default"); VER 50 still tracks DELETED EN-TLS-074. | Reserved items read 0 or return `ST_UNSUPP` (EN-TLS-070). TFO itself is unchanged. | Host SW Interface Engineer, Protocol Stack Engineer, Systems Architect, Verification Engineer |
+| OI-TLS-18 | RESOLVED (residuals: ARCH OI-ARCH-17 and DS 60) | TCP 21 v0.6 EN-TCP-411 (and OI-TCP-13) uncouples TFO from TLS early data: TLS-owned connections MUST NOT use TFO SYN data or `early_data` (`ST_UNSUPP`); TFO remains an XPT option for non-TLS owners. That closes this issue for TCP. API 41 v0.2, SCE 43 v0.3, REG 40 v0.4 (`CAP0.EARLY_DATA` reads 0; SEND `TLS_EARLY` is `INVALID_FIELD`) and VER 50 v0.7 (EN-VER-113, SV-05) already match EN-TLS-070. | Residual: ARCH v0.10 still describes `FEAT_TFO` as "Needed for TLS 1.3 0-RTT data with SYN" (OI-ARCH-17); DS 60 v0.2 still says 0-RTT is "supported but disabled" and lists `FEAT_TLS12`. | Systems Architect |
 | OI-TLS-19 | OPEN | Feature tags and capability bits. ARCH v0.9 now has `FEAT_CHACHA` and `FEAT_SNTP`. Still requested: remove `FEAT_TLS12` (Section 2, glossary, REG `CAP0` bit 4); `FEAT_RSA_SIGN`, `FEAT_EARLY_DATA` (reserved), `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PQ_SIG` (SEC). REG needs a CRY capability word (`CAP_CHACHA`, `CAP_MLKEM`, ...) and an approved-mode indicator. | Requested. | Systems Architect, Host SW Interface Engineer |
 | OI-TLS-20 | OPEN | IF-09 has no ML-KEM operations; hybrid shares exceed `opaque<133>`. Proposed ops: `kem_keygen`, `kem_encaps`, `kem_decaps`, `secret_concat`; KEY large slots for 2,400 B decapsulation keys (SEC EN-SEC-032). | Proposed IF-09 v0.2, SEC EN-SEC-138. | Systems Architect, Hardware Engineer |
 | OI-TLS-21 | RESOLVED (ARCH 00 v0.9 EN-ARCH-024) | AES-256-GCM MUST vs the earlier Architect SHOULD. | ARCH raised TLS_AES_256_GCM_SHA384 to MUST. | none |
@@ -841,6 +841,7 @@ Status values follow ARCH 00 Section 12: **RESOLVED**, **PROVISIONAL, pending Sc
 
 | Version | Change |
 |---------|--------|
+| 0.3.2 | TCP 21 v0.6 EN-TCP-411 accepted: TFO uncoupled from TLS 0-RTT. OI-TLS-18 resolved for TCP (residual ARCH OI-ARCH-17 and DS 60). No new IDs. |
 | 0.3.1 | Cross-check against API 41 v0.2, MGT 42 v0.2 and SCE 43 v0.3: OI-TLS-26 resolved (`TLS_REQUIRE_PQ` option 35, 0-RTT reserved, `tls.min_version` 0x0304, group order 0x11EC first). No new IDs. |
 | 0.3 | Scott's final FIPS decision: EN-TLS-215 aligned to the whole-chip FIPS 140-3 boundary (SEC EN-SEC-199) and the approved-algorithm table. Section 15.6 fully specifies the 64-byte little-endian TLS_SESSIONS snapshot (MGT id 8, EN-TLS-225; answers VER TF-MGT-03). IDs through EN-TLS-225. No v0.1 IDs reused. |
 | 0.2.1 | Cross-check against MGT 42 v0.1, SCE 43 v0.2, API 41 v0.1, REG 40 v0.3, DS 60 v0.2, VER 50 v0.5 and TCP 21 v0.5. Section 13 adopts API option ids; OI-TLS-02 and OI-TLS-11 resolved. IF-08 gains `resume_ref`, `tcp_opts`, `export_keying_material`, `peer_cert` and `sess_event.tls_code` (answers SCE OI-SCE-03, 04, 06, 07). New: EN-TLS-225 (TLS snapshot record, answers MGT OI-MGT-03). New OIs: OI-TLS-25 (DS stale TLS claims), OI-TLS-26 (API/MGT/SCE TLS 1.2 and 0-RTT leftovers, missing `TLS_REQUIRE_PQ`). OI-TLS-18 expanded. No v0.1 IDs reused. |
