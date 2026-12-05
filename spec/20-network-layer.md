@@ -1,6 +1,6 @@
 # 20 - Network Layer (L3): IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver
 
-| Module | L3 | Version | 0.3 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
+| Module | L3 | Version | 0.4 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -10,7 +10,7 @@
 | Requirement / open-issue IDs | `EN-L3-NNN` / `OI-L3-NN` |
 | Interfaces | Provides IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg`; consumes IF-03, IF-07, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
 | Aligned with | PROJECT.md document conventions; ARCH 00 v0.6; IFC 01 v0.5 |
-| Last updated | 2026-12-04 (v0.3: charter markup, IF IDs, VER Draft-1 findings TF-L3-01..07, ARCH 7.6 sizing) |
+| Last updated | 2026-12-04 (v0.4: Project Lead rulings OI-L3-06, 12; timer formula; N_SOCKETS=8 / N_TLS_SESSIONS=4) |
 
 ## 0. Conventions used in this document
 
@@ -27,7 +27,9 @@
 - Units, endianness, bit numbering per charter: network fields big-endian, sizes in bytes unless stated.
 - "L3" (charter module ID) and "NET" (ARCH block name) denote the same thing in this document.
 - Configuration parameters are written `L3.NAME`; build-time capacity parameters use the ARCH names `N_SOCKETS`
-  (default 64), `N_TLS_SESSIONS` (default 32) and `N_INT_CONN` (default 8). Pool sizes follow ARCH 00 §7.2/§7.6.
+  (default **8**), `N_TLS_SESSIONS` (default **4**) and `N_INT_CONN` (default 8). ARCH 00 v0.6 still publishes 64 / 32
+  and range 16-1024 (OI-L3-21). Pool sizes follow the ARCH 00 §7.6 formula with those defaults; REASM stays 32 KiB
+  and CTRL stays 96 KiB (`N_INT_CONN` unchanged).
 - Feature tags: only ARCH-defined tags are used, written `FEAT_<NAME>` per the charter: `FEAT_JUMBO` (ARCH `JUMBO`),
   `FEAT_10G` (ARCH `10G`). Requirements that apply only under a tag carry it after the keyword.
 - Diagrams are Mermaid. Pseudocode is language-neutral and non-executable (charter: no code).
@@ -203,16 +205,22 @@ parameters (§14) and counters (§16) are CSRs in the NET window of IF-18 (addre
 | IF-07 `xpt_svc` | DHCPv4 (UDP 68), DHCPv6 (UDP 546), DNS (UDP, and TCP for TC=1) with `owner = NET` from the internal pool | EN-L3-503 |
 | IF-12 `rng` | DHCP xid, DUID-UUID, DNS ID/port seeds, RFC 7217 secret, IPv4/IPv6 fragment ID keys, flow-label key, ND/ACD jitter | EN-L3-530 |
 | IF-16 `buf` | RX cells arrive from MAC (RX_INGRESS); reassembly holds them; control frames from CTRL pool; `pressure` not consumed by NET | EN-L3-012, EN-L3-106 |
-| IF-17 `tmr` | Neighbor, DAD, RS, MLD/IGMP, reassembly, PMTU aging, ACD, DHCPv4/v6, DNS timers; NET multiplexes per-object deadlines onto at most `L3.TMR_MAX` (proposed 32) IF-17 timers | EN-L3-027 |
+| IF-17 `tmr` | Neighbor, DAD, RS, MLD/IGMP, reassembly, PMTU aging, ACD, DHCPv4/v6, DNS timers; NET multiplexes per-object deadlines onto at most `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` IF-17 timers | EN-L3-027 |
 | IF-18 `cfg` | `L3.*` parameters, counters, static neighbor/route tables | EN-L3-560 |
 | IF-19 `evt` | Exhaustion, DAD/ACD conflicts, protocol violations (EN-IFC-014) | EN-L3-501 |
 | IF-20 `trace` | Transaction taps on IF-03/04/05/06 (no payload) | EN-L3-028 |
 | IF-21 `crp` | Reset and quiesce handshake | EN-L3-029 |
 
-- **EN-L3-027** [MUST] NET MUST NOT require more than `L3.TMR_MAX` concurrently armed IF-17 timers; per-object timers
-  (neighbor entries, reassembly contexts, DNS queries) MUST be kept in NET-internal ordered lists driven by one
-  IF-17 timer per class. Timers longer than the IF-17 `expiry_us` range (u32 us, ~71 min, e.g. DHCP leases, PMTU
-  aging, RA lifetimes) MUST be implemented by re-arming. *Ref:* IFC 01 IF-17; design (OI-L3-16). *Verify:* T + BLK (IF-17 monitor).
+- **EN-L3-027** [MUST] NET MUST NOT require more than `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` concurrently armed IF-17
+  timers (20 at the default `LIF_MAX` = 1; 32 at `LIF_MAX` = 4): 16 device-wide class timers (neighbor list,
+  reassembly list, destination-cache/PMTU aging, DNS, MLD/IGMP, ACD, RS, plus spares) and 4 per LIF (DHCPv4, DHCPv6,
+  DAD, RA/prefix lifetimes). Per-object deadlines (neighbor entries up to `L3.NBR_MAX` = `N_SOCKETS`, reassembly
+  contexts, DNS queries, destination-cache entries up to 2 x `N_SOCKETS`) MUST be kept in NET-internal ordered lists
+  driven by one IF-17 timer per class. `N_TLS_SESSIONS`, `N_INT_CONN` and `N_TW_ENTRIES` do not add NET timers
+  (internal DHCP/DNS use the per-LIF and DNS class timers; TIME-WAIT is XPT). Timers longer than the IF-17
+  `expiry_us` range (u32 us, ~71 min, e.g. DHCP leases, PMTU aging, RA lifetimes) MUST be implemented by re-arming.
+  The shared IF-17 capacity is a Systems Architect issue (OI-L3-16, OI-TCP-04); NET's term in the proposed formula is
+  `L3.TMR_MAX`. *Ref:* IFC 01 IF-17; design (OI-L3-16). *Verify:* T + BLK (IF-17 monitor): under ST-03, concurrent NET-armed timers <= `L3.TMR_MAX`.
 - **EN-L3-028** [MUST] NET MUST emit IF-20 trace records for transactions on the interfaces it owns and MUST NOT
   include payload bytes. *Ref:* IFC 01 EN-IFC-023, EN-IFC-026. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-029** [MUST] On IF-21 `quiesce_req`, NET MUST stop accepting IF-04 `tx` and IF-05/06 ops (completing
@@ -282,9 +290,9 @@ ipv4_rx(m):
   malformed (length < 2 or overrunning IHL). *Ref:* RFC 791 §3.1 "Options"; RFC 1122 §3.2.1.8; RFC 6274 §3.13. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-071** [MUST] Unknown options MUST be ignored silently. *Ref:* RFC 1122 §3.2.1.8. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-072** [MUST] Datagrams carrying Loose or Strict Source Route options addressed to this host MUST be
-  discarded by default (`L3.IPV4_ACCEPT_SRCROUTE` = false). When enabled, L3 MUST NOT forward (EN-L3-001) and MUST
-  pass the recorded route to transport for reversal per RFC 1122. Rationale: RFC 1122 requires hosts to support
-  source route reception; RFC 7126 and RFC 6274 recommend dropping for security. This deviation is listed as OI-L3-12. *Ref:* RFC 1122 §3.2.1.8(c), §4.2.3.8; RFC 7126 §4.3, §4.4; RFC 6274 §3.13.2.3. *Verify:* T (wire-level conformance scenario for the cited clause).
+  discarded (`L3.IPV4_ACCEPT_SRCROUTE` = false and not runtime-enableable in v1). L3 MUST NOT forward them (EN-L3-001).
+  This is an approved deviation from RFC 1122 §3.2.1.8(c), which requires hosts to support source-route reception;
+  RFC 7126 and RFC 6274 recommend dropping for security. *Ref:* RFC 1122 §3.2.1.8(c), §4.2.3.8; RFC 7126 §4.3, §4.4; RFC 6274 §3.13.2.3. *Verify:* T: a datagram with LSRR/SSRR addressed to the device is dropped (reason `SRCROUTE`) and is not delivered to XPT; no ICMP is required.
 - **EN-L3-073** [SHOULD] Record Route and Timestamp options SHOULD be accepted and ignored (no processing as a host
   endpoint). *Ref:* RFC 1122 §3.2.1.8(d),(e); RFC 7126 §4.5, §4.6. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-074** [MUST] Router Alert (option 148) MUST be accepted; L3 sends it only on IGMP messages. *Ref:* RFC 2113; RFC 3376 §4. *Verify:* T (wire-level conformance scenario for the cited clause).
@@ -319,13 +327,18 @@ ipv4_rx(m):
   isolation without touching any reassembly context. *Ref:* RFC 6946 §4; RFC 8200 §4.5. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-105** [MUST] If reassembly is not completed within the timeout, the context MUST be freed; if the first
   fragment (offset 0) had been received, ICMP Time Exceeded code 1 MUST be sent (IPv6) / SHOULD be sent (IPv4),
-  rate-limited. IPv6 timeout is 60 s. IPv4 timeout `L3.REASM_TIMEOUT4` default 30 s, range 5-120 s (RFC 1122
-  recommends 60-120 s; the shorter default is a resource-exhaustion trade-off, OI-L3-12). *Ref:* RFC 8200 §4.5; RFC 1122 §3.3.2; RFC 792 (Time Exceeded code 1); RFC 4963 §4 (ID wrap at high rate). *Verify:* T (wire-level conformance scenario for the cited clause).
+  rate-limited. The IPv6 timeout MUST be 60 s (RFC 8200). The IPv4 timeout `L3.REASM_TIMEOUT4` MUST default to 30 s
+  (range 5-120 s); the shorter-than-RFC-1122-recommendation default is an approved deviation. Memory-pressure eviction
+  of incomplete reassemblies (both families) is EN-L3-111. *Ref:* RFC 8200 §4.5; RFC 1122 §3.3.2; RFC 792 (Time Exceeded code 1); RFC 4963 §4. *Verify:* T: a partial IPv4 datagram is freed at 30 s and a partial IPv6 datagram at 60 s; ICMP Time Exceeded is generated when the first fragment was present, within the rate limit.
 - **EN-L3-106** [MUST] Reassembly resources MUST be bounded by `L3.REASM_CTX_MAX` concurrent contexts (default 8, range
   1-64) and `L3.REASM_BYTES_MAX` total buffered bytes in cells held (default 32 KiB = the ARCH REASM pool quota, range
   8-256 KiB), plus a per-source cap `L3.REASM_CTX_PER_SRC` (default 2). When a new first-seen fragment arrives and a
   bound is reached, NET MUST evict the oldest context (counted as a reassembly failure, drop reason `REASM_EVICT`)
   rather than refuse all new datagrams. *Ref:* RFC 1122 §3.3.2; RFC 4963 §5; ARCH 00 §7.2 (REASM pool). *Verify:* T: open 9 contexts (or exceed 32 KiB), observe eviction of the oldest and the counter; 3 contexts from one source, third rejected.
+- **EN-L3-111** [MUST] Under REASM-pool pressure (occupancy at `L3.REASM_BYTES_MAX`, or a PBM REASM/IF-16 pressure
+  indication) NET MUST evict incomplete reassembly contexts, oldest first, of both IPv4 and IPv6, counted as
+  `REASM_EVICT`, until pressure clears or only the arriving datagram's context remains. A new first-seen fragment that
+  finds a bound already reached is still handled by EN-L3-106. *Ref:* RFC 1122 §3.3.2; RFC 4963 §5; ARCH 00 §7.2, §7.4. *Verify:* T: fill the REASM pool with incomplete IPv4 and IPv6 datagrams, then introduce pressure (or one more fragment burst); oldest contexts of both families are evicted and counted, newer ones retained.
 - **EN-L3-107** [MUST] Fragments with a non-final fragment payload that is not a multiple of 8, or whose offset+length
   exceeds 65535 (IPv4 total) / 65535 payload (IPv6), MUST be discarded; IPv6 additionally sends Parameter Problem
   code 0 per RFC 8200. *Ref:* RFC 791 §3.2; RFC 8200 §4.5. *Verify:* T (wire-level conformance scenario for the cited clause).
@@ -755,7 +768,8 @@ The PMTU estimate lives in the destination cache; transport consumes it (MSS cla
 
 - **EN-L3-320** [MUST] L3 MUST implement classical PMTUD for IPv4 and IPv6: on a valid Packet Too Big / Frag Needed
   (code 4) message, the destination-cache PMTU MUST be reduced to the reported MTU (never increased by an ICMP),
-  floored at `L3.PMTU_MIN4` (default 576; RFC 1191 suggests 68 minimum, see EN-L3-322) and 1280 (IPv6). *Ref:* RFC 1191 §3, §6.1; RFC 8201 §4, §5. *Verify:* T (wire-level conformance scenario for the cited clause).
+  floored at `L3.PMTU_MIN4` = 576 (IPv4; approved deviation from RFC 1191's 68-byte minimum, EN-L3-322) and
+  `L3.PMTU_MIN6` = 1280 (IPv6, RFC 8200). *Ref:* RFC 1191 §3, §6.1; RFC 8201 §4, §5; RFC 8200 §5. *Verify:* T: a PTB reporting 200 sets IPv4 PMTU to 576 and IPv6 PMTU to 1280; a PTB reporting 1400 reduces a 1500 PMTU to 1400.
 - **EN-L3-321** [MUST] An ICMPv4 Frag Needed with Next-Hop MTU = 0 MUST be handled using the RFC 1191 plateau table
   (next lower plateau below the quoted Total Length). *Ref:* RFC 1191 §5, §7. *Verify:* T (wire-level conformance scenario for the cited clause).
 - **EN-L3-322** [MUST] PTB messages MUST be validated before use: quoted source is ours, quoted flow matches an
@@ -947,8 +961,8 @@ dns_accept(q, pkt, from):
 
 ## 14. Resource limits and exhaustion behavior
 
-Defaults derive from the ARCH build parameters (`N_SOCKETS` default 64, `N_INT_CONN` default 8) and the ARCH 00 §7.2
-pool quotas (REASM 32 KiB, CTRL 96 KiB). Every parameter is readable via IF-18; "build" parameters size tables,
+Defaults derive from the ARCH build parameters (`N_SOCKETS` default 8, `N_INT_CONN` default 8; OI-L3-21) and the ARCH 00 §7.6
+pool quotas (REASM 32 KiB, CTRL 96 KiB; those floors do not shrink with `N_SOCKETS`). Every parameter is readable via IF-18; "build" parameters size tables,
 "runtime" ones may be lowered at runtime through IF-06/IF-18.
 
 | Parameter | Default | Kind | Exhaustion behavior | Req |
@@ -967,7 +981,7 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB). Every parameter is readable via IF-18; 
 | `L3.DNS_CACHE_MAX` | 32 | build | LRU | EN-L3-456 |
 | `L3.DNS_INFLIGHT_MAX` / `DNS_QUEUE_MAX` | 4 / 8 | build | queue / ST_BUSY | EN-L3-461 |
 | Internal connections | `N_INT_CONN` = 8 (2 per LIF DHCP + 4 DNS UDP + 1 DNS TCP, + 1 spare) | build | reserved from CTRL; never exhausted by host; if DNS TCP busy, TC answer returned as `ST_PROTO` | EN-L3-503 |
-| `L3.TMR_MAX` | 32 IF-17 timers | build | cannot exhaust by construction | EN-L3-027 |
+| `L3.TMR_MAX` | 16 + 4 x `L3.LIF_MAX` (= 20 at default) | build | cannot exhaust by construction | EN-L3-027 |
 | `L3.IPV4_MDL_S` | 120 s | runtime | - | EN-L3-062 |
 
 - **EN-L3-500** [MUST] Every NET table and queue MUST be bounded by a parameter in §14, and NET MUST NOT allocate memory
@@ -997,7 +1011,7 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB). Every parameter is readable via IF-18; 
 - **EN-L3-535** [SHOULD] Neighbor-entry creation for INCOMPLETE state SHOULD be rate-limited
   (`L3.NBR_NEW_RATE`, default 50/s) to mitigate off-link scanning of large IPv6 subnets. *Ref:* RFC 6583 §6.2. *Verify:* T (wire-level conformance scenario for the cited clause).
 - Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (no SEND/RFC 3971 support),
-  rogue DHCP/RA servers, DNS spoofing by on-path attackers (no DNSSEC validation, no DoT/DoH; OI-L3-06), and ICMP
+  rogue DHCP/RA servers, DNS spoofing by on-path attackers (DNSSEC validation and DNS-over-TLS are out of v1 and reserved for future work, OI-L3-06), and ICMP
   attacks against transport (mitigated in spec/21 via RFC 5927 checks). These are reported to the Security Engineer
   via OI-L3-07.
 
@@ -1067,7 +1081,7 @@ pool quotas (REASM 32 KiB, CTRL 96 KiB). Every parameter is readable via IF-18; 
 
 ## 17. RFC traceability matrix
 
-Generated from the *Ref:* fields of every requirement in this file (185 requirements: 169 MUST, 12 SHOULD, 4 MAY,
+Generated from the *Ref:* fields of every requirement in this file (186 requirements: 170 MUST, 12 SHOULD, 4 MAY,
 0 DELETED). Requirement numbers are shown without the `EN-L3-` prefix. RFCs cited only informatively in
 prose (not in a *Ref:*) are not listed.
 
@@ -1080,7 +1094,7 @@ prose (not in a *Ref:*) are not listed.
 | RFC 1034 | 450 |
 | RFC 1035 | 450, 453, 455, 456, 533 |
 | RFC 1112 | 004, 066, 152, 154, 195 |
-| RFC 1122 | 001, 003, 010, 011, 020, 007, 008, 009, 021, 050, 051, 052, 053, 054, 055, 061, 064, 065, 066, 070, 071, 072, 073, 075, 100, 105, 106, 152, 180, 182, 183, 185, 187, 192, 195, 280, 340, 341, 342, 351, 352, 300, 301, 302, 303, 304, 306, 330, 387, 390, 502, 534, 564 |
+| RFC 1122 | 001, 003, 010, 011, 020, 007, 008, 009, 021, 050, 051, 052, 053, 054, 055, 061, 064, 065, 066, 070, 071, 072, 073, 075, 100, 105, 106, 111, 152, 180, 182, 183, 185, 187, 192, 195, 280, 340, 341, 342, 351, 352, 300, 301, 302, 303, 304, 306, 330, 387, 390, 502, 534, 564 |
 | RFC 1123 | 453, 455 |
 | RFC 1191 | 006, 063, 350, 320, 321, 322, 323, 324 |
 | RFC 1535 | 459 |
@@ -1123,7 +1137,7 @@ prose (not in a *Ref:*) are not listed.
 | RFC 4862 | 005, 022, 026, 151, 226, 270, 271, 273, 274, 275, 276, 277 |
 | RFC 4884 | 307, 308 |
 | RFC 4943 | 344 |
-| RFC 4963 | 067, 105, 106 |
+| RFC 4963 | 067, 105, 106, 111 |
 | RFC 5095 | 133 |
 | RFC 5227 | 022, 026, 055, 190, 191, 192, 193, 194, 285, 286, 287 |
 | RFC 5452 | 382, 451, 452, 461, 462, 530 |
@@ -1163,7 +1177,7 @@ prose (not in a *Ref:*) are not listed.
 | RFC 8064 | 143 |
 | RFC 8085 | 020, 063 |
 | RFC 8106 | 226, 229, 459 |
-| RFC 8200 | 001, 006, 100, 101, 102, 103, 104, 105, 107, 109, 110, 130, 131, 132, 133, 134, 140, 315, 533 |
+| RFC 8200 | 001, 006, 100, 101, 102, 103, 104, 105, 107, 109, 110, 130, 131, 132, 133, 134, 140, 315, 320, 533 |
 | RFC 8201 | 006, 350, 320, 322, 323, 324 |
 | RFC 8305 | 361, 458 |
 | RFC 8415 | 005, 420, 421, 422, 423, 424, 425 |
@@ -1186,23 +1200,24 @@ prose (not in a *Ref:*) are not listed.
 
 | ID | Issue | Current assumption in this draft | Needs |
 |---|---|---|---|
-| OI-L3-01 | Memory budget for NET pools and tables. | Answered by ARCH 00 §7.2/§7.6 (OI-ARCH-22): REASM pool 32 KiB (`L3.REASM_BYTES_MAX`), internal connections from CTRL (96 KiB). Table SRAM sizes (neighbor, route, destination cache, DNS cache) still unbudgeted. | Hardware Engineer (MEM 13) to confirm table SRAM |
+| OI-L3-01 | Memory budget for NET pools and tables, now at `N_SOCKETS` = 8. | REASM pool stays 32 KiB and CTRL stays 96 KiB (floors; `N_INT_CONN` unchanged). Neighbor table `L3.NBR_MAX` = `N_SOCKETS` = 8 and destination cache 2 x `N_SOCKETS` = 16 are tight (default gateway plus a handful of peers). Table SRAM still unbudgeted. Overall packet memory pending ARCH §7.6 (OI-L3-21). | Hardware Engineer (MEM 13) to confirm table SRAM; Systems Architect on `NBR_MAX` floor |
 | OI-L3-02 | Residual mismatches with IFC 01 v0.5: (a) IF-04 owner-range codes 128-131, `TxStatus`, `IcmpInd` and the `ctrl_class` flag bit are defined here (§3.2) and should be reflected in the IFC entry; (b) IF-05 `resolve` here also accepts literals and returns RFC 6724-sorted addresses (replaces the former `l3_sort_destinations`); (c) IF-06 has no generic parameter get/set op, so `L3.*` parameters are IF-18 CSRs; (d) ARCH 00 §5.4 still names UDP `dgram_tx`/`dgram_rx` (push) while IF-07 has `udp_sendto`/`udp_recvfrom` (pull); (e) IF-05 `cancel` takes a `JobTag` but `resolve` returns none. | As written in §3. | Systems Architect |
 | OI-L3-03 | CSR/mailbox encoding of `L3.*` parameters, counters, snapshots (EN-L3-560, 563, 565) and IF-06 payloads. | REG/MGT encode; NET defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
 | OI-L3-04 | Checksum offload split MAC vs NET. | Adopt IFC OI-IFC-09 default: RX buffer starts at L2 header (`l3_offset`); MAC reports IPv4/L4 checksum status; NET/XPT compute when status is "none"; MAC inserts checksums on TX when `csum_offload` set. | Hardware Engineer (MAC 11) confirm |
 | OI-L3-05 | Device-wide drop-reason enumeration and IF-19 event-code space (§16.1, §16.2 are NET-local proposals 0x01-0x16 and 0x2001-0x2008). | NET codes as tabled, to be mapped into MGT's space. | Host Software Interface Engineer (MGT); Verification Engineer (DFT-08) |
-| OI-L3-06 | DNS privacy/integrity: no DNSSEC validation, no DNS-over-TLS (RFC 7858) although a TLS engine exists on-device. | Plain DNS with RFC 5452 hardening. | Project Lead / Scott; Security Engineer |
+| OI-L3-06 | CLOSED (Project Lead, 2026-12-04): DNS-over-TLS (RFC 7858) and DNSSEC validation are out of v1 and reserved for future work. v1 stays plain DNS with RFC 5452 hardening (EN-L3-460). | Closed; reserved for a future version. | — |
 | OI-L3-07 | Residual network-layer threats (on-link ARP/ND spoofing, rogue RA/DHCP, DNS spoofing) need T-IDs in the SEC threat model (VER OI-VER-15). | Listed in §15. | Security Engineer |
 | OI-L3-08 | Persistence of DHCP lease (INIT-REBOOT), DUID and RFC 7217 secret across reboot; NET has no NVM access (ARCH §9 item 4). | Volatile unless MGT persists via IF-24 and restores via IF-06. | Host Software Interface Engineer (MGT); Security Engineer (secret storage) |
 | OI-L3-09 | IPsec (AH/ESP) not supported; ESP/AH answered with Parameter Problem. | Out of v1. | Project Lead |
 | OI-L3-10 | mDNS/DNS-SD (RFC 6762/6763) for zero-config embedded discovery. | Out of v1. | Project Lead / Scott |
 | OI-L3-11 | IPv4 link-local autoconfiguration (RFC 3927) when DHCPv4 fails. | Not supported. | Project Lead |
-| OI-L3-12 | RFC deviations needing approval: (a) source-routed datagrams dropped by default (EN-L3-072, RFC 1122 requires reception; RFC 7126 recommends drop); (b) IPv4 reassembly timeout default 30 s (EN-L3-105, RFC 1122 recommends 60-120 s); (c) IPv4 PMTU floor 576 instead of 68 (EN-L3-320/322), relying on PLPMTUD below that. | As written. | Project Lead |
+| OI-L3-12 | CLOSED (Project Lead, 2026-12-04): (a) source-routed datagrams dropped, not runtime-enableable in v1 (EN-L3-072); (b) IPv4 reassembly timeout 30 s, IPv6 60 s (RFC 8200), both with memory-pressure eviction (EN-L3-105, EN-L3-111); (c) PMTU floor 576 (IPv4) and 1280 (IPv6) (EN-L3-320). | Closed. | — |
 | OI-L3-13 | Setting IPv4 options / IPv6 extension headers from sockets. | Not exposed (EN-L3-075, 136). | Host Software Interface Engineer (API/SCE) |
 | OI-L3-14 | Optimistic DAD (RFC 4429) to cut boot-to-usable latency by ~1 s. | Not used (EN-L3-273). | Project Lead |
 | OI-L3-15 | DHCPv6 Reconfigure with Reconfigure Key authentication. | Ignored (EN-L3-425). | Project Lead |
-| OI-L3-16 | IF-17 `tmr` limits: `expiry_us` is u32 (~71.6 min), so long timers re-arm (EN-L3-027); NET 32 + XPT 220 = 252 of the 4 x `N_SOCKETS` = 256 timers, leaving 4 for TLS/SCE/MGT. | Re-arm; capacity as computed. | Hardware Engineer (PLT); Systems Architect |
+| OI-L3-16 | IF-17 `tmr` limits, kept open for the Systems Architect. `expiry_us` is u32 (~71.6 min), so long timers re-arm (EN-L3-027). NET's budget is now `L3.TMR_MAX` = 16 + 4 x `L3.LIF_MAX` (20 at the default). Combined with XPT (52 at N=8) this already exceeds 4 x `N_SOCKETS` = 32. Proposed shared capacity: `IF17.CAPACITY >= XPT.TMR_MAX + L3.TMR_MAX + (2 x N_TLS_SESSIONS + 4) + 8` = 92 at the v0.4 defaults (OI-TCP-04). | Formulas in EN-L3-027 / EN-TCP-420. | Systems Architect; Hardware Engineer (PLT) |
 | OI-L3-17 | Feature-tag spelling: the charter requires `FEAT_<NAME>`; ARCH 00 §2 lists `JUMBO`, `10G`, `TFO`. This file writes `FEAT_JUMBO`/`FEAT_10G` meaning the ARCH tags. | Same tags, charter spelling. | Systems Architect |
-| OI-L3-18 | Multiple LIFs (VLANs): `L3.LIF_MAX` > 1 needs MAC VLAN filtering per LIF and a LIF index on IF-03. | Baseline 1 LIF. | Hardware Engineer (MAC 11); Systems Architect |
+| OI-L3-18 | Multiple LIFs (VLANs): `L3.LIF_MAX` > 1 needs MAC VLAN filtering per LIF and a LIF index on IF-03. `L3.TMR_MAX` and `N_INT_CONN` grow with LIF count. | Baseline 1 LIF. | Hardware Engineer (MAC 11); Systems Architect |
 | OI-L3-19 | Trusted wall-clock time: on-device SNTP/NTS client in NET (IFC OI-IFC-10, TLS OI-TLS-05). | Not specified; NET can host an SNTP client over IF-07 (internal connection) if chosen. | Project Lead / Scott |
 | OI-L3-20 | IF-04 `route_query` latency target (<= 1 us) and RTL neighbor/destination lookup structure (EN-L3-021). | Target as stated. | Hardware Engineer |
+| OI-L3-21 | Reconciliation of this draft's `N_SOCKETS` = 8 / `N_TLS_SESSIONS` = 4 defaults with ARCH 00 §7.5/§7.6, which still publish 64 / 32 (range 16-1024) and `PKT_MEM_SIZE` = 4 MiB. This draft keeps REASM 32 KiB and CTRL 96 KiB as floors. See also OI-TCP-20. | Defaults as written; range 16-1024 currently excludes 8. | Systems Architect (update ARCH §7.5/§7.6 and the published range) |
