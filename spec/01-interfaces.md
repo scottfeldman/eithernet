@@ -1,11 +1,17 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.12.2 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.13.1 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_L2PT`, `FEAT_EEE`, and the rest; `FEAT_TLS12` is deleted). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04 20:12 PT (America/Los_Angeles).
+Last updated 2026-12-04 20:28 PT (America/Los_Angeles). Sibling state matches ARCH v0.13.
+
+v0.13 (2026-12-04): Adopt REG 40 v0.6 Table 4.7 indices r=6, 26, 39, 51-55 (no longer requested). HOSTFWD_FAIL 0x1018 also covers a full host ring and exhausted IF-30 `to_host` credits (`MAC_TOHOST_MAX`); mapping to a host-path summary counter is OI-IFC-36. Common types: `BufRef`, `LaiTxDone`/`TxDone` (64-bit timestamp), `want_ts` on `LaiTx`, `LinkEvt`, `LinkCfg`, `FilterEntry`, `SteerEntry`, `SteerPolicy`, `SteerAction`. IF-16 IDL version 0.2. PSW and the link module named in Section 1. EN-IFC-033 folds `policy_set` SHARED statuses and SHARED miss-action DROP. Feature-gated requirements use `- **EN-X-NNN** [LEVEL] [FEAT_X] text` (CR-48). No ID reused.
+
+v0.12.2 (2026-12-04 20:12 PT): NET range 0x1001-0x1019; assigned 0x1017 `FRAG_ORPHAN`, 0x1018 `HOSTFWD_FAIL`, 0x1019 `L2_MISROUTE`. IF-30 `to_host` carries physical copies of original fragments, not reassembled datagrams.
+
+v0.12.1 (2026-12-04 20:07 PT): SHARED miss action is DROP; 0x1203 reserved for rejected early data and stays 0 in v1.
 
 v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
 urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
@@ -35,8 +41,9 @@ not a programming language. Keywords per RFC 2119 / RFC 8174; every MUST carries
 
 IFC defines (a) the conventions every internal interface MUST follow and (b) the catalog of **every** internal
 block-to-block interface, with owner, endpoints, direction, transaction types, flow control and error signalling.
-Block names (PHY, MAC, HIF, PBM, PLT, NET, XPT, TLS, CRY, KEY, BOOT, SCE, REG, MGT) are defined in ARCH Section 3.2.
-External interfaces (X-01..X-07) are listed in ARCH Section 3.3 and are not repeated here.
+Block names (PHY, MAC, HIF, PBM, PLT, NET, XPT, TLS, CRY, KEY, BOOT, SCE, REG, MGT, PSW) are defined in ARCH Section 3.2.
+The link module (MAC + on-die xMII adapter + external PHY) sits behind IF-29 and owns IF-01 and IF-02 together with PHY.
+External interfaces (X-01..X-08) are listed in ARCH Section 3.3 and are not repeated here.
 
 - **EN-IFC-001** [MUST] A block MUST NOT exchange information with another block except through an interface in Section 4.
 Shared memory (PBM buffers, IPC mailboxes) is permitted only as the payload carrier of a catalogued interface.
@@ -72,7 +79,7 @@ Every interface is a set of **channels**. Each channel carries one transaction k
 | Constants/enums | UPPER_SNAKE | `ST_NO_BUF` |
 | RTL signals | `<ifname>_<channel>_<signal>` | `mac_net_rx_valid` |
 | Block IDs | 3-4 uppercase letters, as in ARCH 3.2 | `XPT` |
-| Requirement IDs in a module about an interface | `EN-<MODULE>-NNN` of the owning module, with the interface ID cited | `EN-MAC-031 (IF-30)` |
+| Requirement IDs in a module about an interface | `EN-<MODULE>-NNN` of the owning module, with the interface ID cited | `EN-MAC-NNN (IF-30)` |
 
 ### 3.2 Ownership
 
@@ -168,6 +175,59 @@ type BufChain struct {
 
 type IpAddr struct { u8 family; u8 rsvd[3]; opaque<16> addr; }   // family 4 or 6
 type Endpoint struct { IpAddr ip; u16 port; u16 scope_id; }
+
+// Buffer reference used on the packet path (MAC 11 Section 12; 12 B). Distinct from BufChain (device stack).
+type BufRef struct {
+  BufHandle head;   // first cell
+  u16       len;    // valid bytes (DA to last payload byte unless a channel comment says otherwise)
+  u8        offset; // first valid byte in head cell
+  bits<8>   flags;
+}
+
+type SteerAction enum u2 { TO_DEVICE = 0, TO_HOST = 1, DUP_BOTH = 2, DROP = 3 }
+
+type FilterEntry struct { u8 lif; u8 kind /*0 UC, 1 MC, 2 BCAST_EN, 3 ALLMULTI*/; u8 mac[6]; }  // MAC 11 / IF-01, IF-30
+
+type SteerEntry struct {   // MAC 11 Section 12.3; N_STEER default 32, minimum 16
+  u8  dst_mac[6]; bits<1> dst_mac_v;
+  bits<12> vid; bits<1> vid_v;          // untagged frames match vid = 0 when valid
+  u16 ethertype; bits<1> ethertype_v;
+  bits<1> ip_ver; bits<1> ip_ver_v;     // 0 = IPv4, 1 = IPv6
+  u8  ip_proto; bits<1> ip_proto_v;
+  opaque<16> dst_ip; bits<1> dst_ip_v; u8 prefix_len;  // IPv4 uses bits [31:0]
+  u16 dst_port_lo; u16 dst_port_hi; bits<1> port_v;    // exact when lo = hi
+  u8  icmp_type; bits<1> icmp_type_v;
+  u8  priority;                         // lower value wins; ties broken by lower index
+  SteerAction action;
+  u8  queue;                            // host RX queue for TO_HOST / DUP_BOTH; 0xFF = RSS when FEAT_RSS, else default
+  bits<1> enable;
+}
+
+type SteerPolicy struct {
+  u8  mode;            // 0 SEPARATE, 1 SHARED
+  u8  mac_host[6];
+  bits<8> allowances;  // ALLOW_HOST_TO_DEV, ALLOW_DEV_TO_HOST, ALLOW_DEV_IP, ...
+  u16 ethertype_deny_default; // programmed deny list; default includes 0x8808 and 0x8809
+  bool promiscuous;
+  u8  w_stack; u8 w_host;   // 1-15 (EN-SEC-220)
+  u8  bcast_policy;         // BOTH, DEV_ONLY, HOST_ONLY
+  SteerAction miss_act;     // SHARED: only DROP is accepted (EN-SEC-240, EN-IFC-033)
+}
+
+type LinkEvt enum u8 {
+  UP = 0, DOWN = 1, SPEED_DUPLEX = 2, MTU_CHANGE = 3,
+  ASSOCIATED = 4, DISASSOCIATED = 5, ROAM_START = 6, ROAM_DONE = 7, SIGNAL = 8
+}
+
+type LinkCfg struct {
+  bool enable;
+  u16  mtu;
+  bits<8> flags; // bit0 promiscuous; unicast address list and multicast filter are carried with the op as owner-defined payload
+}
+
+// Completion events. timestamp is the 64-bit xMII-boundary capture from IF-17 when the request set want_ts (else 0) (EN-ARCH-045).
+type TxDone    struct { u32 cookie; u8 status; u8 txq; u16 rsvd; u64 timestamp; }          // IF-30
+type LaiTxDone struct { u32 cookie; u8 status; u8 link_id; u16 rsvd; u64 timestamp; }      // IF-29
 ```
 
 - **EN-IFC-007** [MUST] Handles MUST carry a generation field; a block receiving a handle whose generation does not match the
@@ -304,7 +364,7 @@ Assigned values not already tabled in their owner files: 0x1201 `TLS_REC_AFTER_F
 0x1202 `TLS_REC_CLOSED` (record for a closed or freed session), 0x1203 `TLS_EARLY_DATA_REJECTED` (reserved; always 0 in
 v1 because 0-RTT is not implemented, TLS EN-TLS-070/226); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048); 0x1017 `FRAG_ORPHAN` (fragment held for a
 reassembly that never completed or whose flow could not be decided), 0x1018 `HOSTFWD_FAIL` (host copy of fragments could not be
-queued on IF-30 `to_host`), 0x1019 `L2_MISROUTE` (frame reached NET that steering should have sent elsewhere) (L3 20 v0.7,
+queued on IF-30 `to_host`; also a full host ring, or exhausted IF-30 `to_host` credits `MAC_TOHOST_MAX` — Protocol Stack Engineer, 2026-12-04 20:15 PT), 0x1019 `L2_MISROUTE` (frame reached NET that steering should have sent elsewhere) (L3 20 v0.7,
 added in IFC v0.12.2).
 
 **Mapping of existing local codes.** Hardware codes keep their values (they already use this format), except the MAC 11
@@ -312,9 +372,10 @@ packet-path codes, which move from block 0x02 to block 0x06 with the same low by
 0x02A1-0x02A9 become 0x06A1-0x06A9 (`PKT_RX_*`, `PKT_TX_*` names kept). NET local code `n` becomes 0x1000 + `n` (for example
 `REASM_EVICT` 0x0B becomes 0x100B); XPT local code `n` becomes 0x1100 + `n` (for example `NOBUF` 0x0E becomes 0x110E).
 
-**REG summary counters.** REG (40) Table 4.7 `DROP_CNT[r]` stays as the host-visible summary. Each `r` is the sum of the
-`DropCode`s below; per-code counters stay in each block's CSR window (MEM EN-MEM-380). New `r` values marked * are requested from
-REG.
+**REG summary counters.** REG (40) v0.6 Table 4.7 `DROP_CNT[r]` is the host-visible summary. Each `r` is the sum of the
+`DropCode`s below; per-code counters stay in each block's CSR window (MEM EN-MEM-380). REG v0.6 assigned r=6, 26, 39 and 51-55
+(the rows IFC previously marked as requested). Those asterisks are withdrawn. REG v0.6 lists NET_NOBUF (r=26) as 0x1013 and
+0x1014 only, so 0x1018 `HOSTFWD_FAIL` is not yet in any summary row; OI-IFC-36 proposes a host-path counter for it.
 
 | REG `r` | Name | `DropCode`s summed |
 |---|---|---|
@@ -323,7 +384,7 @@ REG.
 | 3 | MAC_FILTER | 0x0205, 0x0206, 0x020B |
 | 4 | MAC_NOBUF | 0x0207, 0x0208, 0x0209 |
 | 5 | MAC_PHY_ERR | 0x0204, 0x020A, 0x0102, 0x0106 |
-| 6* | MAC_TX | 0x0281-0x0286, 0x0104 |
+| 6 | MAC_TX | 0x0281-0x0286, 0x0104 |
 | 16 | NET_HDR | 0x1001, 0x1006, 0x1007, 0x1015 |
 | 17 | NET_CSUM | 0x1002 |
 | 18 | NET_NOT_LOCAL | 0x1003 |
@@ -334,7 +395,7 @@ REG.
 | 23 | NET_NEIGH_HOLDQ | 0x100E, 0x100F |
 | 24 | NET_ICMP_RATELIMIT | 0x1011 |
 | 25 | NET_POLICY | 0x1004, 0x1008, 0x100D, 0x1012, 0x1016, 0x1019 |
-| 26* | NET_NOBUF | 0x1013, 0x1014, 0x1018 |
+| 26 | NET_NOBUF | 0x1013, 0x1014 (0x1018 is not in this row in REG v0.6; OI-IFC-36) |
 | 32 | XPT_OOW | 0x1103-0x1108, 0x1114 |
 | 33 | XPT_CSUM | 0x1101 |
 | 34 | XPT_NO_CONN | 0x1102, 0x1113 |
@@ -342,16 +403,16 @@ REG.
 | 36 | XPT_BAD_SEG | 0x1109, 0x110F, 0x1112 |
 | 37 | XPT_UDP_NO_SOCKET | 0x1110 |
 | 38 | XPT_UDP_NO_CREDIT | 0x1111 |
-| 39* | XPT_NOBUF | 0x110D, 0x110E |
+| 39 | XPT_NOBUF | 0x110D, 0x110E |
 | 44 | TLS_DISCARD | 0x1201, 0x1202, 0x1203 |
 | 48 | HIF_DMA | 0x0308 |
 | 49 | PBM_POISON | 0x0402, 0x0283 |
 | 50 | SCE_EVENT | 0x1301 |
-| 51* | HIF_HOST_ERR | 0x0301-0x0307 |
-| 52* | PKT_RX_DROP | 0x0601-0x0604, 0x0309, 0x030B |
-| 53* | PKT_TX_SPOOF | 0x06A1-0x06A7 |
-| 54* | PKT_TX_BAD | 0x06A8, 0x06A9, 0x030A |
-| 55* | PBM_PLT | 0x0403, 0x0404, 0x0501 |
+| 51 | HIF_HOST_ERR | 0x0301-0x0307 |
+| 52 | PKT_RX_DROP | 0x0601-0x0604, 0x0309, 0x030B (0x1018 proposed, OI-IFC-36) |
+| 53 | PKT_TX_SPOOF | 0x06A1-0x06A7 |
+| 54 | PKT_TX_BAD | 0x06A8, 0x06A9, 0x030A |
+| 55 | PBM_PLT | 0x0403, 0x0404, 0x0501 |
 
 PHY codes 0x0101, 0x0103, 0x0105, 0x0107 and 0x0108 mark a frame with /E/; the MAC then drops it as 0x0204, so in the summary
 they are sub-causes and are not counted again. 0x0401 `PBM_NO_BUF` is an allocation refusal, not a drop: the caller counts its own drop (for example 0x0207, 0x1013, 0x110E).
@@ -829,7 +890,7 @@ interface mgt_cmd version 0.1 {
 #### IF-16 buf - packet buffer service
 - Owner: PBM (spec/13-platform.md). Consumers: MAC, PSW, HIF, NET, XPT, TLS, CRY, SCE, MGT.
 ```
-interface buf version 0.1 {
+interface buf version 0.2 {
   op alloc(in Pool p, in u32 len) -> (Status st, out BufChain b) ctx any;     // Pool: CTRL=0|RX_INGRESS=1|TX=2|SOCK=3|TLS_REC=4|REASM=5|PKT_RX=6|PKT_TX=7 (ARCH 7.2)
                                                                                // ST_NO_BUF if pool below reserve
   op ref  (in BufHandle h) -> (Status st) ctx any;
@@ -843,8 +904,8 @@ interface buf version 0.1 {
 - Flow control: per-port arbitration with guaranteed bandwidth for MAC RX and TX; pools with reserves (ARCH 7.2).
 - Observability: per-owner and per-pool occupancy counters and buffer snapshots via IF-18 (ARCH EN-ARCH-012); SOCK
   reservations per socket (ARCH EN-ARCH-019) are requested by XPT with an `alloc`-time quota handle. Those counters
-  and snapshots are non-security diagnostics: they MUST be available in every lifecycle state through MGT and MUST
-  NOT be gated by test mode, provided they do not expose key material or TLS plaintext (EN-ARCH-021).
+  and snapshots are non-security diagnostics: they are available in every lifecycle state through MGT and are not
+  gated by test mode, provided they do not expose key material or TLS plaintext (EN-ARCH-021).
 - Errors: `ST_NO_BUF`, `ST_NOT_FOUND` (stale handle), `ST_POISON` (uncorrectable ECC; buffer marked err), `ST_PERM` (pool
   access-control violation; also reported on IF-19).
 - **EN-IFC-034** [MUST] PBM MUST enforce a per-requester pool access list in hardware: host-path requesters (HIF packet-queue
@@ -873,7 +934,7 @@ interface tmr version 0.2 {
 - Resolution is owner-defined (baseline 10 us granularity for TCP). Capacity is the derived `TMR_CAP` (EN-IFC-030), the sum of per-consumer budgets
   published in ARCH Section 7.5 (EN-ARCH-023): XPT `3 x (N_SOCKETS + N_INT_CONN) + 4` (TCP EN-TCP-420), NET `L3.TMR_MAX` = `16 + 4 x L3.LIF_MAX` (L3 EN-L3-027),
   TLS `2 x N_TLS_SESSIONS + 4` (0 when `N_TLS_SESSIONS` = 0), SCE 4, MGT 8, LNK `2 x N_LINKS`, plus 4 slack. At the defaults (8/4) this is 102 timers; at 64/32 it is 326;
-  at the range maximum 1024/256 it is 3,654. PLT implements the value rounded up to 16 (112 at 8/4, 336 at 64/32; MEM 13), which meets the >= requirement. Consumers multiplex per-object deadlines onto their budget (an expiry-ordered list behind one timer is the
+  at 1024/256 it is 3,654 and at the range maximum 1024/1024 (`N_TLS_SESSIONS` = `N_SOCKETS`) it is 5,190. PLT implements the value rounded up to 16 (112 at 8/4, 336 at 64/32; MEM 13), which meets the >= requirement. Consumers multiplex per-object deadlines onto their budget (an expiry-ordered list behind one timer is the
   intended technique); `expiry_us` is `u32`, so deadlines beyond about 71.6 minutes re-arm.
 - Scale bound 1000x: a 60 s TIME-WAIT becomes 60 ms of wall-clock, which is enough for soak-style protocol tests without
   an unbounded time base (Architect default). `utc_now` is not warped unless MGT also advances wall clock; certificate
@@ -983,7 +1044,7 @@ interface l2pt version 0.2 {
 - Flow control: RX - when HIF has no posted host buffer or PKT_RX is exhausted, PSW drops and counts (ARCH 7.4); it never
   back-pressures the link or the device path, and never pauses unless `MAC_FC_CFG.PKT_PAUSE` = 1. TX - per-queue credits.
 - Errors: `PktTxDone.status` and `drop_code` (egress filter and descriptor reasons, MAC 11 Section 12.7); RX status bits.
-- **EN-IFC-031** [MUST] IF-25 MUST behave identically over PCIe and SPI/QSPI (`FEAT_PKT_SPI`) apart from queue counts and
+- **EN-IFC-031** [MUST] [FEAT_PKT_SPI] IF-25 MUST behave identically over PCIe and SPI/QSPI (`FEAT_PKT_SPI`) apart from queue counts and
   moderation parameters, as EN-IFC-028 requires for IF-13. *Ref:* ARCH EN-ARCH-015, EN-ARCH-030. *Verify:* BLK (same IF-25 sequences on both HIF front-ends).
 
 #### IF-28 sec_ctl - security control signals
@@ -1015,7 +1076,7 @@ interface lai version 0.1 {
   op ps_hint  (in u8 link_id, in u8 hint) -> (Status st);                         // TRAFFIC_PENDING, IDLE
   op sec_bind (in u8 link_id, in KeyHandle k, in u8 role) -> (Status st);          // FEAT_WIFI only; key bytes via IF-32, never here
   type LaiRx struct { u8 link_id; BufChain frame /*Ethernet II from DA, no FCS*/; u16 vlan_tci; u8 dst_class; bits<8> status /*fcs_ok, vlan_present, l3_csum[2], l4_csum[2]*/; u8 l3_offset; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }
-  type LaiTx struct { u8 link_id; BufChain frame; u16 vlan_tci; bits<8> flags /*vlan_ins, want_done, csum_offload*/; u8 class; u32 cookie; }
+  type LaiTx struct { u8 link_id; BufChain frame; u16 vlan_tci; bits<8> flags /*bit0 vlan_ins, bit1 want_done, [3:2] csum_offload, bit4 want_ts (EN-ARCH-045)*/; u8 class; u32 cookie; }
   type LinkCaps struct { u8 link_type /*0 Ethernet, 1 IEEE 802.11*/; u32 speeds; u16 max_mtu; u8 n_ucast_addr; u16 mcast_filter;
                          bits<32> flags /*vlan, rx_csum, tx_csum, eee, pfc, ps modes, assoc*/; bits<32> sec_suites; }
 }
@@ -1044,7 +1105,7 @@ interface pkt_net version 0.1 {
   type RxFrameDesc struct { BufChain data; u16 len; u16 vlan_tci; u8 link_id; u8 lif; u16 ethertype; u8 dst_class; // UNICAST_OURS|BCAST|MCAST|OTHER
                             u8 src_mac[6]; bits<8> status; u8 l3_offset; u64 timestamp /*xMII-boundary hook, EN-ARCH-045*/; }
   type TxFrameDesc struct { BufChain data; u16 len; u8 link_id; u8 lif; u8 dst_mac[6]; u16 ethertype; u8 pcp;
-                            bits<8> flags; u8 txq; u32 cookie; }
+                            bits<8> flags /*bit0 vlan_ins, bit1 want_done, bit4 want_ts (EN-ARCH-045)*/; u8 txq; u32 cookie; }
   type HostDeliverDesc struct { BufRef data; u8 link_id; u8 lif; u16 vlan_tci; u8 src_mac[6]; u8 dst_mac[6]; u16 ethertype; u8 queue_hint; }
 }
 ```
@@ -1054,7 +1115,7 @@ interface pkt_net version 0.1 {
 #### IF-31 steer - steering, identity and arbitration configuration
 - Owner: PSW (Hardware Engineer, MAC 11 Section 12; OI-ARCH-29 resolved). Writers: NET (device addresses, multicast, internal-client flows), XPT (device endpoint
   flows in SHARED mode, only when `FEAT_SHARED_MAC` is built and enabled), MGT (policy, `L2_ADMIN` only: mode, `MAC_host`, allowance flags, ethertype deny list, promiscuous,
-  weights, host port bindings from the host driver). A `policy_set` that selects SHARED MUST return `ST_UNSUPP` if the tag is off, `ST_PERM` if `L2_LOCK` is set, and `ST_BUSY` if the link is up.
+  weights, host port bindings from the host driver). `policy_set` SHARED and miss-action statuses are EN-IFC-033.
 - Binding: CSR (MAC 11 `MAC_STEER_*`, `MAC_PKT_*`, `MAC_DEV_IP4/IP6`) + FW_MSG.
 ```
 interface steer version 0.1 {
@@ -1068,9 +1129,9 @@ interface steer version 0.1 {
 - Errors: `ST_PERM` (writer outside its entries, or not `L2_ADMIN` for `policy_set`, or `L2_LOCK` set), `ST_LIMIT` (`N_STEER`
   full), `ST_INVAL` (weights giving the device stack < 25%, EN-SEC-220).
 - **EN-IFC-033** [MUST] PSW MUST tag each IF-31 entry with its writer and MUST refuse a write or clear of another writer's
-  entry, and `policy_set` from any writer except MGT acting for an `L2_ADMIN` command. SHARED-mode flow entries and the SHARED
+  entry, and `policy_set` from any writer except MGT acting for an `L2_ADMIN` command. A `policy_set` that selects SHARED MUST return `ST_UNSUPP` if `FEAT_SHARED_MAC` is off, `ST_PERM` if `L2_LOCK` is set, and `ST_BUSY` if the link is up. SHARED-mode flow entries and the SHARED
   ARP/ND and identity rules of EN-ARCH-033 MUST be accepted only when `FEAT_SHARED_MAC` is built and SHARED mode is enabled;
-  otherwise those operations return `ST_UNSUPP`. *Ref:* SEC EN-SEC-217; ARCH EN-ARCH-032, EN-ARCH-033; Project Lead, 2026-12-04 19:59 PT. *Verify:* T (negative tests, SEC EN-SEC-229; tag-off refusal).
+  otherwise those operations return `ST_UNSUPP`. In SHARED mode the miss action MUST be DROP; a request that sets TO_HOST (or any action other than DROP) as the miss action MUST be refused with `ST_INVAL`. *Ref:* SEC EN-SEC-217, EN-SEC-240; ARCH EN-ARCH-032, EN-ARCH-033; Project Lead, 2026-12-04 19:59 PT. *Verify:* T (negative tests, SEC EN-SEC-229; tag-off refusal; miss-action rejection).
 
 #### IF-32 key_lnk - link secret plane (reserved)
 - Reserved for `FEAT_WIFI` (ARCH Section 13). Owner: KEY (Security Engineer). Consumer: a link module. Private HW_STREAM with the
@@ -1165,4 +1226,5 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-IFC-32 | Architect default (answers SCE OI-SCE-03, multicast part) | UDP multicast membership. | IF-07 v0.3 `mcast` op (join, leave, source filter); XPT refcounts and drives NET through IF-04 `lif_mcast`; PSW device-path multicast membership follows through IF-30 `filter_set`. | Protocol Stack Engineer (TCP 21 / L3 20), Host SW Interface Engineer (API socket options) |
 | OI-IFC-33 | Architect default | Block rename PKT -> PSW (ARCH OI-ARCH-38). | IF-25, IF-30, IF-31 owner block PSW; PKT refers only to spec/44 (packet driver contract). | Hardware Engineer, Verification Engineer |
 | OI-IFC-34 | Architect default (answers the v0.12 PHY rewrite) | IF-01 / IF-02 for an external PHY. | IF-01 v0.2 is the internal adapter-to-MAC stream (W = 64, `time_ns` hook); pin variants and strengths are in the entry and EN-ARCH-044. IF-02 v0.2 adds `phy_id`, `phy_rst_n`, `phy_int_n`, clause 22/45 and the 1.2 V MDIO option (EN-IFC-038). | Hardware Engineer (PHY 10), Host SW Interface Engineer (REG/MGT PHY management), Verification Engineer (xMII and MDIO BFMs, 1.2 V case) |
-| OI-IFC-35 | Architect default | IF-31 SHARED-mode operations under `FEAT_SHARED_MAC`. | SHARED flow entries, SHARED ARP/ND rules and IF-30 `to_host` exist only when the tag is on and the mode is enabled (EN-IFC-033). Security's controls are EN-SEC-238..244 (SEC 31 v0.3.3); in SHARED mode the steering miss action is DROP (EN-SEC-240), and IF-31 MUST reject TO_HOST as the SHARED miss action. | Security Engineer, Hardware Engineer, Protocol Stack Engineer |
+| OI-IFC-35 | Architect default | IF-31 SHARED-mode operations under `FEAT_SHARED_MAC`. | SHARED flow entries, SHARED ARP/ND rules and IF-30 `to_host` exist only when the tag is on and the mode is enabled (EN-IFC-033). Security's controls are EN-SEC-238..244 (SEC 31 v0.3.3); in SHARED mode the steering miss action is DROP (EN-SEC-240), and EN-IFC-033 refuses TO_HOST as the SHARED miss action. | Security Engineer, Hardware Engineer, Protocol Stack Engineer |
+| OI-IFC-36 | Architect default (for Host SW Interface Engineer) | REG summary row for 0x1018 `HOSTFWD_FAIL`. | REG 40 v0.6 Table 4.7 already assigned r=6 `MAC_TX`, r=26 `NET_NOBUF` (0x1013, 0x1014), r=39 `XPT_NOBUF`, r=51 `HIF_HOST_ERR`, r=52-55 packet-path and PBM_PLT. IFC withdraws its earlier requests for those rows. 0x1018 is not in any v0.6 summary row. It covers not only a failed host copy of fragments on IF-30 `to_host` but also a full host ring and exhausted IF-30 `to_host` credits (`MAC_TOHOST_MAX`) (Protocol Stack Engineer, 2026-12-04 20:15 PT), so it belongs with a host-path counter if REG splits them: either r=52 `PKT_RX_DROP` or a new free index (7-15, 27-31, 40-43, 45-47, 56-63). | Host SW Interface Engineer (REG 40) |

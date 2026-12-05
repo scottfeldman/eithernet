@@ -1,34 +1,34 @@
 # 60 - Eithernet Data Sheet (DS)
 
-| Module | DS | Version | 0.3 | Status | Draft | Owner | Systems Architect | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, PKT, VER |
+| Module | DS | Version | 0.4 | Status | Draft | Owner | Systems Architect | Depends on | ARCH, IFC, PHY, MAC, HIF, MEM, L3, TCP, TLS, SEC, REG, API, MGT, SCE, PKT, VER |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
 |---|---|
 | File | spec/60-datasheet.md |
 | Requirement / open-issue IDs | `EN-DS-NNN` / `OI-DS-NN` |
-| Last updated | 2026-12-04 20:08 PT (America/Los_Angeles) |
+| Last updated | 2026-12-04 20:24 PT (America/Los_Angeles) |
 | Character | Living summary. **Informative**: it restates, and never overrides, the module specs. Every value cites its source by file, section or ID (EN-DS-001, EN-DS-007). |
 | Ruling | Module DS created and assigned to the Systems Architect by the Project Lead, 2026-12-04 (PDL-9). Hardware Engineer supplies pinout, electrical, timing, power and package content. |
-| Source versions at this draft | ARCH 0.12.1, IFC 0.12.1 (installed 20:04 PT); PHY 0.4, MAC 0.5, HIF 0.4, MEM 0.4 (all four last changed 19:47 PT, before ARCH 0.12; see Section 13.8); L3 0.7, TCP 0.7; TLS 0.3.3, SEC 0.3.3; REG 0.5, API 0.2, MGT 0.2, SCE 0.3, PKT 0.1; VER 0.8. PROJECT.md Product decisions log (13 rows, 2026-12-04). All sibling files are present. |
+| Source versions at this draft | ARCH 0.13, IFC 0.13; PHY 0.4, MAC 0.5, HIF 0.4, MEM 0.4 (hardware files still predate ARCH 0.12; see Section 13.8); L3 0.7.2, TCP 0.7.2; TLS 0.3.3, SEC 0.3.3; REG 0.6, API 0.2, MGT 0.2, SCE 0.3, PKT 0.1; VER 0.10.1. PROJECT.md Product decisions log (16 rows, 2026-12-04). No `spec/15-wifi-link.md` in v1 (ARCH Section 13 is the LAI hook). |
 
 This document is **specification only**; it contains no source code. Keywords MUST, SHOULD and MAY are used as in RFC 2119 / RFC 8174 and appear only in the `EN-DS-NNN` governance requirements of Section 15. Everything else is descriptive. Units and endianness follow the charter: byte = 8 bits, registers little-endian, network fields big-endian, sizes in bytes unless stated, LSB = bit 0.
 
-**How to read the status marks.** `[S]` = decided by Scott, 2026-12-04, recorded in the PROJECT.md Product decisions log and cited as PDL-n in table order (PDL-1 default capacity; PDL-2 PCIe and SPI/QSPI; PDL-3 L2 packet interface; PDL-4 Link Abstraction Interface, Wi-Fi next; PDL-5 TLS 1.3 only with hybrid post-quantum; PDL-6 open signed firmware, owner root of trust; PDL-7 EU CRA and FIPS-ready; PDL-8 fully open source; PDL-9 data sheet deliverable; PDL-10 external PHY chip; PDL-11 no PTP, timestamp hooks kept; PDL-12 1.2 V MDIO option; PDL-13 specification license). `[R]` = ruled by Project Lead. `[D]` = Architect default, owners may object. `[T]` = target adopted by VER 50 as a "v1 spec target (revisable)", not an ARCH requirement. `[E]` = Hardware Engineer estimate pending synthesis and process selection. `TBD` = no source yet (placeholder only; no number is implied). `[RES]` = reserved, not in v1. `[RM]` = roadmap, after v1.
+**How to read the status marks.** `[S]` = decided by Scott, 2026-12-04, recorded in the PROJECT.md Product decisions log and cited as PDL-n in table order (PDL-1 default capacity; PDL-2 PCIe and SPI/QSPI; PDL-3 L2 packet interface; PDL-4 Link Abstraction Interface, Wi-Fi next; PDL-5 TLS 1.3 only with hybrid post-quantum; PDL-6 open signed firmware, owner root of trust; PDL-7 EU CRA and FIPS-ready; PDL-8 fully open source; PDL-9 data sheet deliverable; PDL-10 external PHY chip; PDL-11 no PTP, timestamp hooks kept; PDL-12 1.2 V MDIO option; PDL-13 wipe-on-transfer, no KEEP_DATA; PDL-14 hybrid P-384 + ML-DSA-65 firmware signatures at every stage, LMS not in v1; PDL-15 whole-chip FIPS 140-3 boundary; PDL-16 specification license). `[R]` = ruled by Project Lead. `[D]` = Architect default, owners may object. `[T]` = target adopted by VER 50 as a "v1 spec target (revisable)", not an ARCH requirement. `[E]` = Hardware Engineer estimate pending synthesis and process selection. `TBD` = no source yet (placeholder only; no number is implied). `[RES]` = reserved, not in v1. `[RM]` = roadmap, after v1.
 
 ---
 
 ## 0. Scope-sensitive items (single update point)
 
-All decisions below are Scott's of 2026-12-04 unless marked otherwise, and ARCH 0.12 records them. Other sections use **parameter names**; numeric defaults appear only here, in Section 2.1 and in Section 7 (EN-DS-003). When a value changes, update this table and re-run the Section 15 checklist.
+All decisions below are Scott's of 2026-12-04 unless marked otherwise, and ARCH 0.13 records them. Other sections use **parameter names**; numeric defaults appear only here, in Section 2.1 and in Section 7 (EN-DS-003). When a value changes, update this table and re-run the Section 15 checklist.
 
 | Item | Value | Status | Source |
 |---|---|---|---|
 | `N_SOCKETS` | 8 (range 4-1024) | `[S]` PDL-1 | ARCH 2, 7.5 |
 | `N_TLS_SESSIONS` | 4 (range 0 to `N_SOCKETS`; 0 disables TLS) | `[S]` PDL-1 | ARCH 2, 7.5; EN-TLS-222 |
 | `PKT_MEM_SIZE` default | 2 MiB (2,097,152 B) on-chip SRAM. Formula requirement with the L2 packet path: 1,598,138 B (1.524 MiB); headroom 499,014 B (23.8% of 2 MiB) | Derived | ARCH 7.6, EN-ARCH-016; OI-ARCH-28 |
-| `PKT_MEM_SIZE` range | 1-64 MiB (external DRAM above on-chip capacity); supported combinations by size in Section 7.3 | Derived | ARCH 7.5, 7.6 |
-| 1.5 MiB cost-down | Only for SPI/QSPI-only builds: 1,381,869 B without the packet path (`FEAT_PKT_SPI` off), 1,544,071 B with `FEAT_PKT_SPI` (1.8% headroom). Not for PCIe builds (25,274 B short) | `[D]` | ARCH 7.6; OI-ARCH-28 |
+| `PKT_MEM_SIZE` range | 1-64 MiB (on-chip SRAM up to the chosen array, typically 32 MiB class; larger or vendor-DRAM builds need `FEAT_EXTMEM`) | Derived | ARCH 7.5, 7.6; EN-ARCH-001 |
+| 1.5 MiB cost-down | Allowed only for the 144-ball SPI-only package option of the same die (PCIe pins unbonded, SPI/QSPI fixed by strap; EN-ARCH-048): 1,381,869 B without the packet path (`FEAT_PKT_SPI` off), 1,544,071 B with `FEAT_PKT_SPI` (1.8% headroom). Withdrawn for any package that bonds PCIe (25,274 B short) | `[D]` / `[R]` 20:15 PT | ARCH 7.6; EN-ARCH-048; OI-ARCH-28 |
 | `RTT_d` | 2 ms | Sizing input | ARCH 7.6 |
 | Default pool quotas (2 MiB; 8/4) | RX_INGRESS 128 KiB; REASM 32 KiB; TX 72 KiB; SOCK 1428 KiB; TLS_REC 132 KiB; CTRL 64 KiB; PKT_RX 96 KiB; PKT_TX 96 KiB | Derived | ARCH 7.2, 7.6 |
 | Control-CPU SRAM at 8/4 | 960 KiB (ITCM 512, DTCM 384, IPC 64), including 96 KiB TLS handshake scratch | Derived | ARCH 7.1; MEM 17.6 |
@@ -37,19 +37,20 @@ All decisions below are Scott's of 2026-12-04 unless marked otherwise, and ARCH 
 | `N_LINKS` | 1 (range 1-4); one Ethernet link module in v1 | `[S]` PDL-4 | EN-ARCH-028 |
 | `N_PKT_TXQ` / `N_PKT_RXQ` | 4 / 4 on PCIe (2-16 each); 1 / 1 on SPI/QSPI with `FEAT_PKT_SPI` | `[D]` | ARCH 7.5; EN-ARCH-031 |
 | Host attach in v1 | PCIe **and** SPI/QSPI on one die, strap-selected, one active per boot | `[S]` PDL-2 | EN-ARCH-015 |
+| 144-ball SPI-only package | Optional package option of the same die: PCIe pins unbonded, SPI/QSPI fixed by strap; not a separate product. 1.5 MiB packet memory is allowed only for this package | `[R]` 20:15 PT | EN-ARCH-048; ARCH 7.6 |
 | L2 packet path | In v1, alongside the L4 sockets with no mode switch. Present in every `FEAT_PCIE` build (`FEAT_L2PT`); on SPI/QSPI only with `FEAT_PKT_SPI` (off by default) | `[S]` PDL-3 | EN-ARCH-030 |
 | Packet-path steering | SEPARATE (two MAC addresses) is the default and the only mode unless `FEAT_SHARED_MAC` is built. SHARED (one MAC address, flow-table steering) is optional under `FEAT_SHARED_MAC` (CAP_FEAT bit 25): off by default, admin-enabled (allowed only with the LIF down) and lockable off until an ownership-authenticated change. In SHARED mode steering is by ownership and **an unmatched frame is DROP**, never miss-to-host. Isolation controls EN-SEC-238 to EN-SEC-244 | `[R]` Project Lead 19:59 PT | ARCH 2, 5.6; EN-ARCH-032; EN-SEC-238 to EN-SEC-244; OI-ARCH-43; OI-DS-15 |
-| Packet-path offloads | Checksum (IPv4, TCP, UDP) and VLAN insert/strip MUST; `FEAT_TSO` on, `FEAT_RSS` on, `FEAT_LRO` off (and disabled at run time when built) | `[D]` | EN-ARCH-031; OI-ARCH-35 |
+| Packet-path offloads | Checksum (IPv4, TCP, UDP) and VLAN insert/strip required per EN-ARCH-031; `FEAT_TSO` on, `FEAT_RSS` on, `FEAT_LRO` off (and disabled at run time when built) | `[D]` | EN-ARCH-031; OI-ARCH-35 |
 | Ethernet PHY | External PHY chip (or SFP/SFP+) in v1; no integrated PHY, no MDI balls, no PHY analog rail (the board powers the PHY) | `[S]` PDL-10 | EN-ARCH-044 |
-| Ethernet attach | 1 Gb/s: RGMII v2.0 and SGMII MUST (10/100/1000 Mb/s), 1000BASE-X MAY. `FEAT_10G`: at least one of USXGMII or XFI/SFI (10GBASE-R) MUST, which one is OI-ARCH-40 | `[S]` / `[D]` | IFC IF-01; EN-ARCH-044 |
-| MDIO | Clauses 22 and 45; a 1.2 V MDIO IO option MUST exist; other voltages are OI-ARCH-41 | `[S]` PDL-12 | IFC IF-02, EN-IFC-038 |
+| Ethernet attach | 10/100/1000 Mb/s (1 Gb/s nominal): RGMII v2.0 and SGMII required per EN-ARCH-044, 1000BASE-X optional. `FEAT_10G`: at least one of USXGMII or XFI/SFI (10GBASE-R) required, which one is OI-ARCH-40 | `[S]` / `[D]` | IFC IF-01; EN-ARCH-044 |
+| MDIO | Clauses 22 and 45; a 1.2 V MDIO IO option is required per EN-IFC-038; other voltages are OI-ARCH-41 | `[S]` PDL-12 | IFC IF-02, EN-IFC-038 |
 | Time and PTP | No IEEE 1588 / 802.1AS in v1 (`FEAT_PTP` reserved, CAP_FEAT bit 24). 64-bit RX/TX timestamp hooks are kept on every build; accuracy is that of the device timebase, not 1588 grade | `[S]` PDL-11 | EN-ARCH-045 |
 | Link abstraction | Link Abstraction Interface (IF-29) in v1 with the Ethernet link module only | `[S]` PDL-4 | ARCH 3.4; EN-ARCH-027, EN-ARCH-028 |
-| Wi-Fi | Roadmap only, after v1: no Wi-Fi RTL or firmware in v1. v1 carries only a placeholder and an LAI conformance hook (reserved `FEAT_WIFI`, link-type code 1, IF-32, and a BFM or stub endpoint that exercises the upper layers) | `[RM]` `[R]` Project Lead 19:59 PT | ARCH 13; OI-ARCH-32 |
-| TLS | TLS 1.3 only; no 0-RTT; hybrid X25519MLKEM768 key exchange MUST in both roles | `[S]` PDL-5 | EN-ARCH-043, EN-ARCH-024; EN-TLS-001, EN-TLS-070, EN-TLS-210 |
-| Firmware | Open, signed and not encrypted; boot root of trust owned by the device owner and changed only by authenticated ownership transfer (with mandatory wipe) | `[S]` PDL-6 | EN-ARCH-040, EN-ARCH-041; EN-SEC-160 to EN-SEC-165, EN-SEC-170 |
-| Compliance | EU Cyber Resilience Act and FIPS-ready cryptography now; formal certification later (none claimed) | `[S]` PDL-7 | EN-ARCH-042; SEC 17 |
-| Open source and license | Whole project open source. Specification license: CC BY-SA 4.0. License for RTL, firmware, ROM source, host software and tools: **TBD** (chosen when such content exists) | `[S]` PDL-8, PDL-13 | EN-ARCH-039; OI-ARCH-39 |
+| Wi-Fi | Roadmap only, after v1: no Wi-Fi RTL, firmware or placeholder file in v1. ARCH Section 13 is the LAI hook (reserved `FEAT_WIFI`, link-type code 1, IF-32, and a BFM or stub endpoint that exercises the upper layers) | `[RM]` `[R]` 19:59 PT / 20:15 PT | ARCH 13; OI-ARCH-32 |
+| TLS | TLS 1.3 only; no 0-RTT; hybrid X25519MLKEM768 key exchange required in both roles (EN-ARCH-024) | `[S]` PDL-5 | EN-ARCH-043, EN-ARCH-024; EN-TLS-001, EN-TLS-070, EN-TLS-210 |
+| Firmware | Open, signed and not encrypted; hybrid ECDSA P-384 + ML-DSA-65 at every boot stage (`FEAT_PQ_SIG` always on in v1; LMS not in v1); boot root of trust owned by the device owner and changed only by authenticated ownership transfer, which always wipes all device secrets (no KEEP_DATA) | `[S]` PDL-6, PDL-13, PDL-14 | EN-ARCH-024, EN-ARCH-040, EN-ARCH-041, EN-ARCH-046; EN-SEC-160 to EN-SEC-165, EN-SEC-168, EN-SEC-170 |
+| Compliance | EU Cyber Resilience Act and FIPS-ready cryptography now; future FIPS 140-3 boundary is the whole chip (level target provisional, Security proposes Level 2); formal certification later (none claimed) | `[S]` PDL-7, PDL-15 | EN-ARCH-042, EN-ARCH-047; SEC 17 |
+| Open source and license | Whole project open source. Specification license: CC BY-SA 4.0. License for RTL, firmware, ROM source, host software and tools: **TBD** (chosen when such content exists) | `[S]` PDL-8, PDL-16 | EN-ARCH-039; OI-ARCH-39 |
 | Test mode | Only in lifecycle `TEST`, never in later states; ordinary diagnostics available in every state | `[R]` | EN-ARCH-014, EN-ARCH-021 |
 
 ---
@@ -62,7 +63,7 @@ Per-packet work at line rate runs in RTL (fast path); per-connection and rare wo
 
 ### 1.1 Key features (summary)
 
-- 1 Gb/s full-duplex baseline over an external PHY (RGMII v2.0 or SGMII, 1000BASE-X optional); 10 Gb/s option (`FEAT_10G`) over USXGMII or XFI/SFI. One network port; one link instance by default (`N_LINKS`) (EN-ARCH-044, EN-ARCH-028; EN-PHY-006).
+- 10/100/1000 Mb/s (1 Gb/s nominal) full-duplex baseline over an external PHY (RGMII v2.0 or SGMII, 1000BASE-X optional); 10 Gb/s option (`FEAT_10G`) over USXGMII or XFI/SFI. One network port; one link instance by default (`N_LINKS`) (EN-ARCH-044, EN-ARCH-028; EN-PHY-006).
 - IPv4 and IPv6 dual stack, ARP, NDP, ICMPv4/v6, DHCPv4, SLAAC, DNS stub resolver; DHCPv6 client with `FEAT_DHCP6` (on in v1, SHOULD at product level) (ARCH 2; EN-ARCH-026; L3 20).
 - TCP (NewReno default, CUBIC with `FEAT_CUBIC`, SACK, RACK-TLP) and UDP; TCP Fast Open as an option (`FEAT_TFO`) (ARCH 2; TCP 21).
 - TLS 1.3 only, client and server, in the device: hybrid X25519MLKEM768 key exchange required (ML-KEM-768 in hardware), AES-128-GCM and AES-256-GCM required, ChaCha20-Poly1305 with `FEAT_CHACHA`, no 0-RTT, no TLS 1.2 (EN-ARCH-024, EN-ARCH-043; EN-TLS-001, EN-TLS-070, EN-TLS-210).
@@ -95,23 +96,26 @@ The canonical tag list is ARCH Section 2 (Systems Architect owns it). This table
 | `FEAT_ZCOPY` | Host zero-copy buffers, PCIe only | `[RES]` not in v1 | 8 (reads 0) | ARCH 2, OI-ARCH-08 |
 | `FEAT_FEC` | Clause 74 BASE-R FEC (needs `FEAT_10G` and PHY support) | off | 9 | ARCH 2 |
 | `FEAT_PFC` | IEEE 802.1Qbb priority flow control in MAC (802.3x pause stays baseline) | off | 10 | ARCH 2 |
-| `FEAT_DHCP6` | DHCPv6 client (RFC 8415) | on (SHOULD at product level) | 11 | ARCH 2; EN-ARCH-026 |
+| `FEAT_DHCP6` | DHCPv6 client (RFC 8415) | on (recommended at product level, EN-ARCH-026) | 11 | ARCH 2; EN-ARCH-026 |
 | `FEAT_SNTP` | On-device SNTP client | off | 12 | ARCH 2; OI-ARCH-15 |
-| `FEAT_CHACHA` | ChaCha20-Poly1305 and TLS_CHACHA20_POLY1305_SHA256 | on (SHOULD; not required at `FEAT_10G` line rate) | 13 | ARCH 2; EN-ARCH-024; EN-TLS-201 |
+| `FEAT_CHACHA` | ChaCha20-Poly1305 and TLS_CHACHA20_POLY1305_SHA256 | on (recommended per EN-ARCH-024; not required at `FEAT_10G` line rate) | 13 | ARCH 2; EN-ARCH-024; EN-TLS-201 |
 | `FEAT_CUBIC` | CUBIC congestion control, in addition to mandatory NewReno | off | 14 | ARCH 2 |
-| `FEAT_PKT_SPI` | L2 packet path also over SPI/QSPI (needs `FEAT_L2PT`) | off (MAY) | 15 | ARCH 2; EN-ARCH-030 |
+| `FEAT_PKT_SPI` | L2 packet path also over SPI/QSPI (needs `FEAT_L2PT`) | off (optional) | 15 | ARCH 2; EN-ARCH-030 |
 | `FEAT_TSO` | TCP segmentation offload (IPv4/IPv6) and UDP segmentation on the packet path | on | 16 | ARCH 2; EN-ARCH-031 |
 | `FEAT_RSS` | Receive-side scaling across packet RX rings | on | 17 | ARCH 2; EN-ARCH-031 |
 | `FEAT_LRO` | Large receive offload (in-order TCP coalescing into host buffers) | off; disabled at run time even when built | 18 | ARCH 2; EN-ARCH-031 |
 | `FEAT_WIFI` | Wi-Fi link module behind the LAI | `[RES]` `[RM]` not in v1 | 19 (reserved) | ARCH 2, 13 |
 | `FEAT_NTS` | On-device NTS client (RFC 8915) | off | 20 | ARCH 2; EN-SEC-156 |
 | `FEAT_ROUGHTIME` | On-device Roughtime client | off | 21 | ARCH 2; EN-SEC-157 |
-| `FEAT_PQ_SIG` | Post-quantum hybrid firmware signatures: ECDSA P-384 plus ML-DSA-65 | on (strength: OI-DS-18) | 22 | ARCH 2; EN-SEC-168 |
+| `FEAT_PQ_SIG` | Post-quantum hybrid firmware signatures: ECDSA P-384 plus ML-DSA-65 at every boot stage | always on in v1 (MUST per EN-ARCH-024 / PDL-14; bit 22 kept; LMS not in v1) | 22 | ARCH 2; EN-ARCH-024; EN-SEC-168, EN-SEC-203 |
 | `FEAT_EXT_PSK` | External (host-provisioned) TLS 1.3 PSKs | on | 23 | ARCH 2; TLS 7.2; OI-ARCH-37 |
 | `FEAT_PTP` | IEEE 1588 / 802.1AS time synchronization | `[RES]` not in v1 (`[S]` PDL-11); timestamp hooks exist without the tag | 24 (reserved) | ARCH 2, 3.5; EN-ARCH-045 |
 | `FEAT_SHARED_MAC` | SHARED steering mode of the packet path (one MAC address, flow-table steering) | off; admin-enabled and lockable (`[R]` 19:59 PT) | 25 | ARCH 2, 5.6; OI-ARCH-43 |
+| `FEAT_EXTMEM` | External DRAM for packet memory | off (optional) | 26 | ARCH 2; OI-ARCH-44 |
+| `FEAT_RSA_SIGN` | RSA-2048/3072 signing of device credentials | off (optional) | 27 | ARCH 2; EN-ARCH-024; TLS 30 |
+| `FEAT_EARLY_DATA` | TLS 1.3 0-RTT early data | `[RES]` not in v1, never built (EN-TLS-070) | 28 (reads 0) | ARCH 2; EN-TLS-070 |
 
-The table matches the ARCH 0.12 canonical list (26 bits, 0 to 25). Retired unprefixed names and the retired parameter `TCP.INTERNAL_MAX` are not used (ARCH 2). Module files use tags that are not in the ARCH list (`FEAT_RSA_SIGN`, `FEAT_EXTMEM`); they are open items, not DS tags (OI-DS-16). REG 40 v0.5 defines `CAP_FEAT` bits 0 to 22 only; bits 23 to 25 are not yet in REG (OI-DS-17).
+The table matches the ARCH 0.13 canonical list (bits 0 to 28; next free bit 29). Retired unprefixed names and the retired parameter `TCP.INTERNAL_MAX` are not used (ARCH 2). `FEAT_RSA_SIGN`, `FEAT_EXTMEM` and reserved `FEAT_EARLY_DATA` are now in the ARCH list (OI-DS-16 residual: MEM `PLT_BUILD_CFG` numbering). REG 40 v0.6 still needs bits 23-28 (OI-DS-17).
 
 ### 2.1 Build configuration descriptor and ordering
 
@@ -120,16 +124,16 @@ A build is the set of enabled `FEAT_` tags plus numeric parameters (EN-ARCH-001)
 | Field | Values | Default | Source |
 |---|---|---|---|
 | Line rate tag | `FEAT_10G` off or on | off | ARCH 2 |
-| Host attach | `FEAT_PCIE`, `FEAT_QSPI` | both present; one active per boot by strap | EN-ARCH-015 |
+| Host attach | `FEAT_PCIE`, `FEAT_QSPI` | both present on the die; one active per boot by strap. 144-ball SPI-only package: PCIe unbonded, strap fixed (EN-ARCH-048) | EN-ARCH-015, EN-ARCH-048 |
 | Packet path | `FEAT_L2PT` (with `FEAT_PCIE`); `FEAT_PKT_SPI`; offload tags `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`; steering tag `FEAT_SHARED_MAC` | `FEAT_L2PT`, `FEAT_TSO`, `FEAT_RSS` on; `FEAT_PKT_SPI`, `FEAT_LRO`, `FEAT_SHARED_MAC` off | EN-ARCH-030, EN-ARCH-031 |
 | Option tags off by default | `FEAT_TFO`, `FEAT_JUMBO`, `FEAT_EEE`, `FEAT_FEC`, `FEAT_PFC`, `FEAT_SNTP`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_CUBIC` | all off | ARCH 2 |
-| Option tags on by default | `FEAT_DHCP6`, `FEAT_CHACHA`, `FEAT_PQ_SIG`, `FEAT_EXT_PSK` | on | ARCH 2 |
-| Reserved tags | `FEAT_ZCOPY`, `FEAT_WIFI`, `FEAT_PTP` | not built in v1 | ARCH 2 |
+| Option tags on by default | `FEAT_DHCP6`, `FEAT_CHACHA`, `FEAT_EXT_PSK`; `FEAT_PQ_SIG` always on in v1 | on | ARCH 2; EN-ARCH-024 |
+| Reserved tags | `FEAT_ZCOPY`, `FEAT_WIFI`, `FEAT_PTP`, `FEAT_EARLY_DATA` | not built in v1 | ARCH 2 |
 | `N_SOCKETS` | 4-1024 | 8 `[S]` | ARCH 7.5 |
 | `N_TLS_SESSIONS` | 0 to `N_SOCKETS` | 4 `[S]` | ARCH 7.5 |
 | `N_INT_CONN` | derived, 8-14 for `L3.LIF_MAX` 1-4; not set independently | 8 (`L3.LIF_MAX` = 1) | ARCH 7.5; EN-ARCH-022 |
 | `N_LINKS` | 1-4 | 1 | ARCH 7.5; EN-ARCH-028 |
-| `PKT_MEM_SIZE` | 1-64 MiB (external DRAM above on-chip capacity) | 2 MiB | ARCH 7.5, 7.6, EN-ARCH-016 |
+| `PKT_MEM_SIZE` | 1-64 MiB (on-chip SRAM up to the chosen array; `FEAT_EXTMEM` for DRAM) | 2 MiB | ARCH 7.5, 7.6, EN-ARCH-016 |
 | `CELL_SIZE` | 128-2048 B, power of 2 | 256 B `[D]` | ARCH 7.5, OI-ARCH-19 |
 | `N_HQ` (host queue pairs) | PCIe 1-64; SPI/QSPI 1-2 | 4 | ARCH 7.5 |
 | `N_PKT_TXQ`, `N_PKT_RXQ` | PCIe 2-16 each; SPI/QSPI 1; 0 without `FEAT_L2PT` | 4 / 4 (PCIe); 1 / 1 (SPI/QSPI with `FEAT_PKT_SPI`) | ARCH 7.5; EN-ARCH-031 |
@@ -251,10 +255,10 @@ The packet path gives an OS host raw Ethernet II frames on every link instance, 
 
 | Item | Specification | Source |
 |---|---|---|
-| Availability | Every `FEAT_PCIE` build (`FEAT_L2PT`). On SPI/QSPI only with `FEAT_PKT_SPI` (off by default). The 144-ball SPI-only package has no PCIe, so the packet path there is optional (Section 13.6) | EN-ARCH-030; OI-ARCH-35 |
+| Availability | Every `FEAT_PCIE` build (`FEAT_L2PT`). On SPI/QSPI only with `FEAT_PKT_SPI` (off by default). The 144-ball SPI-only package (EN-ARCH-048) has no bonded PCIe, so the packet path there is optional (Section 13.6) | EN-ARCH-030; OI-ARCH-35 |
 | Blocks | PSW (packet switch directly above the LAI) and HIF (host rings, descriptor DMA and validation); interfaces IF-25 (queues), IF-30 (to NET), IF-31 (steering and identity tables) | ARCH 5.5; MAC 12; HIF 11 |
 | Queues | `N_PKT_TXQ` / `N_PKT_RXQ` (Section 7.1), interrupt vector per queue, moderation by time and by frame count; host ring depth `PKT_RING_DEPTH` | EN-ARCH-031; HIF 11.1 |
-| Offloads (MUST) | TX checksum insertion and RX checksum verification for the IPv4 header and for TCP and UDP over IPv4 and IPv6, with per-frame status; 802.1Q VLAN insert on TX and strip on RX (one tag) | EN-ARCH-031 |
+| Offloads (required per EN-ARCH-031) | TX checksum insertion and RX checksum verification for the IPv4 header and for TCP and UDP over IPv4 and IPv6, with per-frame status; 802.1Q VLAN insert on TX and strip on RX (one tag) | EN-ARCH-031 |
 | Offloads (tag-gated) | `FEAT_TSO` (TCP segmentation for IPv4/IPv6, UDP segmentation optional) on; `FEAT_RSS` (Toeplitz hash, host-set key and indirection table) on; `FEAT_LRO` (in-order TCP coalescing) off and disabled at run time by default | EN-ARCH-031; OI-ARCH-35 |
 | Steering | Per-link default-deny classifier before any packet-memory cell is allocated: device-stack frames go only to NET; frames needed by both paths reach the host as a copy; per-reason drop counters | EN-ARCH-032; ARCH 5.6 |
 | Steering modes | SEPARATE (default): device stack `MAC_dev`, packet path `MAC_host`, each owning its own addresses. SHARED (one MAC address, flow-table steering, port ownership): only when `FEAT_SHARED_MAC` is built: admin-enabled with the LIF down, lockable off until an ownership-authenticated change, steering by ownership (a steering miss is DROP), ownership map published before traffic by atomic swap | EN-ARCH-032, EN-ARCH-033; EN-SEC-238 to EN-SEC-244; `[R]` 19:59 PT; OI-DS-15 |
@@ -274,14 +278,14 @@ The v1 Ethernet PHY is an **external chip** (or an SFP/SFP+ module); the device 
 | Item | Specification | Source |
 |---|---|---|
 | Rates | 1000 Mb/s full duplex in every build; 100 and 10 Mb/s full duplex through the external PHY in the 1G builds | EN-PHY-001, EN-PHY-002 |
-| 1G attach (pins) | RGMII v2.0 (MUST) to an external 10/100/1000BASE-T PHY; SGMII (MUST) at 10/100/1000 Mb/s to an external SGMII PHY; 1000BASE-X on the SGMII SerDes (MAY, SFP). No parallel GMII or XGMII pins in v1 | IFC IF-01; EN-ARCH-044 |
+| 1G attach (pins) | RGMII v2.0 (required per EN-ARCH-044) to an external 10/100/1000BASE-T PHY; SGMII (required per EN-ARCH-044) at 10/100/1000 Mb/s to an external SGMII PHY; 1000BASE-X on the SGMII SerDes (optional, SFP). No parallel GMII or XGMII pins in v1 | IFC IF-01; EN-ARCH-044 |
 | 10G option (`FEAT_10G`) | At least one of USXGMII (to an external multi-rate PHY, 10G/5G/2.5G/1G/100M) and XFI/SFI 10GBASE-R at 10.3125 Gbaud (to an SFP+ or a 10G PHY) is required; which one is mandatory and the strap default are open (OI-ARCH-40). SGMII/1000BASE-X on the same lane | EN-ARCH-044; EN-PHY-003, EN-PHY-004; OI-ARCH-40 |
 | Duplex | Full duplex only; half duplex resolves to link down | EN-PHY-005 |
 | Ports | One network port | EN-PHY-006 |
 | PHY management | MDC/MDIO master, clauses 22 and 45, MDC 2.5 MHz default (12.5 MHz maximum); `PHY_RST_N`, `PHY_INT_N`; after reset the PHY identifier is read and the link fails with a recorded error if none is found | IFC IF-02; EN-ARCH-044; PHY 15.4 |
-| MDIO IO voltage | A 1.2 V MDIO IO option MUST exist so a clause 45 10G PHY attaches without a level shifter (`[S]` PDL-12); which of 1.8, 2.5 and 3.3 V remain, and whether the option is its own bank, is OI-ARCH-41. PHY 10 still lists 1.8/2.5/3.3 V and an external level shifter for 1.2 V (OI-DS-20) | EN-IFC-038; OI-ARCH-41 |
+| MDIO IO voltage | A 1.2 V MDIO IO option is required per EN-IFC-038 so a clause 45 10G PHY attaches without a level shifter (`[S]` PDL-12); which of 1.8, 2.5 and 3.3 V remain, and whether the option is its own bank, is OI-ARCH-41. PHY 10 still lists 1.8/2.5/3.3 V and an external level shifter for 1.2 V (OI-DS-20) | EN-IFC-038; OI-ARCH-41 |
 | Integrated PHY | None in v1 | EN-ARCH-044 |
-| Line-rate datapath | 100% line rate both directions at every supported speed; PHY FIFOs MAY be dimensioned for 64 to 9600 B as a design margin, not as a supported frame size | EN-PHY-260; EN-ARCH-025 |
+| Line-rate datapath | 100% line rate both directions at every supported speed; PHY FIFOs may be dimensioned for 64 to 9600 B as a design margin, not as a supported frame size | EN-PHY-260; EN-ARCH-025 |
 | MAC functions | Framing, FCS, padding, per-link station-address filter, VLAN insert/strip, 802.3x pause (baseline); IEEE 802.1Qbb PFC with `FEAT_PFC` (RX-only, MAC 20); per-frame statistics and timestamps | ARCH 3.2; MAC 1 |
 | Frame size (FCS included) | Without `FEAT_JUMBO`: 1518 B untagged, 1522 B with one VLAN tag. With `FEAT_JUMBO` (MTU 9000): 9018 B untagged, 9022 B with one VLAN tag. Longer frames are dropped and counted | EN-ARCH-025 |
 | Address filters | 8 unicast exact, 32 multicast exact, 256-bin multicast hash per logical interface; up to 4 logical interfaces (VLANs) | MAC 18 |
@@ -298,8 +302,8 @@ The v1 Ethernet PHY is an **external chip** (or an SFP/SFP+ module); the device 
 | Address resolution | ARP; IPv6 Neighbor Discovery with a unified neighbor table | L3 7 |
 | ICMP | ICMPv4 and ICMPv6 (echo, errors, PMTU) | L3 10 |
 | Multicast | MLDv2 (required for ND); IGMPv3 optional | L3 6.3 |
-| Address configuration | Static IPv4, DHCPv4 with address conflict detection, IPv6 SLAAC with DAD; DHCPv6 client when `FEAT_DHCP6` is on (on in v1; a build MAY omit it) | L3 8, 11, 12; EN-L3-270, EN-L3-380, EN-L3-420; EN-ARCH-026 |
-| Name resolution | DNS stub resolver (UDP, TCP on truncation, EDNS(0) SHOULD) | L3 13; EN-L3-450 to EN-L3-454 |
+| Address configuration | Static IPv4, DHCPv4 with address conflict detection, IPv6 SLAAC with DAD; DHCPv6 client when `FEAT_DHCP6` is on (on in v1; a build may omit it) | L3 8, 11, 12; EN-L3-270, EN-L3-380, EN-L3-420; EN-ARCH-026 |
+| Name resolution | DNS stub resolver (UDP, TCP on truncation, EDNS(0) recommended per EN-L3-450) | L3 13; EN-L3-450 to EN-L3-454 |
 | Not supported in v1 | IPsec, DTLS, QUIC, raw IP sockets (the host's own raw Ethernet frames use the L2 packet path, Section 4.2) | ARCH OI-ARCH-11; EN-L3-134 |
 
 ### 5.3 Transport
@@ -307,9 +311,9 @@ The v1 Ethernet PHY is an **external chip** (or an SFP/SFP+ module); the device 
 | Item | Specification | Source |
 |---|---|---|
 | Protocols | TCP and UDP, IPv4 and IPv6 | ARCH 2; TCP 21 |
-| TCP options | Window Scale, SACK, Timestamps (each configurable per socket), MSS; ECN MAY | EN-TCP-181 to EN-TCP-188 |
+| TCP options | Window Scale, SACK, Timestamps (each configurable per socket), MSS; ECN optional | EN-TCP-181 to EN-TCP-188 |
 | Loss recovery | RACK-TLP with SACK; DupThresh 3 without SACK | EN-TCP-290, EN-TCP-294 |
-| Congestion control | NewReno is mandatory and the default (ARCH 2). CUBIC is available when `FEAT_CUBIC` is on. Initial window 10 segments; HyStart++ SHOULD. | ARCH 2; EN-TCP-330, EN-TCP-335, EN-TCP-340 |
+| Congestion control | NewReno is mandatory and the default (ARCH 2). CUBIC is available when `FEAT_CUBIC` is on. Initial window 10 segments; HyStart++ recommended per EN-TCP-340. | ARCH 2; EN-TCP-330, EN-TCP-335, EN-TCP-340 |
 | Listen-side protection | SYN cache, SYN cookies, RFC 5961 protections | EN-TCP-070 to EN-TCP-073; TCP 6.3 |
 | Keepalive | Per connection, off by default | EN-TCP-395 |
 | TCP Fast Open | With `FEAT_TFO` | EN-TCP-410, EN-TCP-411 |
@@ -327,28 +331,28 @@ Every block above the link modules uses only the **Link Abstraction Interface** 
 | Link-agnostic host view | REG exposes per link: a link-type code (0 Ethernet, 1 IEEE 802.11 reserved), a capability word mirroring `link_caps`, state, MTU and speed; link-independent MGT commands; link-type-specific commands in a separate gated range | EN-ARCH-037 |
 | Link-layer secrets | Never cross the LAI or appear in a host-readable register; reserved secret plane IF-32 (`FEAT_WIFI` only) | EN-ARCH-029 |
 | Wi-Fi link module | `[RM]` Roadmap, after v1 (module WIFI, `spec/15-wifi-link.md`, Hardware Engineer). **No Wi-Fi RTL, firmware or host command is part of v1** | ARCH 13; OI-ARCH-32 `[R]` 19:59 PT |
-| v1 hook for the roadmap | A placeholder and an LAI conformance hook only: `FEAT_WIFI` reserved (CAP_FEAT bit 19), link-type code 1 reserved, IF-32 reserved, and an IF-29 BFM or stub link-type-1 endpoint that drives NET, PSW, MGT and the host APIs without Ethernet-specific change | ARCH 13; EN-ARCH-027 |
+| v1 hook for the roadmap | No Wi-Fi file in v1. ARCH Section 13 is the LAI hook: `FEAT_WIFI` reserved (CAP_FEAT bit 19), link-type code 1 reserved, IF-32 reserved, and an IF-29 BFM or stub link-type-1 endpoint that drives NET, PSW, MGT and the host APIs without Ethernet-specific change | ARCH 13; EN-ARCH-027; OI-ARCH-32 |
 
 ---
 
 ## 6. TLS and cryptographic capabilities
 
-Regenerated from TLS (30) v0.3.3, SEC (31) v0.3.3 and the ARCH 0.12 algorithm baseline (EN-ARCH-024). v1 is **TLS 1.3 only** (`[S]` PDL-5; EN-ARCH-043); the hybrid post-quantum group X25519MLKEM768 is **MUST**.
+Regenerated from TLS (30) v0.3.3, SEC (31) v0.3.3 and the ARCH 0.13 algorithm baseline (EN-ARCH-024). v1 is **TLS 1.3 only** (`[S]` PDL-5; EN-ARCH-043); the hybrid post-quantum group X25519MLKEM768 is **MUST**.
 
 ### 6.1 TLS engine
 
 | Item | Specification | Source |
 |---|---|---|
 | Versions | TLS 1.3 (RFC 8446), client and server, the only version. SSL 3.0, TLS 1.0, 1.1 and 1.2 are never negotiated (a peer offering only those gets a `protocol_version` alert); the TLS 1.2 downgrade sentinels are checked. `FEAT_TLS12` is deleted | EN-TLS-001, EN-TLS-004, EN-TLS-216, EN-TLS-217; EN-ARCH-043 |
-| TLS 1.3 cipher suites | TLS_AES_128_GCM_SHA256 (default first) and TLS_AES_256_GCM_SHA384 are MUST; TLS_CHACHA20_POLY1305_SHA256 is SHOULD (`FEAT_CHACHA`, on in v1, hardware only, not required at `FEAT_10G` line rate); AES-CCM not supported. Per-socket restriction and ordering | EN-ARCH-024; EN-TLS-010 to EN-TLS-012, EN-TLS-201, EN-TLS-202; TLS 3.1 |
-| Key exchange groups | **X25519MLKEM768 (0x11EC) MUST in both roles**, first preference, ML-KEM-768 per FIPS 203, key shares of 1,216 B (client) and 1,120 B (server); x25519 and secp256r1 MUST; secp384r1 SHOULD; SecP256r1MLKEM768 (0x11EB) MAY; finite-field groups, pure ML-KEM and other ML-KEM sizes not supported. A host option `TLS_REQUIRE_PQ` makes a non-hybrid handshake fail; default off | EN-ARCH-024; EN-TLS-014 to EN-TLS-017, EN-TLS-210, EN-TLS-212, EN-TLS-213, EN-TLS-218; TLS 3.3 |
-| Signature verification | ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, rsa_pss_rsae_sha256 MUST; rsa_pkcs1_sha256 MUST in certificates only; SHA-1 and MD5 refused; RSA 2048 to 4096 bits, smaller keys rejected | EN-ARCH-024; EN-TLS-020, EN-TLS-022 to EN-TLS-024 |
-| Signing (own credentials) | ECDSA on P-256 and P-384 MUST, with non-exportable keys held in the key store; RSA signing MAY (`FEAT_RSA_SIGN`, not in the ARCH tag list, OI-DS-16) | EN-ARCH-024; EN-TLS-021, EN-TLS-200 |
+| TLS 1.3 cipher suites | TLS_AES_128_GCM_SHA256 (default first) and TLS_AES_256_GCM_SHA384 are required per EN-ARCH-024; TLS_CHACHA20_POLY1305_SHA256 is recommended (`FEAT_CHACHA`, on in v1, hardware only, not required at `FEAT_10G` line rate); AES-CCM not supported. Per-socket restriction and ordering | EN-ARCH-024; EN-TLS-010 to EN-TLS-012, EN-TLS-201, EN-TLS-202; TLS 3.1 |
+| Key exchange groups | **X25519MLKEM768 (0x11EC) required in both roles** per EN-ARCH-024, first preference, ML-KEM-768 per FIPS 203, key shares of 1,216 B (client) and 1,120 B (server); x25519 and secp256r1 required; secp384r1 recommended; SecP256r1MLKEM768 (0x11EB) optional; finite-field groups, pure ML-KEM and other ML-KEM sizes not supported. A host option `TLS_REQUIRE_PQ` makes a non-hybrid handshake fail; default off | EN-ARCH-024; EN-TLS-014 to EN-TLS-017, EN-TLS-210, EN-TLS-212, EN-TLS-213, EN-TLS-218; TLS 3.3 |
+| Signature verification | ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, rsa_pss_rsae_sha256 required per EN-ARCH-024; rsa_pkcs1_sha256 required in certificates only; SHA-1 and MD5 refused; RSA 2048 to 4096 bits, smaller keys rejected | EN-ARCH-024; EN-TLS-020, EN-TLS-022 to EN-TLS-024 |
+| Signing (own credentials) | ECDSA on P-256 and P-384 required per EN-ARCH-024, with non-exportable keys held in the key store; RSA signing optional (`FEAT_RSA_SIGN`, CAP_FEAT bit 27, default off) | EN-ARCH-024; EN-TLS-021, EN-TLS-200 |
 | Record layer | 16 KiB records, separate 64-bit sequence numbers per epoch, KeyUpdate, AEAD usage limits, `record_size_limit` supported | EN-TLS-040 to EN-TLS-048 |
 | Resumption | NewSessionTicket and PSK (`psk_dhe_ke` default), server tickets under a rotating device key (default rotation 86,400 s), ticket lifetime default 7,200 s and 7 days maximum; external PSKs are optional (`FEAT_EXT_PSK`, on) | EN-TLS-063 to EN-TLS-065; TLS 7.2 |
 | Early data | There is no 0-RTT in v1: no `early_data` is sent in either role, and a peer that sends it is refused with an alert | EN-TLS-070, EN-TLS-175; TLS 8 |
 | SNI and ALPN | Client SNI, server credential selection by SNI, ALPN lists per socket | EN-TLS-080 to EN-TLS-083 |
-| Certificate validation | RFC 5280 path validation against a per-socket trust store, name check per RFC 9525 (no CN fallback), chain depth default 4 (1 to 8), verify mode REQUIRED by default, OCSP stapling `PREFER` by default (`REQUIRE` optional), host-loaded CRLs MAY; no live OCSP or CRL fetch in v1 | EN-TLS-090 to EN-TLS-097, EN-TLS-206, EN-TLS-207 |
+| Certificate validation | RFC 5280 path validation against a per-socket trust store, name check per RFC 9525 (no CN fallback), chain depth default 4 (1 to 8), verify mode REQUIRED by default, OCSP stapling `PREFER` by default (`REQUIRE` optional), host-loaded CRLs optional; no live OCSP or CRL fetch in v1 | EN-TLS-090 to EN-TLS-097, EN-TLS-206, EN-TLS-207 |
 | Trusted time | Host-set through MGT; on-device SNTP (`FEAT_SNTP`), NTS and Roughtime are off by default and, if built, enabled only by MGT policy; no trusted time means certificate checks fail by default (`STRICT`); TLS never sets device time from peer data | OI-ARCH-15; EN-TLS-096, EN-TLS-184 to EN-TLS-186; EN-SEC-150 to EN-SEC-159 |
 | Mutual TLS | Supported with client credentials; post-handshake client authentication not offered or accepted | EN-TLS-100 to EN-TLS-103 |
 | Approved-only mode (FIPS-ready) | Policy `APPROVED_ONLY` (default off in the general build, required on in a certified configuration) restricts offers to suites 0x1301 and 0x1302 and to approved groups and signatures; the TLS 1.3 KDF is a module service | EN-TLS-215, EN-TLS-219, EN-TLS-220; EN-SEC-190 |
@@ -363,12 +367,12 @@ Regenerated from TLS (30) v0.3.3, SEC (31) v0.3.3 and the ARCH 0.12 algorithm ba
 
 | Function | Algorithms | Source |
 |---|---|---|
-| Bulk AEAD | AES-128/256-GCM (MUST); ChaCha20-Poly1305 when `FEAT_CHACHA` is on (SHOULD; on in v1; hardware only; not in approved mode) | EN-ARCH-024; SEC 3; EN-SEC-010 |
+| Bulk AEAD | AES-128/256-GCM (required per EN-ARCH-024); ChaCha20-Poly1305 when `FEAT_CHACHA` is on (recommended; on in v1; hardware only; not in approved mode) | EN-ARCH-024; SEC 3; EN-SEC-010 |
 | Hash, MAC, KDF | SHA-256, SHA-384, HMAC, HKDF, SP 800-108 counter-mode KDF | SEC 3 |
 | Key agreement | X25519 (standalone use is not approved), ECDH P-256 and P-384 | EN-SEC-012; EN-SEC-190 |
-| Key encapsulation | **ML-KEM-768** (FIPS 203): key generation, encapsulation, decapsulation, each at most 250 us of PKA time; hybrid **X25519MLKEM768** (MUST) and optional SecP256r1MLKEM768, combined only inside CRY; capability bit `CAP_MLKEM` always 1 in v1 | EN-ARCH-024; EN-SEC-012, EN-SEC-138; EN-TLS-210 |
-| Signatures | ECDSA P-256 and P-384 (sign and verify); **ML-DSA-65** (FIPS 204) sign and verify, required for firmware and ownership tokens (`FEAT_PQ_SIG`); Ed25519 verify MAY; RSA-PSS and PKCS#1 v1.5 verify 2048-4096 (RSA sign MAY); LMS (SP 800-208) not in v1 | SEC 3; EN-SEC-012, EN-SEC-168, EN-SEC-169, EN-SEC-203 |
-| Key wrap | AES-256-GCM wrapped blobs; AES-KW MAY | SEC 3, 6.5 |
+| Key encapsulation | **ML-KEM-768** (FIPS 203): key generation, encapsulation, decapsulation, each at most 250 us of PKA time; hybrid **X25519MLKEM768** (required per EN-ARCH-024) and optional SecP256r1MLKEM768, combined only inside CRY; capability bit `CAP_MLKEM` always 1 in v1 | EN-ARCH-024; EN-SEC-012, EN-SEC-138; EN-TLS-210 |
+| Signatures | ECDSA P-256 and P-384 (sign and verify); **ML-DSA-65** (FIPS 204) verify is required for firmware at every boot stage (`FEAT_PQ_SIG`, always on in v1, EN-ARCH-024 / PDL-14); Ed25519 verify optional; RSA-PSS and PKCS#1 v1.5 verify 2048-4096 (RSA sign optional, `FEAT_RSA_SIGN`); LMS (SP 800-208) not in v1 | SEC 3; EN-SEC-012, EN-SEC-168, EN-SEC-169, EN-SEC-203 |
+| Key wrap | AES-256-GCM wrapped blobs; AES-KW optional | SEC 3, 6.5 |
 | Prohibited | MD5, SHA-1, DES/3DES, RC4, RSA below 2048 bits | EN-SEC-002 |
 | Random numbers | Physical noise source per SP 800-90B with continuous health tests; conditioned; CTR_DRBG AES-256 per SP 800-90A | EN-SEC-020 to EN-SEC-026 |
 | Engine channels | At least `CE_CHANNELS` = 8 independent command channels, each operation tagged with its requester domain | EN-SEC-014 |
@@ -405,7 +409,7 @@ The device reports its built values to the host in the REG capability registers 
 
 `PKT_MEM_SIZE` must be at least the ARCH 7.6 formula result for the build's `N_SOCKETS`, `N_TLS_SESSIONS`, `N_PKT_TXQ`, `N_PKT_RXQ`, `N_LINKS`, line rate and `RTT_d`, using the stated efficiencies (EN-ARCH-016). A combination whose formula result exceeds the provisioned memory is rejected at build-configuration time. The formula, its inputs (8 KiB guaranteed send and receive per socket, one 16 KiB TLS record buffer per direction per session, scaled and fixed pools, the L2 packet-path pools, 10% margin) and the marginal costs (about 20 KiB per socket, 36 KiB per TLS session, 363 KiB per millisecond of `RTT_d` at 1 GbE, 9 KiB per added packet queue, all with margin) are in ARCH 7.6 and are not restated here.
 
-At the default the requirement is 1,598,138 B (1.524 MiB) with the L2 packet path (1,381,869 B without it, so the packet path adds 216,269 B). 2 MiB is the smallest power-of-two size that holds a PCIe build, with 499,014 B (23.8%) headroom. With the pool quotas below, SOCK still covers the elastic part up to an `RTT_d` of about 3.5 ms (ARCH 7.6). Pool bookkeeping RAM and the packet-queue descriptor caches are **not** part of `PKT_MEM_SIZE` (ARCH 7.6; MEM 17.6; OI-DS-19).
+At the default the requirement is 1,598,138 B (1.524 MiB) with the L2 packet path (1,381,869 B without it, so the packet path adds 216,269 B). 2 MiB is the smallest power-of-two size that holds a PCIe build, with 499,014 B (23.8%) headroom. With the pool quotas below, SOCK still covers the elastic part up to an `RTT_d` of about 3.5 ms (ARCH 7.6). Cell metadata RAM is outside `PKT_MEM_SIZE`: MEM 13 sizes it at 56 KiB (7 B per cell) at the 2 MiB default, and ARCH 7.6 now adopts that figure (the earlier 40 KiB estimate is withdrawn). Packet-queue descriptor caches are likewise outside `PKT_MEM_SIZE` (ARCH 7.6; MEM 17.6; OI-DS-19).
 
 **Default pool split (2 MiB build, `N_SOCKETS` 8, `N_TLS_SESSIONS` 4, `N_INT_CONN` 8, packet path on with 4 + 4 queues; ARCH 7.2):**
 
@@ -428,7 +432,7 @@ The quotas add up to the 2 MiB default. Quotas other than CTRL, REASM, TLS_REC, 
 
 | `PKT_MEM_SIZE` | Named configurations that fit | Largest `N_SOCKETS` with `T` = `N`/2 | Largest `N_SOCKETS` with `T` = `N` | `FEAT_10G` |
 |---|---|---|---|---|
-| 1.5 MiB | none with the packet path on PCIe (the default build needs 1.524 MiB); SPI/QSPI builds only | 7 | 4 | not supported |
+| 1.5 MiB | none with the packet path on a PCIe-bonded package (the default build needs 1.524 MiB); allowed only on the 144-ball SPI-only package (EN-ARCH-048) | 7 | 4 | not supported |
 | **2 MiB (default)** | the default build and 16/8 and below (16/16 needs 2.11 MiB) | 21 | 14 | not supported |
 | 4 MiB | 64/32, 32/32, 16/16 | 73 | 49 | not supported |
 | 8 MiB | 64/64, 128/64 | 177 | 121 | not supported (minimum 11.00 MiB) |
@@ -546,10 +550,10 @@ Source: SEC (31) v0.3.3 and ARCH 9. Threat model: SEC 14. The whole project is o
 | Feature | Summary | Source |
 |---|---|---|
 | Secure boot | Immutable boot ROM (SROM) verifies the next stage against a root key hash in OTP (at least 4 slots, per-slot revocation); each stage verifies the next; failure falls back to the alternate slot then recovery; boot measurement recorded | EN-SEC-060 to EN-SEC-066; EN-ARCH-007 |
-| Hybrid firmware signatures | Every boot and firmware image carries ECDSA P-384 (SHA-384) plus ML-DSA-65 signatures over the same header and payload hash, and both must verify before the image runs (`FEAT_PQ_SIG`); ML-DSA-65 verification is in CRY, available out of reset; LMS is not in v1 | EN-SEC-168, EN-SEC-169, EN-SEC-203; OI-DS-18 |
-| Open signed firmware | Firmware is never encrypted (the header flag is reserved and an image that sets it is rejected; no decryption key exists); the image format and signing tools are open specification and open-source software with test vectors; reproducible builds SHOULD be supported; no secret in published artifacts | EN-ARCH-040; EN-SEC-170 to EN-SEC-173 |
+| Hybrid firmware signatures | Every boot stage and firmware image carries ECDSA P-384 (SHA-384) plus ML-DSA-65 signatures over the same header and payload hash, and both must verify before the image runs (`FEAT_PQ_SIG`, always on in v1, CAP_FEAT bit 22 kept); ML-DSA-65 verification is in CRY, available out of reset; LMS is not in v1 (`[S]` PDL-14) | EN-ARCH-024; EN-SEC-168, EN-SEC-169, EN-SEC-203 |
+| Open signed firmware | Firmware is never encrypted (the header flag is reserved and an image that sets it is rejected; no decryption key exists); the image format and signing tools are open specification and open-source software with test vectors; reproducible builds are recommended (EN-SEC-173); no secret in published artifacts | EN-ARCH-040; EN-SEC-170 to EN-SEC-173 |
 | Owner-controlled root of trust | The creator controls only the first stage (SROM and BL2); main firmware is verified under the owner authority keys in a sealed owner control block, and the key changes only by authenticated ownership transfer (hybrid-signed unlock token, claim with proof of possession); optional irreversible hard ownership moves the ROM-level root to the owner | EN-ARCH-041; EN-SEC-160 to EN-SEC-167, EN-SEC-230, EN-SEC-231 |
-| Wipe on ownership transfer | A successful claim (and an owner-reset strap event) zeroizes every owner-derived and device secret except the factory device identity (credentials, trust stores, tickets, session keys, configuration, audit log) and advances the key epoch; creator and owner security versions never decrease | EN-SEC-163, EN-SEC-164, EN-SEC-174 |
+| Wipe on ownership transfer | Field ownership transfer is allowed and always wipes all device secrets (no KEEP_DATA) (`[S]` PDL-13). A successful claim (and an owner-reset strap event) zeroizes every owner-derived and device secret except the factory device identity (credentials, trust stores, tickets, session keys, configuration, audit log) and advances the key epoch; creator and owner security versions never decrease | EN-ARCH-046; EN-SEC-163, EN-SEC-164, EN-SEC-174 |
 | Anti-rollback | Security versions for the creator and owner domains; OTP thermometer counters advanced only after commit | EN-SEC-068, EN-SEC-069 |
 | Firmware update | Authenticated only; A/B slots; trial boot with watchdog and bounded attempts; commit; recovery mode; privileged host command | EN-SEC-080 to EN-SEC-087 |
 | Lifecycle | RAW, TEST, PROVISIONING, SECURED, RMA, DECOMMISSIONED; one-way, fail-closed, encoded in OTP; readable by the host | SEC 9; EN-SEC-070 to EN-SEC-072 |
@@ -557,7 +561,7 @@ Source: SEC (31) v0.3.3 and ARCH 9. Threat model: SEC 14. The whole project is o
 | Key store | Keys addressed by handle; non-exportable; attributes fixed at creation; usage and domain binding enforced on every operation; ephemeral keys bound to one TLS session; persistent keys wrapped | EN-SEC-030 to EN-SEC-038; EN-ARCH-013 |
 | Zeroization | On session end, reset, fault, tamper, RMA, ownership transfer, and on host command | EN-SEC-040, EN-SEC-041, EN-SEC-163 |
 | Device identity and attestation | Factory identity key generated on device, never exported; signed attestation of lifecycle state, firmware version, owner state and key hash, and measurements | EN-SEC-050 to EN-SEC-052, EN-SEC-165 |
-| FIPS-ready cryptography | Whole-chip FIPS 140-3 module boundary (single-chip embodiment); approved-only mode `APPROVED_ONLY`; approved-algorithm table including ML-KEM-768 and the module-enforced hybrid X25519MLKEM768 (standalone X25519 and ChaCha20-Poly1305 are non-approved); CASTs before first output, pairwise consistency tests, error state `SEC_FAULT`; provisional overall target Level 2 with a Level 3-ready design; certification is later and not claimed | EN-ARCH-042; EN-SEC-190 to EN-SEC-199, EN-SEC-201, EN-SEC-202 |
+| FIPS-ready cryptography | Whole-chip FIPS 140-3 module boundary (single-chip embodiment) (`[S]` PDL-15); approved-only mode `APPROVED_ONLY`; approved-algorithm table including ML-KEM-768 and the module-enforced hybrid X25519MLKEM768 (standalone X25519 and ChaCha20-Poly1305 are non-approved); CASTs before first output, pairwise consistency tests, error state `SEC_FAULT`; provisional overall target Level 2 (Security proposes Level 2) with a Level 3-ready design; certification is later and not claimed | EN-ARCH-042, EN-ARCH-047; EN-SEC-190 to EN-SEC-199, EN-SEC-201, EN-SEC-202 |
 | EU Cyber Resilience Act | Secure by default, SBOM in the signed image header, vulnerability-handling hooks, security support period of at least five years stored in the header, security logging and data erasure, attack-surface minimization | EN-SEC-180 to EN-SEC-188 |
 | Packet-path isolation | Host packet path is a separate trust domain: default-deny steering, DEVICE_STACK frames never reach the host, host DMA limited to PKT_RX and PKT_TX, descriptors copied in and validated, egress anti-spoof filter, fair-share arbitration, per-queue fault containment | EN-ARCH-030 to EN-ARCH-036; EN-SEC-210 to EN-SEC-229 |
 | Shared-MAC controls (`FEAT_SHARED_MAC`, off by default) | Enable only with the LIF down and by `L2_ADMIN`; lockable off by a sticky lock that survives reset until an ownership-authenticated change; steering by ownership with an unmatched frame DROP; host egress source MAC/IP/port ownership check; ownership map published before traffic by atomic swap and fail-closed; link-layer keys isolated from the host path | EN-SEC-238, EN-SEC-240 to EN-SEC-244; OI-DS-15 |
@@ -610,7 +614,7 @@ Numbers below are from MEM (13) Section 17 and are engineering estimates `[E]` p
 | Host power mapping | PCIe D-states and ASPM map onto these in HIF (12) | ARCH 8.3 |
 | Link power save | Signalled on the LAI (`ps_state` events, `ps_hint` op); Ethernet uses EEE LPI with `FEAT_EEE` when the external PHY supports it | ARCH 8.3; EN-ARCH-044 |
 | Host power command | POWER_CTRL | REG 9.3 |
-| Clock domains | `clk_ref` 25 MHz crystal or external (+/- 50 ppm); `clk_core` 250 MHz (1G builds MAY run 125 MHz); `clk_cpu` 400 MHz (200 MHz low-power profile); line clocks `clk_rx`/`clk_tx` 125 MHz (1G) or 156.25 MHz (`FEAT_10G`); PCIe PIPE clock 125/250 MHz from the 100 MHz REFCLK; SPI SCLK up to 50 MHz; NVM clock 100 MHz (flash SCK up to 50 MHz); always-on 32.768 kHz | MEM 6.1; ARCH 8.1 |
+| Clock domains | `clk_ref` 25 MHz crystal or external (+/- 50 ppm); `clk_core` 250 MHz (1G builds may run 125 MHz); `clk_cpu` 400 MHz (200 MHz low-power profile); line clocks `clk_rx`/`clk_tx` 125 MHz (1G) or 156.25 MHz (`FEAT_10G`); PCIe PIPE clock 125/250 MHz from the 100 MHz REFCLK; SPI SCLK up to 50 MHz; NVM clock 100 MHz (flash SCK up to 50 MHz); always-on 32.768 kHz | MEM 6.1; ARCH 8.1 |
 | Reset levels | Power-on, device warm, function (PCIe FLR or SPI reset command), link, block soft, host transport (PERST_N / SPI_RST_N) | ARCH 8.2; MEM 7.1 |
 | Reset sequence | Strap latch, SROM verifies BL2 and BL2 verifies firmware (ECDSA P-384 and ML-DSA-65), `fw_release`, firmware init to READY | MEM 7.2; EN-MEM-193 |
 
@@ -660,7 +664,7 @@ Pins of the host transport not selected by `HOST_SEL` are held in their reset st
 |---|---|---|
 | Supply rails | `VDD_CORE` 0.80 V +/-5%; `VDD_AO` 0.80 V +/-5% (may tie to `VDD_CORE` if SLEEP is not used); `VDDA_SD_L` / `VDDA_SD_H` 0.90 V / 1.80 V +/-3% (SerDes); `VDDA_PCIE_L` / `VDDA_PCIE_H` 0.90 V / 1.80 V +/-3%; `VDD_OTP` 1.80 V +/-5% (OTP program supply). No PHY analog rail | MEM 17.3; EN-ARCH-044 |
 | I/O banks | `VDDIO_HOST` 1.8 V or 3.3 V +/-10%; `VDDIO_ETH` 1.8, 2.5 or 3.3 V +/-5% (RGMII 2.5 V typical; MDIO, `PHY_RST_N`, `PHY_INT_N`, SFP sideband); `VDDIO_FLASH` 1.8 V or 3.3 V +/-10%; `VDDIO_MISC` 1.8 V or 3.3 V +/-10% | MEM 17.3 |
-| MDIO at 1.2 V (PDL-12) | **TBD**: the option MUST exist (EN-IFC-038); MEM 17.3 and PHY 15.2 list no 1.2 V rail, and PHY 11 still says an external level shifter is needed | OI-ARCH-41; OI-DS-20 |
+| MDIO at 1.2 V (PDL-12) | **TBD**: the option is required per EN-IFC-038; MEM 17.3 and PHY 15.2 list no 1.2 V rail, and PHY 11 still says an external level shifter is needed | OI-ARCH-41; OI-DS-20 |
 | Power sequencing | Any order permitted; `POR_N` stays low until all rails are within tolerance plus 1 ms; I/O are fail-safe (no back-powering) when their `VDDIO` is off | MEM 17.3 |
 | DC, Ethernet bank (`VDDIO_ETH`) | VIH min / VIL max: 0.65 x VDDIO / 0.35 x VDDIO at 1.8 V; 1.7 / 0.7 V at 2.5 V; 2.0 / 0.8 V at 3.3 V. VOH min / VOL max: VDDIO - 0.45 / 0.45 V (1.8 V); 2.0 / 0.4 V (2.5 V); 2.4 / 0.4 V (3.3 V). Input capacitance at most 5 pF; RGMII driver impedance 50 ohm +/-20% | PHY 15.2 |
 | DC, host bank (`VDDIO_HOST`) | VIH min / VIL max: 0.65 x VDDIO / 0.35 x VDDIO at 1.8 V; 2.0 / 0.8 V at 3.3 V. VOH min / VOL max: VDDIO - 0.45 / 0.45 V at 4 mA (1.8 V); 2.4 / 0.4 V at 8 mA (3.3 V). Weak pulls 30-90 kohm; Schmitt hysteresis at least 0.1 x VDDIO; open-drain sink at least 4 mA at 1.8 V and 8 mA at 3.3 V | HIF 16.2 |
@@ -697,7 +701,7 @@ Block shares: on-die PHY block 20 mW digital plus RGMII I/O 35 mW at 2.5 V (RGMI
 | Item | Specification | Source |
 |---|---|---|
 | Full package | 196-ball FCBGA, 0.8 mm pitch, 12 x 12 mm (proposal): 84 signals + 112 power/ground/analog supply balls on the baseline; 88 signals + 108 with `PCIE_LANES` = 2. Differential pairs on the outer two rows | MEM 17.2 |
-| SPI-only option | 144-ball, 0.65 mm pitch, 9 x 9 mm (proposal): same die, SPI/QSPI only; PCIe and SerDes balls absent, so Ethernet is RGMII only (no SGMII, 1000BASE-X or `FEAT_10G`) and the L2 packet path exists only with `FEAT_PKT_SPI` | MEM 17.2; PHY 15.1; OI-ARCH-35 |
+| SPI-only option | 144-ball, 0.65 mm pitch, 9 x 9 mm (proposal): package option of the same die, not a separate product (EN-ARCH-048, `[R]` 20:15 PT). PCIe pins unbonded and SPI/QSPI fixed by strap. MEM 17.2 also omits SerDes balls in this sketch, so Ethernet would be RGMII only there (no SGMII, 1000BASE-X or `FEAT_10G`) — confirm with Hardware Engineer. The L2 packet path exists only with `FEAT_PKT_SPI`. 1.5 MiB packet memory is allowed only for this package (ARCH 7.6) | MEM 17.2; PHY 15.1; EN-ARCH-048; OI-ARCH-28 |
 | `FEAT_10G` builds | Need PCIe Gen3 x2 or Gen4 x1 and the 196-ball package | HIF 7.4, 16.5 |
 | Ball map, ordering package codes | **TBD** | MEM 17.2 (proposal) |
 
@@ -714,7 +718,7 @@ The pin tables above already match an external PHY: PHY 10 Section 15.1 drives a
 | PHY 10 v0.4 | OI-PHY-01 (integrated 1000BASE-T "deferred to Scott"), OI-PHY-06 (PTP) and OI-PHY-08 (MDIO voltage) are still open; Section 11 says a 1.2 V clause 45 PHY needs an external level shifter, and Section 15.2 has no 1.2 V row. PDL-10, PDL-11 and PDL-12 decide all three. 10G attach (SFP+/SFI or USXGMII) is consistent with EN-ARCH-044 but not yet with OI-ARCH-40 | OI-DS-20 |
 | MAC 11 v0.5 | Still owns and specifies IF-03 (retired in IFC 0.10; replaced by IF-29 and IF-30) and IF-25 (owner is now PSW, IFC 0.12.1); SHARED_MAC is a plain optional mode with `MISS_ACT` default TO_HOST (EN-SEC-240 and ARCH 5.6: `FEAT_SHARED_MAC`, steering miss DROP); keeps OI-MAC-05 (PTP) open; no MAC block shown with the PSW name | OI-DS-15, OI-DS-20 |
 | HIF 12 v0.4 | Header "aligned with ARCH v0.9"; IF-25 consumed from MAC, "activation pending in IFC" (OI-HIF-01); `FEAT_PKT_SPI` and PKT pools listed as requests | OI-DS-20 |
-| MEM 13 v0.4 | Header "aligned with ARCH v0.9"; `PLT_BUILD_CFG` lists `FEAT_TLS12` at bit 3 and a requested `FEAT_EXTMEM` at bit 9, a numbering that differs from REG `CAP_FEAT`; pools PKT_RX/PKT_TX are "proposed" and the host-frame pools were absent in v0.9; cell metadata RAM 56 KiB (CMR 7 B per cell) against ARCH 7.6 "about 40 KiB"; no 1.2 V MDIO bank, no external-DRAM pins | OI-DS-16, OI-DS-19, OI-DS-20, OI-DS-21 |
+| MEM 13 v0.4 | Header "aligned with ARCH v0.9"; `PLT_BUILD_CFG` lists `FEAT_TLS12` at bit 3 and a requested `FEAT_EXTMEM` at bit 9, a numbering that differs from REG `CAP_FEAT` (ARCH now registers `FEAT_EXTMEM` at bit 26); pools PKT_RX/PKT_TX are "proposed" and the host-frame pools were absent in v0.9; cell metadata RAM 56 KiB is now adopted in ARCH 7.6; no 1.2 V MDIO bank, no external-DRAM pins | OI-DS-16, OI-DS-19, OI-DS-20, OI-DS-21 |
 
 ---
 
@@ -725,6 +729,7 @@ The pin tables above already match an external PHY: PHY 10 Section 15.1 drives a
 | 0.1 | 2026-12-04 | First draft: all content sections; pinout, electrical, timing, power and package carried as TBD placeholders except PHY pins and timing. Scope-sensitive items collected in Section 0. |
 | 0.2 | 2026-12-04 | ARCH/IFC 0.9: filled capacity and memory from ARCH 7.5/7.6 (default `PKT_MEM_SIZE` 2 MiB, supported-configuration table, pool quotas, `TMR_CAP`); applied EN-ARCH-024/025/026 and the new feature tags; closed OI-DS-03, OI-DS-04, OI-DS-05, OI-DS-08, OI-DS-09. Hardware inputs still absent except PHY. |
 | 0.3 | 2026-12-04 | ARCH/IFC 0.12.1, TLS/SEC 0.3.3, REG 0.5, L3/TCP 0.7. Added the L2 packet path (PSW, IF-25 queues, offloads, `FEAT_PKT_SPI`, separate and optional shared MAC), LAI and `N_LINKS`, Wi-Fi roadmap, open-source/CRA/FIPS-ready/owner-root-of-trust content, external PHY, no PTP with timestamp hooks, 1.2 V MDIO option; regenerated Section 6 (TLS 1.3 only, no 0-RTT, X25519MLKEM768, ML-KEM-768, ML-DSA-65, hybrid firmware signatures); rebuilt Sections 2, 7 and 13; feature tag table with `CAP_FEAT` bits 0 to 25; closed OI-DS-01 and OI-DS-02; opened OI-DS-14 to OI-DS-21; added EN-DS-008, EN-DS-009. |
+| 0.4 | 2026-12-04 20:24 PT | Synced to ARCH/IFC 0.13 and PDL rows 13-16 (wipe-on-transfer, hybrid P-384 + ML-DSA-65 MUST at every stage with `FEAT_PQ_SIG` always on, whole-chip FIPS boundary, license now PDL-16). 144-ball SPI-only package recorded as a package option (EN-ARCH-048) and tied to the 1.5 MiB sizing note. Tags `FEAT_EXTMEM`, `FEAT_RSA_SIGN`, reserved `FEAT_EARLY_DATA` added. RFC 2119 keywords in descriptive table rows attributed or lowercased (CR-15). Cell metadata RAM 56 KiB adopted. Closed OI-DS-18; ARCH halves of OI-DS-16, OI-DS-19 and OI-DS-21 closed. |
 
 ---
 
@@ -734,11 +739,11 @@ The pin tables above already match an external PHY: PHY 10 Section 15.1 drives a
 The data sheet is informative; these requirements govern how it is maintained.
 
 - **EN-DS-001** [MUST] Every quantitative value, feature statement and limit in this data sheet MUST cite its source by module file and section or requirement ID, or be explicitly marked with a status mark of the header (`[S]`, `[R]`, `[D]`, `[T]`, `[E]`, `[RES]`, `[RM]`) or TBD. *Ref:* PROJECT.md Document conventions. *Verify:* Document review checklist; script check that every cited `EN-` and `OI-` ID exists in the spec directory.
-- **EN-DS-002** [MUST] Pinout, electrical, timing, power and package values MUST come from Hardware Engineer-owned files (10, 11, 12, 13); where those files lack them the data sheet MUST show a TBD placeholder naming the missing source and MUST NOT state an invented number. *Ref:* EN-DS-001. *Verify:* Review that every number in Section 13 traces to a PHY, HIF or MEM section. (v0.3: the four inputs are present; the 1.2 V MDIO option remains TBD.)
+- **EN-DS-002** [MUST] Pinout, electrical, timing, power and package values MUST come from Hardware Engineer-owned files (10, 11, 12, 13); where those files lack them the data sheet MUST show a TBD placeholder naming the missing source and MUST NOT state an invented number. *Ref:* EN-DS-001. *Verify:* Review that every number in Section 13 traces to a PHY, HIF or MEM section. (v0.4: the four inputs are present; the 1.2 V MDIO option remains TBD.)
 - **EN-DS-003** [MUST] Capacity MUST be expressed with the names `N_SOCKETS`, `N_TLS_SESSIONS`, `N_INT_CONN` and `PKT_MEM_SIZE`; numeric defaults MUST appear only in Section 0, Section 2.1 and Section 7 and be labelled as defaults. *Ref:* PROJECT.md Document conventions. *Verify:* Text search for hard-coded counts outside those sections.
 - **EN-DS-004** [MUST] Optional features MUST be identified by the `FEAT_` tags of the canonical list in ARCH Section 2; the data sheet MUST NOT introduce tags or aliases, and sibling tags missing from ARCH MUST be listed as open items. *Ref:* ARCH Section 2. *Verify:* Compare the Section 2 table with ARCH Section 2.
 - **EN-DS-005** [SHOULD] Values derived from another module (for example memory sizing from ARCH 7.6) SHOULD be regenerated, and the source-version row in the file header updated, whenever the source module's version changes. *Ref:* EN-DS-001. *Verify:* Review at each Project Lead consistency pass.
-- **EN-DS-006** [MUST] Values that are Architect defaults, adopted targets or Hardware Engineer estimates MUST be marked `[D]`, `[T]` or `[E]`, and values with no source yet MUST be marked TBD; neither MAY be stated as a final number until the owner or Scott confirms them. *Ref:* ARCH Section 12. *Verify:* Section 0 review. (v0.3: the `[P]` provisional mark is retired because PDL-1 and PDL-2 are decided; the ID is kept.)
+- **EN-DS-006** [MUST] Values that are Architect defaults, adopted targets or Hardware Engineer estimates MUST be marked `[D]`, `[T]` or `[E]`, and values with no source yet MUST be marked TBD; neither MAY be stated as a final number until the owner or Scott confirms them. *Ref:* ARCH Section 12. *Verify:* Section 0 review. (v0.4: the `[P]` provisional mark remains retired because PDL-1 and PDL-2 are decided; the ID is kept.)
 - **EN-DS-007** [MUST] The data sheet MUST NOT override a module specification; when the data sheet and a module specification differ, the module specification governs and the difference MUST be logged as an open issue in this file. *Ref:* PROJECT.md Rules. *Verify:* Open-issue list review.
 - **EN-DS-008** [MUST] A function that v1 does not have (TLS 1.2, 0-RTT early data, an integrated Ethernet PHY, IEEE 1588 / PTP, Wi-Fi RTL or firmware) MUST be stated only as absent or as roadmap, never as "supported but disabled", and a deleted tag (`FEAT_TLS12`) MUST appear only as deleted. *Ref:* PDL-5, PDL-10, PDL-11, PDL-4; EN-ARCH-043, EN-ARCH-044, EN-ARCH-045; SEC OI-SEC-35. *Verify:* Text search of this file for those terms.
 - **EN-DS-009** [MUST] Each hardware input whose owner file predates the ARCH version cited in the source-version row MUST be listed in Section 13.8 with an open issue, and the module file governs until its owner updates it. *Ref:* EN-DS-007. *Verify:* Compare file modification times and header version rows with ARCH.
@@ -762,12 +767,12 @@ The data sheet is informative; these requirements govern how it is maintained.
 | OI-DS-10 | OPEN | No source for absolute maximum ratings, ESD, reliability, regulatory or certification claims. Operating temperature and theta-JA exist only as MEM estimates. | TBD in Sections 13.3 and 13.7. | Hardware Engineer, Project Lead |
 | OI-DS-11 | RESOLVED | v1 scope: both PCIe and SPI/QSPI stay (2026-12-04). Note: "raw Ethernet out" of the 19:14 PT decision was reversed by PDL-3 (L2 packet path in v1). | DS Sections 4 and 4.2 follow PDL-2 and PDL-3. Kept for ID stability. | none |
 | OI-DS-12 | RESOLVED | Test mode scope (EN-ARCH-014, EN-ARCH-020, EN-ARCH-021). | DS Section 11.4 follows ARCH. Kept for ID stability. | none |
-| OI-DS-13 | OPEN | Source drift. This draft follows ARCH/IFC 0.12.1 (installed 20:04 PT), TLS/SEC 0.3.3 (20:02 PT), REG 0.5 and L3/TCP 0.7 (20:05 PT); sources keep moving and several hardware files predate ARCH 0.12. | Regenerate derived rows when a source changes (EN-DS-005, EN-DS-009). | Systems Architect |
-| OI-DS-14 | OPEN | Items that follow open ARCH issues and may change a DS number or wording: OI-ARCH-39 (RTL/firmware/tool license; the specification license is CC BY-SA 4.0), OI-ARCH-40 (which 10G attach is mandatory, USXGMII or XFI/SFI, and the strap default), OI-ARCH-41 (which MDIO voltages remain and whether the 1.2 V option is its own bank). | DS shows the PDL and ARCH wording and marks the license TBD. Update Sections 0, 5.1 and 13 when ARCH resolves them. | Systems Architect, Hardware Engineer, Scott |
+| OI-DS-13 | OPEN | Source drift. This draft follows ARCH/IFC 0.13, TLS/SEC 0.3.3, REG 0.6, L3/TCP 0.7.2 and VER 0.10.1; sources keep moving and several hardware files predate ARCH 0.12. | Regenerate derived rows when a source changes (EN-DS-005, EN-DS-009). | Systems Architect |
+| OI-DS-14 | OPEN | Items that follow open ARCH issues and may change a DS number or wording: OI-ARCH-39 (RTL/firmware/tool license; the specification license is CC BY-SA 4.0, PDL-16), OI-ARCH-40 (which 10G attach is mandatory, USXGMII or XFI/SFI, and the strap default), OI-ARCH-41 (which MDIO voltages remain and whether the 1.2 V option is its own bank). | DS shows the PDL and ARCH wording and marks the license TBD. Update Sections 0, 5.1 and 13 when ARCH resolves them. | Systems Architect, Hardware Engineer, Scott |
 | OI-DS-15 | OPEN | `FEAT_SHARED_MAC` sync. ARCH 0.12.1 and SEC 0.3.3 settle the steering-miss action (DROP) and the controls EN-SEC-238 to EN-SEC-244; MAC 11 still shows `MISS_ACT` default TO_HOST and SHARED as an ordinary mode; REG 40 v0.5 has no `CAP_FEAT` bit 25 and no sticky `ADMIN_LOCK` bit (proposed `SHARED_MAC_OFF`); MGT, L3 20 (Section 17) and PKT 44 are not yet aligned. | DS states DROP (EN-SEC-240). Owners align their files. | Hardware Engineer, Host SW Interface Engineer, Protocol Stack Engineer |
-| OI-DS-16 | OPEN | Tags outside the ARCH list or deleted: `FEAT_RSA_SIGN` (TLS), `FEAT_EXTMEM` (MEM, requested), `FEAT_EARLY_DATA` (TLS, reserved; should be dropped with 0-RTT, OI-TLS-19); `FEAT_TLS12` is deleted in ARCH but still listed at bit 3 in MEM `PLT_BUILD_CFG` and in REG. | DS lists none as a tag except the deleted `FEAT_TLS12` row. Owners remove or request them (EN-DS-004). | Security Engineer, Hardware Engineer, Host SW Interface Engineer |
-| OI-DS-17 | OPEN | REG 40 v0.5 `CAP_FEAT` defines bits 0 to 22; ARCH 2 and IFC 0.12.1 assign bit 23 `FEAT_EXT_PSK`, bit 24 `FEAT_PTP` (reserved) and bit 25 `FEAT_SHARED_MAC`. | DS Section 2 follows ARCH. REG adds the three bits. | Host SW Interface Engineer |
-| OI-DS-18 | OPEN | `FEAT_PQ_SIG` strength: ARCH 2 and EN-ARCH-024 call hybrid ECDSA P-384 plus ML-DSA-65 firmware signatures SHOULD, while SEC EN-SEC-168 is MUST (with the tag on), EN-SEC-203 requires ML-DSA-65 verification in hardware, and the boot-time budget is provisional (OI-SEC-33). | DS Section 10 states the SEC requirement and marks the tag on by default. Architect to align ARCH with SEC. | Systems Architect, Security Engineer |
-| OI-DS-19 | OPEN | Memory sizing differences: MEM 17.6 cell metadata RAM is 56 KiB (7 B per cell) while ARCH 7.6 assumes about 40 KiB and keeps bookkeeping RAM outside `PKT_MEM_SIZE`; MEM pool rows PKT_RX and PKT_TX are still "proposed"; MEM header aligned only with ARCH 0.9. | DS Section 7 follows ARCH 7.6 and reports the MEM figure separately. | Hardware Engineer, Systems Architect |
-| OI-DS-20 | OPEN | Hardware files predate ARCH 0.12 (19:47 PT versus 20:00 PT): PHY 10 (OI-PHY-01, OI-PHY-06, OI-PHY-08 and the 1.2 V level-shifter statement), MAC 11 (IF-03, IF-25 owner, timestamps OI-MAC-05, shared-MAC wording), HIF 12 (IF-25 provider and request wording), MEM 13 (feature bits, 1.2 V MDIO bank). See Section 13.8. | DS follows ARCH 0.12.1 and flags each stale item. Owners update their files. | Hardware Engineer |
-| OI-DS-21 | OPEN | External DRAM: ARCH 7.5 allows `PKT_MEM_SIZE` above the on-chip capacity through external DRAM and the 10G builds need it, but no DRAM pins, supplies or package option exist in MEM 13 Section 17 or `FEAT_EXTMEM` in ARCH. | Section 7.3 shows rows above 2 MiB as formula results only; Section 13.2 lists no DRAM pins. | Hardware Engineer, Systems Architect |
+| OI-DS-16 | OPEN (ARCH half closed in v0.4) | Tags outside the ARCH list or deleted. | ARCH 0.13 registers `FEAT_EXTMEM` (bit 26, default off), `FEAT_RSA_SIGN` (bit 27, default off) and reserved `FEAT_EARLY_DATA` (bit 28, never built in v1, EN-TLS-070). Residual: MEM `PLT_BUILD_CFG` still lists `FEAT_TLS12` at bit 3 and `FEAT_EXTMEM` at bit 9, which is `FEAT_FEC` in CAP_FEAT (CR-24). Owners adopt the ARCH numbering. | Hardware Engineer, Host SW Interface Engineer |
+| OI-DS-17 | OPEN | REG 40 v0.6 `CAP_FEAT` may still lag ARCH 2, which assigns bits 23-28 (`FEAT_EXT_PSK`, reserved `FEAT_PTP`, `FEAT_SHARED_MAC`, `FEAT_EXTMEM`, `FEAT_RSA_SIGN`, reserved `FEAT_EARLY_DATA`). | DS Section 2 follows ARCH. REG adds bits 23-28. | Host SW Interface Engineer |
+| OI-DS-18 | RESOLVED (ARCH 0.13, PDL-14, 2026-12-04 20:15 PT) | `FEAT_PQ_SIG` strength. | ARCH EN-ARCH-024 now makes ML-DSA-65 verification MUST; hybrid P-384 + ML-DSA-65 is required at every boot stage; LMS is not in v1; the tag is always on in v1 and keeps CAP_FEAT bit 22. Aligns with SEC EN-SEC-168 and EN-SEC-203. Residual: boot-time budget remains provisional (OI-SEC-33). | none |
+| OI-DS-19 | OPEN (ARCH half closed in v0.4) | Memory sizing differences. | ARCH 7.6 now adopts the MEM 56 KiB CMR figure (7 B per cell at 2 MiB; `CIW`+36+7 ECC), still outside `PKT_MEM_SIZE` (CR-27). Residual: MEM pool rows PKT_RX and PKT_TX are still "proposed"; MEM header aligned only with ARCH 0.9. | Hardware Engineer |
+| OI-DS-20 | OPEN | Hardware files predate ARCH 0.12 (19:47 PT versus 20:00 PT): PHY 10 (OI-PHY-01, OI-PHY-06, OI-PHY-08 and the 1.2 V level-shifter statement), MAC 11 (IF-03, IF-25 owner, timestamps OI-MAC-05, shared-MAC wording), HIF 12 (IF-25 provider and request wording), MEM 13 (feature bits, 1.2 V MDIO bank). See Section 13.8. | DS follows ARCH 0.13 and flags each stale item. Owners update their files. | Hardware Engineer |
+| OI-DS-21 | OPEN (ARCH half closed in v0.4) | External DRAM. | ARCH 0.13 registers `FEAT_EXTMEM` (bit 26, default off, OI-ARCH-44). Configurations that fit the chosen on-chip SRAM, including 1024/256 at 31.25 MiB in a 32 MiB array, do not require DRAM. Residual: no DRAM pins, supplies or package option exist in MEM 13 Section 17. | Hardware Engineer |

@@ -1,6 +1,6 @@
 # 40 - Register Map and Command/Completion Protocol (REG)
 
-| Module | REG | Version | 0.6 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
+| Module | REG | Version | 0.6.1 | Status | Draft | Owner | Host Software Interface Engineer | Depends on | ARCH, IFC, SCE, API, MGT, HIF, MEM, L3, TCP, TLS, SEC |
 
 File spec/40-register-map.md. Requirement IDs `EN-REG-NNN`, open issues `OI-REG-NN`. Reports to Project Lead.
 Aligned with ARCH (00) v0.12, IFC (01) v0.12, HIF (12) v0.4, MAC (11) v0.5, SEC (31) v0.3.3, TLS (30) v0.3.3 and VER (50) v0.8 (ARCH v0.11 renames the packet-switch block PSW; PKT stays the module ID of 44). Consumed by API (41), MGT (42), SCE (43), HIF (12), VER (50), the host
@@ -33,6 +33,7 @@ offload capability and enable bits for `FEAT_TSO`/`FEAT_RSS`/`FEAT_LRO` (Table 4
 (`FEAT_PKT_SPI`, `FEAT_TSO`, `FEAT_RSS`, `FEAT_LRO`, `FEAT_WIFI`, `FEAT_NTS`, `FEAT_ROUGHTIME`, `FEAT_PQ_SIG`); `FEAT_TLS12` is
 deleted in ARCH (bit 3 stays 0); drop reasons 52-62 for the host path; read side effects stated per register (TF-REG-05).
 EN-REG-146 to EN-REG-154 are new; every requirement now carries a `*Verify:*` line (VER 50 Section 16.2).
+v0.6.1 (2026-12-04): Section 10.9 `LinkRecord` gains `max_mtu`, `n_ucast_addr` and `mcast_filter`; `LINK_SET` gains operations 6 UCAST_LIST and 7 MCAST_FILTER and the `SET_MTU` range (MGT 42 Section 4.11, EN-MGT-039); the record is 64 bytes again (the field list summed to 60).
 v0.6 (2026-12-04): upstream batch folded in. ARCH/IFC v0.11 and v0.12: `CAP_FEAT` bits 0-25 recorded (bit 23 `FEAT_EXT_PSK` on, bit 24
 `FEAT_PTP` reserved 0, bit 25 `FEAT_SHARED_MAC` off by default), `CAP0.PSK` mirrors `FEAT_EXT_PSK`; drop summary rows 6, 26, 39 and 51-55
 per IFC Section 3.12 (the v0.5 rows 52-62 are replaced); IF-13 v0.2 two-instance routing by opcode range (Section 1.2, closes OI-REG-08);
@@ -1776,12 +1777,12 @@ every lifecycle state and are not gated by test mode. A link type or build that 
 
 `LinkRecord` (64 bytes, little-endian; `LINK_GET` Out BUF): `{u8 type; u8 flags (bit 0 link up, 1 enabled, 2 power-save, 3 EEE active, 4 FEC active);
 u16 mtu; u32 speed_mbps; u32 caps (IF-29 `link_caps`); u8 mac[6]; u16 rsvd; u32 phy_id; u8 mdio_addr; u8 if_mode; u16 phy_status;
-u32 abilities (speed bits as in `link_caps`); u32 link_down_events; u32 link_up_events; u8 rsvd[20]}`.
+u32 abilities (speed bits as in `link_caps`); u32 link_down_events; u32 link_up_events; u16 max_mtu (IF-29 `link_caps`); u8 n_ucast_addr (entries the link filter holds, entry 0 is the link MAC); u8 mcast_filter (0 none, 1 list, 2 all); u8 rsvd[20]}`.
 
 | Opcode | SQE fields | CQE fields | Errors (besides generic) |
 |---|---|---|---|
 | LINK_GET | P0[3:0] link. Out BUF >= 64 B. | RESULT0 = 64 (`LinkRecord`). | `INVALID_FIELD`, `BUFFER_TOO_SMALL` |
-| LINK_SET | P0[3:0] link; P0[11:8] op: 0 ENABLE, 1 DISABLE (the link only; the interface-down state that `L2_ADMIN` changes need is `NET_DOWN`), 2 SET_MTU (P1 = bytes), 3 POWER_SAVE (P1 = 0/1), 4 EEE (P1 = 0/1, `FEAT_EEE`), 5 FEC (P1 = 0 off, 1 auto, 2 clause 74; `FEAT_FEC`). | RESULT0 = previous value of the item (0 for ENABLE/DISABLE). | `INVALID_FIELD`, `NOT_SUPPORTED`, `PERMISSION` (`CFG_LOCK`), `BUSY` (link change in progress) |
+| LINK_SET | P0[3:0] link; P0[11:8] op: 0 ENABLE, 1 DISABLE (the link only; the interface-down state that `L2_ADMIN` changes need is `NET_DOWN`), 2 SET_MTU (P1 = bytes), 3 POWER_SAVE (P1 = 0/1), 4 EEE (P1 = 0/1, `FEAT_EEE`), 5 FEC (P1 = 0 off, 1 auto, 2 clause 74; `FEAT_FEC`), 6 UCAST_LIST (P1 = n additional unicast addresses, at most `n_ucast_addr` - 1; In BUF = n x 6-byte MAC; replaces the list), 7 MCAST_FILTER (P1 = 0 none, 1 list, 2 all; for 1: P2 = n and In BUF = n x 6-byte group addresses; replaces the list). Operations 6 and 7 program the link-level receive filters (IF-29 `link_cfg`) and do not change the L2 steering rules. | RESULT0 = previous value of the item (0 for ENABLE/DISABLE and the list operations). | `INVALID_FIELD` (SET_MTU outside 68 to `max_mtu`; RESULT1 = `max_mtu`), `NO_RESOURCES` (a list that does not fit), `NOT_SUPPORTED`, `PERMISSION` (`CFG_LOCK`), `BUSY` (link change in progress) |
 | PHY_MDIO | P0[3:0] link; P0[4] write; P0[5] clause (0 clause 22, 1 clause 45); P0[12:8] device (clause 45; 0 for clause 22); P0[23:16] MDIO port address (0xFF = the PHY of `LINK_PHY_STATUS.MDIO_ADDR`); P1[15:0] register; P2[15:0] value (write). | RESULT0 = value read (read) or written (write). | `TIMEOUT` (no MDIO response), `PERMISSION` (a write without privilege CFG), `INVALID_FIELD` |
 | PHY_CTRL | P0[3:0] link; P0[11:8] op: 0 RESET (pulse `PHY_RST_N`, then rediscover the identifier), 1 RESTART_AN, 2 LOOPBACK (P1 = 0 off, 1 PHY loopback, 2 MAC loopback), 3-15 reserved. | RESULT0 = 0. | `INVALID_FIELD`, `NOT_SUPPORTED`, `TIMEOUT`, `BUSY` |
 
