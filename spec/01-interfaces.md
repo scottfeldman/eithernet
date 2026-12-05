@@ -1,18 +1,23 @@
 # 01 - Interface Conventions and Internal Interface Catalog (IFC)
 
-| Module | IFC | Version | 0.10 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
+| Module | IFC | Version | 0.11 | Status | Draft | Owner | Systems Architect | Depends on | ARCH |
 
 Companion: spec/00-architecture.md (ARCH). Feature tags follow the canonical `FEAT_*` list in ARCH Section 2
 (`FEAT_L2PT`, `FEAT_EEE`, and the rest; `FEAT_TLS12` is deleted). The living data sheet DS (spec/60-datasheet.md), also owned by the
 Systems Architect, summarizes this catalog; DS is not normative over IFC. Reports to Project Lead.
-Last updated 2026-12-04 19:51 PT (America/Los_Angeles).
+Last updated 2026-12-04 19:55 PT (America/Los_Angeles).
 
 v0.9 (2026-12-04): IF-07 v0.2 (adopts TCP 21 v0.4 additions: `owner_ctx`, `early_data`, flag bits, owner-range codes, REUSEADDR and
 urgent-data rulings); IF-04 v0.2 and IF-05 v0.2 (adopt L3 20 v0.4 detail); IF-17 capacity rule EN-IFC-030 (derived `TMR_CAP`,
 ARCH EN-ARCH-023); IF-25 and OI-IFC-07 no longer provisional (decided by Scott, 2026-12-04 19:14 PT).
 
+v0.11 (2026-12-04): device-wide drop-reason enum `DropCode` (Section 3.12, EN-IFC-036); IF-13 v0.2 (command references,
+second instance for management queues); IF-05 v0.3 (DNS outcome codes: NXDOMAIN vs NODATA); IF-07 v0.3 (UDP multicast
+membership); IF-08 v0.2 (adopts TLS 30 v0.2.1 proposal: `resume_ref`, `psk_id`, `tcp_opts`, exporter, peer certificate,
+`tls_code`, plus `abort`); packet-switch block renamed PSW (was PKT; PKT is spec/44). New EN-IFC-036, EN-IFC-037. No ID reused.
+
 v0.10 (2026-12-04): Link Abstraction Interface IF-29 `lai` and the L2 packet path (Scott, PROJECT.md Product decisions log rows 3
-and 4, cited PDL-3, PDL-4). IF-03 retired and replaced by IF-29 + IF-30 `pkt_net`; IF-25 `l2pt` activated (PKT <-> HIF, adopting
+and 4, cited PDL-3, PDL-4). IF-03 retired and replaced by IF-29 + IF-30 `pkt_net`; IF-25 `l2pt` activated (PSW <-> HIF, adopting
 MAC 11 Section 12.2); new IF-28 `sec_ctl` (SEC), IF-31 `steer`, IF-32 `key_lnk` (reserved, `FEAT_WIFI`). IF-09 and IF-10 v0.2
 (SEC 31 v0.2: ML-KEM, secret_concat, credential store), IF-16 pools PKT_RX/PKT_TX and `recharge`, IF-17 time-source codes,
 IF-22 lifecycle enum, IF-23 packet-queue vectors, EN-IFC-017 ML-KEM latency. TLS 1.3 only (PDL-5). New EN-IFC-031..035.
@@ -265,6 +270,97 @@ is normative for EN-VER-017. *Ref:* VER OI-VER-03, TF-IFC-03.
 
 ---
 
+### 3.12 Device-wide drop-reason codes (`DropCode`)
+
+Owner: Systems Architect (this file). Every drop point (ARCH Section 7.4, EN-ARCH-018) attributes each discarded frame,
+datagram, segment, record or event to exactly one `DropCode`. The format is the MEM (13) Section 16.1 proposal, adopted:
+`DropCode` = u16 `[15:8]` block code, `[7:0]` reason. Owners keep their reason lists in their own files, but a new
+value becomes valid only when it is added to the table below (EN-IFC-036). Reason 0x00 is never used, and 0x80-0xFF within a
+block is TX or host-direction by convention.
+
+| Block code | Block (file) | Range | Status |
+|---|---|---|---|
+| 0x01 | PHY (10 Section 12.1) | 0x0101-0x01FF | 0x0101-0x0108 assigned |
+| 0x02 | MAC / Ethernet link module (11 Section 14) | 0x0201-0x02FF | 0x0201-0x020B RX, 0x0281-0x0286 TX assigned |
+| 0x03 | HIF (12 Section 12) | 0x0301-0x03FF | 0x0301-0x030B assigned |
+| 0x04 | PBM (13 Section 16.1) | 0x0401-0x04FF | 0x0401-0x0404 assigned |
+| 0x05 | PLT (13 Section 16.1) | 0x0501-0x05FF | 0x0501 assigned |
+| 0x06 | PSW packet switch (11 Section 12) | 0x0601-0x06FF | 0x0601-0x0604 RX, 0x06A1-0x06A9 TX assigned (moved from 0x022x / 0x02Ax) |
+| 0x07 | Wi-Fi link module (`FEAT_WIFI`) | 0x0701-0x07FF | reserved |
+| 0x08-0x0F | future hardware blocks | - | reserved |
+| 0x10 | NET (20 Section 16.1) | 0x1001-0x10FF | 0x1001-0x1016 assigned (NET-local 0x01-0x16 + 0x1000) |
+| 0x11 | XPT (21 Section 17.1) | 0x1101-0x11FF | 0x1101-0x1114 assigned (XPT-local 0x01-0x14 + 0x1100) |
+| 0x12 | TLS (30) | 0x1201-0x12FF | 0x1201-0x1203 assigned below |
+| 0x13 | SCE (43) | 0x1301-0x13FF | 0x1301 assigned |
+| 0x14 | REG / MGT (40, 42) | 0x1401-0x14FF | none yet |
+| 0x15 | CRY / KEY / BOOT (31) | 0x1501-0x15FF | none yet (jobs fail with `Status`, they do not drop traffic) |
+| 0x16-0x1F | future blocks | - | reserved |
+
+Assigned values not already tabled in their owner files: 0x1201 `TLS_REC_AFTER_FATAL` (record discarded after a fatal alert),
+0x1202 `TLS_REC_CLOSED` (record for a closed or freed session), 0x1203 `TLS_EARLY_DATA_REJECTED` (0-RTT data discarded; 0 in
+builds without `FEAT_TFO`); 0x1301 `SCE_EVENT` (host event dropped on event-CQ overflow, SCE EN-SCE-048).
+
+**Mapping of existing local codes.** Hardware codes keep their values (they already use this format), except the MAC 11
+packet-path codes, which move from block 0x02 to block 0x06 with the same low byte: 0x0221-0x0224 become 0x0601-0x0604 and
+0x02A1-0x02A9 become 0x06A1-0x06A9 (`PKT_RX_*`, `PKT_TX_*` names kept). NET local code `n` becomes 0x1000 + `n` (for example
+`REASM_EVICT` 0x0B becomes 0x100B); XPT local code `n` becomes 0x1100 + `n` (for example `NOBUF` 0x0E becomes 0x110E).
+
+**REG summary counters.** REG (40) Table 4.7 `DROP_CNT[r]` stays as the host-visible summary. Each `r` is the sum of the
+`DropCode`s below; per-code counters stay in each block's CSR window (MEM EN-MEM-380). New `r` values marked * are requested from
+REG.
+
+| REG `r` | Name | `DropCode`s summed |
+|---|---|---|
+| 1 | MAC_FCS | 0x0201 |
+| 2 | MAC_LEN | 0x0202, 0x0203 |
+| 3 | MAC_FILTER | 0x0205, 0x0206, 0x020B |
+| 4 | MAC_NOBUF | 0x0207, 0x0208, 0x0209 |
+| 5 | MAC_PHY_ERR | 0x0204, 0x020A, 0x0102, 0x0106 |
+| 6* | MAC_TX | 0x0281-0x0286, 0x0104 |
+| 16 | NET_HDR | 0x1001, 0x1006, 0x1007, 0x1015 |
+| 17 | NET_CSUM | 0x1002 |
+| 18 | NET_NOT_LOCAL | 0x1003 |
+| 19 | NET_PROTO | 0x1005 |
+| 20 | NET_REASM_TIMEOUT | 0x100A |
+| 21 | NET_REASM_LIMIT | 0x1009, 0x100B, 0x100C |
+| 22 | NET_NO_ROUTE | 0x1010 |
+| 23 | NET_NEIGH_HOLDQ | 0x100E, 0x100F |
+| 24 | NET_ICMP_RATELIMIT | 0x1011 |
+| 25 | NET_POLICY | 0x1004, 0x1008, 0x100D, 0x1012, 0x1016 |
+| 26* | NET_NOBUF | 0x1013, 0x1014 |
+| 32 | XPT_OOW | 0x1103-0x1108, 0x1114 |
+| 33 | XPT_CSUM | 0x1101 |
+| 34 | XPT_NO_CONN | 0x1102, 0x1113 |
+| 35 | XPT_SYN_BACKLOG | 0x110A, 0x110B, 0x110C |
+| 36 | XPT_BAD_SEG | 0x1109, 0x110F, 0x1112 |
+| 37 | XPT_UDP_NO_SOCKET | 0x1110 |
+| 38 | XPT_UDP_NO_CREDIT | 0x1111 |
+| 39* | XPT_NOBUF | 0x110D, 0x110E |
+| 44 | TLS_DISCARD | 0x1201, 0x1202, 0x1203 |
+| 48 | HIF_DMA | 0x0308 |
+| 49 | PBM_POISON | 0x0402, 0x0283 |
+| 50 | SCE_EVENT | 0x1301 |
+| 51* | HIF_HOST_ERR | 0x0301-0x0307 |
+| 52* | PKT_RX_DROP | 0x0601-0x0604, 0x0309, 0x030B |
+| 53* | PKT_TX_SPOOF | 0x06A1-0x06A7 |
+| 54* | PKT_TX_BAD | 0x06A8, 0x06A9, 0x030A |
+| 55* | PBM_PLT | 0x0403, 0x0404, 0x0501 |
+
+PHY codes 0x0101, 0x0103, 0x0105, 0x0107 and 0x0108 mark a frame with /E/; the MAC then drops it as 0x0204, so in the summary
+they are sub-causes and are not counted again. 0x0401 `PBM_NO_BUF` is an allocation refusal, not a drop: the caller counts its own drop (for example 0x0207, 0x1013, 0x110E).
+
+**On IF-19.** A drop report is an `EvtRecord` with `code` = the `DropCode`, `severity` INFO (WARN for exhaustion codes:
+0x0207, 0x0601, 0x1013, 0x1014, 0x110E), `if_id` = the interface where the drop happened (0 if none), `ctx` = the count since the
+last report for that code. Reports are rate-limited to one per code per 100 ms (MEM EN-MEM-380). The IF-19 `code` field is
+split: 0x0001-0x1FFF are `DropCode`s (this section), and 0x2000-0xFFFF are event codes, whose space MGT (42) owns (NET 0x20xx,
+XPT 0x21xx, REG 0x40xx, as already used).
+
+- **EN-IFC-036** [MUST] Every drop point MUST count each drop under exactly one `DropCode` from the table above and report it
+  on IF-19 as specified. A block MUST NOT use a value outside its range or a value not assigned in this section. Owners request
+  new values through an IFC change. *Ref:* ARCH EN-ARCH-018; MEM EN-MEM-380; VER DFT-08, OI-VER-05. *Verify:* FI/CONF oracle O4 (each injected drop cause shows the expected `DropCode` and REG summary counter).
+
+---
+
 ## 4. Interface catalog
 
 ### 4.1 Summary
@@ -275,18 +371,18 @@ is normative for EN-VER-017. *Ref:* VER OI-VER-03, TF-IFC-03.
 | IF-02 | phy_mgmt | PHY | Hardware Eng. | MGT -> PHY (ops), PHY -> MGT (events) | op, event | CSR, FW_MSG | 0.1 |
 | IF-03 | (retired) mac_net | - | - | Retired in v0.10; replaced by IF-29 `lai` + IF-30 `pkt_net`. ID not reused | - | - | - |
 | IF-04 | net_xpt | NET | Protocol Stack Eng. | NET <-> XPT | stream, event | HW_STREAM, RING | 0.2 |
-| IF-05 | net_dns | NET | Protocol Stack Eng. | SCE -> NET | op | FW_MSG | 0.2 |
+| IF-05 | net_dns | NET | Protocol Stack Eng. | SCE -> NET | op | FW_MSG | 0.3 |
 | IF-06 | net_cfg | NET | Protocol Stack Eng. | MGT -> NET (ops), NET -> MGT (events) | op, event | FW_MSG | 0.1 |
-| IF-07 | xpt_svc | XPT | Protocol Stack Eng. | SCE, TLS, NET -> XPT (ops, tx); XPT -> SCE, TLS, NET (rx, events) | op, stream, event | HW_STREAM, RING, FW_MSG | 0.2 |
-| IF-08 | tls_svc | TLS | Security Eng. | SCE -> TLS (ops, tx); TLS -> SCE (rx, events) | op, stream, event | HW_STREAM, FW_MSG | 0.1 |
+| IF-07 | xpt_svc | XPT | Protocol Stack Eng. | SCE, TLS, NET -> XPT (ops, tx); XPT -> SCE, TLS, NET (rx, events) | op, stream, event | HW_STREAM, RING, FW_MSG | 0.3 |
+| IF-08 | tls_svc | TLS | Security Eng. | SCE -> TLS (ops, tx); TLS -> SCE (rx, events) | op, stream, event | HW_STREAM, FW_MSG | 0.2 |
 | IF-09 | cry_job | CRY | Security Eng. | TLS, KEY, BOOT, MGT -> CRY | op | RING | 0.2 |
 | IF-10 | key_svc | KEY | Security Eng. | TLS, BOOT, MGT -> KEY | op | FW_MSG, CSR | 0.2 |
 | IF-11 | key_cry | KEY | Security Eng. | KEY -> CRY | stream (secret plane) | HW_STREAM (private) | 0.1 |
 | IF-12 | rng | CRY | Security Eng. | NET, XPT, TLS, KEY, BOOT -> CRY | op | HW_STREAM, FW_MSG | 0.1 |
-| IF-13 | hif_sce | HIF | Hardware Eng. | HIF <-> SCE | stream, post, event | HW_STREAM, RING | 0.1 |
+| IF-13 | hif_sce | HIF | Hardware Eng. | HIF <-> SCE (instance 0, socket queues); HIF <-> REG/MGT (instance 1, admin-queue management opcodes) | stream, post, event | HW_STREAM, RING | 0.2 |
 | IF-14 | hif_reg | REG | Host SW Interface Eng. | HIF -> REG | op (reg access) | HW_STREAM | 0.1 |
 | IF-15 | mgt_cmd | MGT | Host SW Interface Eng. | REG -> MGT (cmds), MGT -> REG (resp, events) | op, event | RING | 0.1 |
-| IF-16 | buf | PBM | Hardware Eng. | MAC, PKT, HIF, NET, XPT, TLS, CRY, SCE, MGT -> PBM | op, signal | HW_STREAM, CSR | 0.2 |
+| IF-16 | buf | PBM | Hardware Eng. | MAC, PSW, HIF, NET, XPT, TLS, CRY, SCE, MGT -> PBM | op, signal | HW_STREAM, CSR | 0.2 |
 | IF-17 | tmr | PLT | Hardware Eng. | NET, XPT, TLS, SCE, MGT, link module -> PLT | op, event | HW_STREAM, FW_MSG | 0.2 |
 | IF-18 | cfg | PLT | Hardware Eng. | REG, MGT (masters) -> all blocks | reg | CSR | 0.1 |
 | IF-19 | evt | MGT | Host SW Interface Eng. | all blocks -> MGT | event | HW_STREAM, FW_MSG | 0.1 |
@@ -297,11 +393,11 @@ is normative for EN-VER-017. *Ref:* VER OI-VER-03, TF-IFC-03.
 | IF-24 | nvm | PLT | Hardware Eng. | BOOT, KEY, MGT -> PLT | op | FW_MSG, CSR | 0.1 |
 | IF-26 | cpu_irq | PLT | Hardware Eng. | any RTL block -> PLT interrupt controller -> control CPU (firmware consumers) | signal | WIRE | 0.1 |
 | IF-27 | i2c | PLT | Hardware Eng. | MGT -> PLT (generic I2C master: SFP EEPROM/DDM, board sensors) | op | CSR | 0.1 |
-| IF-25 | l2pt | PKT | Hardware Eng. | PKT <-> HIF host packet path (`FEAT_L2PT`) | stream, event | HW_STREAM | 0.2 |
-| IF-28 | sec_ctl | BOOT (SCTL) | Security Eng. | SCTL -> CRY, KEY, BOOT, PLT, MGT, HIF (+ status to PKT); zeroize ack back | signal | WIRE | 0.1 |
-| IF-29 | lai | Link module (v1 MAC) | Hardware Eng. | Link module <-> PKT (frames, events); MGT -> link module (control) | stream, op, event | HW_STREAM, CSR, FW_MSG | 0.1 |
-| IF-30 | pkt_net | PKT | Hardware Eng. | PKT <-> NET (device-stack frames; replaces IF-03) | stream, op, event | HW_STREAM, RING | 0.1 |
-| IF-31 | steer | PKT | Hardware Eng. | NET, XPT, MGT -> PKT (steering, identity, policy) | op | CSR, FW_MSG | 0.1 |
+| IF-25 | l2pt | PSW | Hardware Eng. | PSW <-> HIF host packet path (`FEAT_L2PT`) | stream, event | HW_STREAM | 0.2 |
+| IF-28 | sec_ctl | BOOT (SCTL) | Security Eng. | SCTL -> CRY, KEY, BOOT, PLT, MGT, HIF (+ status to PSW); zeroize ack back | signal | WIRE | 0.1 |
+| IF-29 | lai | Link module (v1 MAC) | Hardware Eng. | Link module <-> PSW (frames, events); MGT -> link module (control) | stream, op, event | HW_STREAM, CSR, FW_MSG | 0.1 |
+| IF-30 | pkt_net | PSW | Hardware Eng. | PSW <-> NET (device-stack frames; replaces IF-03) | stream, op, event | HW_STREAM, RING | 0.1 |
+| IF-31 | steer | PSW | Hardware Eng. | NET, XPT, MGT -> PSW (steering, identity, policy) | op | CSR, FW_MSG | 0.1 |
 | IF-32 | (reserved) key_lnk | KEY | Security Eng. | KEY -> link module secret plane, `FEAT_WIFI` only | stream (secret plane) | HW_STREAM (private) | - |
 
 ### 4.2 Entries
@@ -346,7 +442,7 @@ interface phy_mgmt version 0.1 {
   test mode (EN-ARCH-021).
 
 #### IF-03 mac_net - RETIRED (v0.10)
-- Retired: replaced by IF-29 `lai` (link module <-> PKT) and IF-30 `pkt_net` (PKT <-> NET), which keeps the IF-03 descriptor
+- Retired: replaced by IF-29 `lai` (link module <-> PSW) and IF-30 `pkt_net` (PSW <-> NET), which keeps the IF-03 descriptor
   shape and adds `link_id` and `to_host`. The ID IF-03 MUST NOT be reused. Sibling references to IF-03 (L3 20, MAC 11, VER 50)
   read as IF-30 for NET-facing behavior and IF-29 for link-facing behavior (Section 4.3, OI-IFC-22).
 
@@ -393,10 +489,12 @@ interface net_xpt version 0.2 {
 - Owner: NET. Consumer: SCE (and NET-internal clients).
 - Binding: FW_MSG.
 ```
-interface net_dns version 0.2 {
+interface net_dns version 0.3 {
   op resolve(in JobTag tag, in opaque<253> name, in u16 qtype /*A=1|AAAA=28|ANY_ADDR=0xFF00*/, in u8 flags /*bit0 NO_SEARCH, bit1 NO_CACHE*/,
              in u32 timeout_ms)
-     -> (Status st, out seq<IpAddr, DNS_MAX_ADDRS> addrs, out u32 ttl_s, out opaque<253> canonical_name) ctx task;
+     -> (Status st, out DnsOutcome o, out seq<IpAddr, DNS_MAX_ADDRS> addrs, out u32 ttl_s, out opaque<253> canonical_name) ctx task;
+  type DnsOutcome enum u8 { OK = 0, NXDOMAIN = 1, NODATA = 2 /*name exists, no address of the requested type*/, SERVFAIL = 3,
+                            REFUSED = 4, TIMEOUT = 5, NO_SERVER = 6, BAD_NAME = 7, CANCELLED = 8 };   // = L3 dns_answer.s
      // `name` may be a domain name or an IPv4/IPv6 literal (returned as is, no query); `addrs` are returned already ordered by
      // RFC 6724 Section 6 destination selection (L3 EN-L3-361). The response carries the requester's `tag`.
   op cancel(in JobTag tag) -> (Status st);          // the cancelled resolve still completes exactly once (L3 EN-L3-025)
@@ -404,7 +502,8 @@ interface net_dns version 0.2 {
 ```
 - Flow control: max `N_DNS_OUTSTANDING` (= `L3.DNS_QUEUE_MAX`, baseline 8) accepted requests, of which `L3.DNS_INFLIGHT_MAX` (4) are on the network;
   excess -> `ST_BUSY`.
-- Errors: `ST_NOT_FOUND` (NXDOMAIN/NODATA), `ST_TIMEOUT`, `ST_UNREACH` (no server configured or reachable), `ST_INVAL` (bad name),
+- Errors: `ST_NOT_FOUND` (NXDOMAIN or NODATA; `o` tells which, so the host can report "no such name" vs "no address of that
+  type"), `ST_TIMEOUT`, `ST_UNREACH` (no server configured or reachable), `ST_INVAL` (bad name),
   `ST_PROTO` (SERVFAIL/REFUSED from all servers), `ST_BUSY`. Matches L3 (20) Section 3.3 (OI-L3-02 (b) and (e) accepted: literals and RFC 6724
   ordering are part of `resolve`; the requester supplies the `JobTag`, so `cancel(tag)` has something to name).
 
@@ -431,7 +530,7 @@ interface net_cfg version 0.1 {
   entries so host sockets cannot starve them; L3 EN-L3-503, ARCH EN-ARCH-022).
 - Binding: control ops FW_MSG; data ops (`send`, `recv`, `recv_done`) HW_STREAM or RING on the fast path.
 ```
-interface xpt_svc version 0.2 {
+interface xpt_svc version 0.3 {
   // TCP stream service (TSI) - RFC 9293 3.9.1 user commands
   op open    (in TsiOpenReq r) -> (Status st, out ConnId c);   // fields below
   op accept  (in ConnId listener) -> (Status st, out ConnId c, out Endpoint remote);   // ST_AGAIN if queue empty
@@ -442,7 +541,10 @@ interface xpt_svc version 0.2 {
   op close   (in ConnId c) -> (Status st);
   op abort   (in ConnId c) -> (Status st);                      // RST, free
   op status  (in ConnId c) -> (Status st, out TsiInfo i);       // state, mss, cwnd, srtt, pmtu, in-flight, urg_offset ...
-  op setopt  (in ConnId c, in u16 opt, in opaque<16> v) -> (Status st);  // NODELAY, KEEPALIVE, CORK, sizes ...
+  op setopt  (in ConnId c, in u16 opt, in opaque<16> v) -> (Status st);  // NODELAY, KEEPALIVE, CORK, sizes, SNDLOWAT/RCVLOWAT ...
+  op mcast   (in ConnId c, in IpAddr group, in u8 lif, in IpAddr source_opt, in u8 action /*JOIN|LEAVE|BLOCK_SRC|UNBLOCK_SRC*/) -> (Status st);
+             // UDP only: XPT refcounts per (lif, group) and calls NET IF-04 lif_mcast on first join / last leave (IGMPv3/MLDv2 in NET);
+             // ST_INVAL on TCP, ST_LIMIT above L3.MCAST_GROUPS_MAX
   event tsi_event(ConnId c, u32 owner_ctx, TsiEv e, Status reason);
      // CONNECTED | INCOMING | DATA_AVAILABLE(bytes) | SEND_SPACE(bytes) | PEER_FIN | CLOSED | RESET |
      // ERROR(code) | MSS_CHANGED(mss) | SOFT_ERROR(icmp); owner_ctx is the value given at `open` (inherited on accept)
@@ -495,7 +597,7 @@ interface xpt_svc version 0.2 {
 - Owner: TLS (Security Engineer, spec/30-tls.md). Consumer: SCE.
 - Binding: control FW_MSG; data HW_STREAM/RING (same pattern as IF-07).
 ```
-interface tls_svc version 0.1 {
+interface tls_svc version 0.2 {
   op sess_create(in TlsConfig cfg) -> (Status st, out SessId s);  // role, versions, suites, groups, SNI, ALPN,
                                                                    // trust_set id, cert chain ref, KeyHandle priv, verify mode
   op connect   (in SessId s, in Endpoint remote, in Endpoint local_opt) -> (Status st, out PeerInfo p);
@@ -506,12 +608,19 @@ interface tls_svc version 0.1 {
   op shutdown  (in SessId s) -> (Status st);                       // close_notify
   op sess_free (in SessId s) -> (Status st);
   op key_update(in SessId s, in bool request_peer) -> (Status st);
-  op get_info  (in SessId s) -> (Status st, out SessInfo i);       // version, suite, ALPN, resumption
+  op get_info  (in SessId s) -> (Status st, out SessInfo i);       // version, suite, group (incl. X25519MLKEM768), ALPN, resumption
+  op abort     (in SessId s) -> (Status st);                       // no close_notify; TLS aborts the IF-07 connection (RST)
+  op export_keying_material(in SessId s, in opaque<255> label, in BufChain context, in u8 len /*<=64*/) -> (Status st, out opaque<64> out);
+                                                                   // RFC 8446 Section 7.5; only exporter output, never a secret (EN-TLS-205)
+  op peer_cert (in SessId s, in u8 index) -> (Status st, out BufChain der);   // index 0 = leaf
+  // TlsConfig (TLS 30 Section 15.2 owns the layout) gains: u32 resume_ref (host SESSION/ticket reference), u16 psk_id
+  // (external PSK object, FEAT_EXT_PSK), opaque tcp_opts (passed to IF-07 open; layout owned by XPT), u32 ticket_lifetime_s.
   channel data_tx : SCE -> TLS stream TlsTx { credits per-session bytes; }
   channel tx_space : TLS -> SCE event TxSpace coalesce;
   channel data_rx : TLS -> SCE stream TlsRx { credits per-session bytes via rx_credit; }   // plaintext; flags.EARLY for 0-RTT
   post rx_credit(in SessId s, in u32 bytes);
-  event sess_event(SessId s, SessEvt e, u8 alert, Status reason); // handshake_done, alert_rx, alert_tx, closed, ticket
+  event sess_event(SessId s, SessEvt e, u8 tls_code, u8 alert, Status reason); // HANDSHAKE_DONE, ALERT_RX, ALERT_TX, CLOSED, TICKET, KEYUPDATE, ERROR
+                                                                   // tls_code = EN_TLS_ERR code (TLS 30 Section 13.1); Status 128 + tls_code (EN-TLS-188)
 }
 ```
 - Flow control: as IF-07; TLS grants XPT credit only for free TLS receive-buffer space (EN-TLS-140), which in turn
@@ -519,7 +628,8 @@ interface tls_svc version 0.1 {
 - Alignment: TLS (30) Section 15.2 IF-SOCK-TLS (`sock_tx`/`sock_rx`/`sock_event`/`sock_setopt`) maps to `data_tx`/
   `data_rx`/`sess_event`/`sess_create` config + `get_info`. TLS uses `SessId`; the socket handle mapping is in SCE.
 - Errors: `ST_AUTH_FAIL` (certificate/peer auth), `ST_INTEGRITY` (record MAC), `ST_PROTO` (alert, with alert code),
-  `ST_UNSUPP` (negotiation failure).
+  `ST_UNSUPP` (negotiation failure, or a feature that is not built), owner range 128 + `EN_TLS_ERR` code (TLS EN-TLS-188).
+  TLS 1.3 only: a version other than TLS 1.3 in `TlsConfig` fails with `ST_UNSUPP` (TLS EN-TLS-189).
 
 #### IF-09 cry_job - crypto job service
 - Owner: CRY (Security Engineer, spec/31-security.md; SEC sub-blocks CE + PKA). Consumers: TLS, KEY, BOOT, MGT.
@@ -623,19 +733,29 @@ interface rng version 0.1 {
 - Binding: HW_STREAM (data steering), RING (command SQ entries to SCE firmware). CDC: `clk_pcie`/`clk_spi` ->
   `clk_core` inside HIF.
 ```
-interface hif_sce version 0.1 {
+interface hif_sce version 0.2 {
   channel cmd    : HIF -> SCE stream HostCmd   { credits per-SQ; }           // socket commands from host SQs
   channel cpl    : SCE -> HIF post HostCpl     { credits per-CQ; }           // completions/events to host CQs
-  channel tx_data: HIF -> SCE stream HostTxData{ credits per-socket; }       // host send data landed in PBM
-  channel rx_data: SCE -> HIF stream HostRxData{ credits per-socket (host-posted RX buffers / SPI read window); }
-  channel credit : HIF -> SCE event HostCredit coalesce;                     // host consumed RX / freed TX ring slots
+  channel tx_data: HIF -> SCE stream HostTxData{ credits per-socket; }       // host send data and command input buffers landed in PBM
+  channel rx_data: SCE -> HIF stream HostRxData{ credits per-socket (host-posted RX buffers / SPI read window); }  // data and command outputs
+  channel credit : HIF -> SCE event HostCredit coalesce;                     // TX grant ack, RX_WRITTEN, buffer freed
   event   q_state(u16 qid, QState s);                                        // created, destroyed, error (from REG config)
-  type HostTxData struct { SockId s; BufChain data; bits<8> flags; Endpoint dst_opt; }   // dst for UDP sendto
-  type HostRxData struct { SockId s; BufChain data; bits<8> flags; Endpoint src_opt; }
+  type CmdRef     struct { u16 qid; u16 cmd_id; }                            // SQ id + CMD_ID of the SQE
+  type HostCmd    struct { CmdRef ref; opaque<64> sqe; opaque<MAX_INLINE> inline_data; }
+  type HostCpl    struct { u16 cq_id; opaque<32> cqe; }                      // consumer fills every CQE field except PHASE and SQ_HEAD
+  type HostTxData struct { SockId s; BufChain data; bits<8> flags /*bit0 LAST*/; Endpoint dst_opt; CmdRef ref; u32 cmd_offset; }
+  type HostRxData struct { SockId s; BufChain data; bits<8> flags; Endpoint src_opt; CmdRef ref; u32 cmd_offset; }
+  type HostCredit struct { SockId s; u8 kind /*TX_GRANT_ACK|RX_WRITTEN|BUF_FREED*/; u32 bytes; CmdRef ref; }
 }
 ```
-- Instances: instance 0 HIF <-> SCE (socket queues); instance 1 HIF -> REG/MGT for the management-opcode queue (same channel
-  set; REG OI-REG-08; answers HIF OI-HIF-03).
+- Instances: instance 0 HIF <-> SCE (socket I/O queues and socket opcodes of the admin queue); instance 1 HIF <-> REG/MGT
+  (management opcode ranges of the admin queue, with completions and async events to host CQs). HIF steers each SQE by opcode
+  range (REG 40 owns the ranges). Same channel set and types; `SockId` is unused on instance 1. Answers REG OI-REG-08, HIF
+  OI-HIF-03 and SCE OI-SCE-01 (fields as SCE 43 Section 2.3, adopted).
+- The L2 packet queues are not IF-13: they are separate HIF queues whose descriptors are laid out in REG (40) and PKT (44), and
+  reach PSW over IF-25. A host packet queue and a socket queue never share an SQ/CQ.
+- **EN-IFC-037** [MUST] HIF MUST post data for a command (`rx_data`) and report `credit(RX_WRITTEN)` before the consumer posts
+  that command's CQE, and the consumer MUST NOT post the CQE earlier (REG data-before-CQE rule; SCE EN-SCE-001). *Ref:* REG 40; SCE 43. *Verify:* BLK (ordering assertion on IF-13).
 - **EN-IFC-028** [MUST] IF-13 behavior toward SCE MUST be identical for the PCIe and SPI/QSPI transports (ARCH EN-ARCH-015): same
   channels, credits, ordering and `q_state` semantics. Transport-specific limits (queue count, ring depth, completion
   moderation) are parameters in HIF (12) and REG (40), not different interface versions.
@@ -667,7 +787,7 @@ interface mgt_cmd version 0.1 {
 - Flow control: one outstanding command per mailbox (REG defines mailbox count). Errors: `Status` + MGT range.
 
 #### IF-16 buf - packet buffer service
-- Owner: PBM (spec/13-platform.md). Consumers: MAC, PKT, HIF, NET, XPT, TLS, CRY, SCE, MGT.
+- Owner: PBM (spec/13-platform.md). Consumers: MAC, PSW, HIF, NET, XPT, TLS, CRY, SCE, MGT.
 ```
 interface buf version 0.1 {
   op alloc(in Pool p, in u32 len) -> (Status st, out BufChain b) ctx any;     // Pool: CTRL=0|RX_INGRESS=1|TX=2|SOCK=3|TLS_REC=4|REASM=5|PKT_RX=6|PKT_TX=7 (ARCH 7.2)
@@ -688,8 +808,8 @@ interface buf version 0.1 {
 - Errors: `ST_NO_BUF`, `ST_NOT_FOUND` (stale handle), `ST_POISON` (uncorrectable ECC; buffer marked err), `ST_PERM` (pool
   access-control violation; also reported on IF-19).
 - **EN-IFC-034** [MUST] PBM MUST enforce a per-requester pool access list in hardware: host-path requesters (HIF packet-queue
-  DMA and the host side of PKT) MAY allocate, read and write only PKT_RX and PKT_TX, and no device-path requester MAY read
-  PKT_RX or PKT_TX cells, except PKT reading PKT_TX for transmission. `recharge` MUST NOT move cells into or out of PKT_RX or
+  DMA and the host side of PSW) MAY allocate, read and write only PKT_RX and PKT_TX, and no device-path requester MAY read
+  PKT_RX or PKT_TX cells, except PSW reading PKT_TX for transmission. `recharge` MUST NOT move cells into or out of PKT_RX or
   PKT_TX. *Ref:* ARCH EN-ARCH-036; SEC EN-SEC-210, EN-SEC-212. *Verify:* BLK (IF-16 access monitor; illegal-access injection).
 
 #### IF-17 tmr - timer service
@@ -737,7 +857,7 @@ interface tmr version 0.2 {
 - Errors: slave error response (unmapped/locked) -> `ST_INVAL`/`ST_PERM`; bus timeout -> `ST_HW_ERR` + IF-19.
 
 #### IF-19 evt - error and event reporting
-- Owner: MGT. Producers: every block, including PKT (egress-filter and steering drops, rate-limited) and the link module.
+- Owner: MGT. Producers: every block, including PSW (egress-filter and steering drops, rate-limited) and the link module.
 ```
 interface evt version 0.1 {
   channel report : <any block> -> MGT event EvtRecord coalesce-by(code);
@@ -800,16 +920,16 @@ interface boot version 0.2 {
 - `op read/write/erase(in u8 partition, in u32 off, in u32 len, ...) -> Status`; partition access control enforced
   by PLT per consumer (KEY sealed area, BOOT images, MGT config). Errors: `ST_PERM`, `ST_HW_ERR`, `ST_BUSY`.
 
-#### IF-25 l2pt - host packet path (PKT <-> HIF)
-- Owner: PKT (Hardware Engineer; detailed in spec/11-mac.md Section 12.2, adopted here). Consumer: HIF (Hardware Engineer,
+#### IF-25 l2pt - host packet path (PSW <-> HIF)
+- Owner: PSW (Hardware Engineer; detailed in spec/11-mac.md Section 12.2, adopted here). Consumer: HIF (Hardware Engineer,
   spec/12-host-interface.md). Present with `FEAT_L2PT` (PCIe; SPI/QSPI with `FEAT_PKT_SPI`).
 - Binding: HW_STREAM (rx, tx, tx_done); clock `clk_core`. Host rings and host-visible descriptors are HIF-internal and laid out
   in REG (40); IF-25 carries only internal descriptors that HIF has copied in and validated (SEC EN-SEC-222..226).
 ```
 interface l2pt version 0.2 {
-  channel rx      : PKT -> HIF stream PktRxDesc { credits ready; }                 // frames steered to the host, and host copies
-  channel tx      : HIF -> PKT stream PktTxDesc { credits per-queue (N_PKT_TXQ); error PktTxDone.status; }
-  channel tx_done : PKT -> HIF event PktTxDone;                                    // exactly one per accepted PktTxDesc, in order per queue
+  channel rx      : PSW -> HIF stream PktRxDesc { credits ready; }                 // frames steered to the host, and host copies
+  channel tx      : HIF -> PSW stream PktTxDesc { credits per-queue (N_PKT_TXQ); error PktTxDone.status; }
+  channel tx_done : PSW -> HIF event PktTxDone;                                    // exactly one per accepted PktTxDesc, in order per queue
   type PktRxDesc struct { BufRef data /*PKT_RX cells*/; u8 queue; u8 steer_rule; u16 vlan_tci; bits<8> status; u8 l3_offset;
                           u8 lro_segs; u8 link_id; u32 rss_hash; u64 timestamp; }   // 40 B, MAC 11 Section 12.2
   type PktTxDesc struct { BufRef data /*PKT_TX cells*/; u8 queue; bits<8> flags /*vlan_ins, want_ts, csum_offload[2], tso*/;
@@ -817,10 +937,10 @@ interface l2pt version 0.2 {
   type PktTxDone struct { u32 cookie; u8 status; u8 queue; u16 drop_code; u64 timestamp; }
 }
 ```
-- Changes from the MAC 11 draft: the owner block is PKT (the MAC 11 Section 12 sub-block above IF-29); `link_id` uses a
+- Changes from the MAC 11 draft: the owner block is PSW (the MAC 11 Section 12 sub-block above IF-29); `link_id` uses a
   reserved byte of each descriptor (0 while `N_LINKS` = 1); host copies of frames for both paths are separate PKT_RX cells
   (ARCH D-15), so `from_stack` = 1 marks only frames returned by NET (IF-30 `to_host`).
-- Flow control: RX - when HIF has no posted host buffer or PKT_RX is exhausted, PKT drops and counts (ARCH 7.4); it never
+- Flow control: RX - when HIF has no posted host buffer or PKT_RX is exhausted, PSW drops and counts (ARCH 7.4); it never
   back-pressures the link or the device path, and never pauses unless `MAC_FC_CFG.PKT_PAUSE` = 1. TX - per-queue credits.
 - Errors: `PktTxDone.status` and `drop_code` (egress filter and descriptor reasons, MAC 11 Section 12.7); RX status bits.
 - **EN-IFC-031** [MUST] IF-25 MUST behave identically over PCIe and SPI/QSPI (`FEAT_PKT_SPI`) apart from queue counts and
@@ -828,7 +948,7 @@ interface l2pt version 0.2 {
 
 #### IF-28 sec_ctl - security control signals
 - Owner: SEC/BOOT (SCTL; Security Engineer, spec/31-security.md Section 1.2, EN-SEC-130). Consumers: CRY, KEY, BOOT, PLT, MGT,
-  HIF; PKT and HIF host-path logic read status only.
+  HIF; PSW and HIF host-path logic read status only.
 - Binding: WIRE, sticky after reset release, glitch-protected as SEC defines.
 ```
 interface sec_ctl version 0.1 {
@@ -840,14 +960,14 @@ interface sec_ctl version 0.1 {
 - Errors: none on the interface; inconsistent or glitched values are SEC faults (`sec_fault`, IF-19 FATAL).
 
 #### IF-29 lai - Link Abstraction Interface
-- Owner: link module (v1: the Ethernet link module, MAC core + PHY; Hardware Engineer, spec/11-mac.md). Consumers: PKT (data
-  plane, events), MGT (control ops, events). NET receives link events and capabilities forwarded by PKT on IF-30.
+- Owner: link module (v1: the Ethernet link module, MAC core + PHY; Hardware Engineer, spec/11-mac.md). Consumers: PSW (data
+  plane, events), MGT (control ops, events). NET receives link events and capabilities forwarded by PSW on IF-30.
 - Binding: HW_STREAM (frames), CSR + FW_MSG (control ops, events). One instance per `link_id` (ARCH EN-ARCH-028).
 ```
 interface lai version 0.1 {
-  channel rx      : LINK -> PKT stream LaiRx { credits ready; error LaiRx.status; }
-  channel tx      : PKT -> LINK stream LaiTx { credits per-class (ctrl, data); error lai_tx_done.status; }
-  channel lai_tx_done : LINK -> PKT event LaiTxDone coalesce;
+  channel rx      : LINK -> PSW stream LaiRx { credits ready; error LaiRx.status; }
+  channel tx      : PSW -> LINK stream LaiTx { credits per-class (ctrl, data); error lai_tx_done.status; }
+  channel lai_tx_done : LINK -> PSW event LaiTxDone coalesce;
   event link_event(u8 link_id, LinkEvt e);      // UP, DOWN, SPEED_DUPLEX, MTU_CHANGE, ASSOCIATED, DISASSOCIATED, ROAM_START, ROAM_DONE, SIGNAL
   event ps_state(u8 link_id, u8 state);         // AWAKE, DOZE, LPI; frames held while dozing
   op link_caps(in u8 link_id) -> (Status st, out LinkCaps c);
@@ -860,7 +980,7 @@ interface lai version 0.1 {
                          bits<32> flags /*vlan, rx_csum, tx_csum, eee, pfc, ps modes, assoc*/; bits<32> sec_suites; }
 }
 ```
-- Flow control: RX - PKT keeps `ready` at line rate; otherwise the link module drops at its RX drop point and counts. TX -
+- Flow control: RX - PSW keeps `ready` at line rate; otherwise the link module drops at its RX drop point and counts. TX -
   credits per class; the `ctrl` class is never starved by `data`.
 - Errors: RX status; `LaiTxDone.status` (link down, underrun, `ST_HW_ERR`); `ST_UNSUPP` for a capability the link lacks.
 - **EN-IFC-032** [MUST] IF-29 MUST carry only Ethernet II frames (DA, SA, EtherType, payload; no FCS; at most one 802.1Q tag,
@@ -869,14 +989,14 @@ interface lai version 0.1 {
   key byte MUST cross IF-29. *Ref:* ARCH EN-ARCH-027, EN-ARCH-029. *Verify:* BLK (LAI BFM with a reduced-capability link).
 
 #### IF-30 pkt_net - device-stack frame service (replaces IF-03)
-- Owner: PKT (Hardware Engineer, spec/11-mac.md). Consumer: NET (Protocol Stack Engineer, spec/20-network-layer.md).
+- Owner: PSW (Hardware Engineer, spec/11-mac.md). Consumer: NET (Protocol Stack Engineer, spec/20-network-layer.md).
 - Binding: HW_STREAM (fast path); RING for NET slow-path control ops; both `clk_core`.
 ```
 interface pkt_net version 0.1 {
-  channel rx : PKT -> NET stream RxFrameDesc { credits ready; error RxFrameDesc.status; }
-  channel tx : NET -> PKT stream TxFrameDesc { credits per-queue (N_TXQ, baseline 2: data, ctrl); error tx_done.status; }
-  channel tx_done : PKT -> NET event TxDone coalesce;          // only if TxFrameDesc.want_done
-  channel to_host : NET -> PKT stream HostDeliverDesc;         // SHARED mode: reassembled datagrams for host ports (MAC 11 Section 12.5)
+  channel rx : PSW -> NET stream RxFrameDesc { credits ready; error RxFrameDesc.status; }
+  channel tx : NET -> PSW stream TxFrameDesc { credits per-queue (N_TXQ, baseline 2: data, ctrl); error tx_done.status; }
+  channel tx_done : PSW -> NET event TxDone coalesce;          // only if TxFrameDesc.want_done
+  channel to_host : NET -> PSW stream HostDeliverDesc;         // SHARED mode: reassembled datagrams for host ports (MAC 11 Section 12.5)
   event link_event(u8 link_id, LinkEvt e);                     // forwarded from IF-29 (NET restarts DAD/RS/DHCP, EN-L3-005)
   op filter_set(in FilterEntry e) -> (Status st);              // device-path unicast/multicast membership; NET refcounts (EN-L3-004)
   op filter_clr(in FilterEntry e) -> (Status st);
@@ -892,7 +1012,7 @@ interface pkt_net version 0.1 {
   plus `link_id` and `to_host`. `to_host` is bounded to `MAC_TOHOST_MAX` (4) outstanding descriptors.
 
 #### IF-31 steer - steering, identity and arbitration configuration
-- Owner: PKT (Hardware Engineer). Writers: NET (device addresses, multicast, internal-client flows), XPT (device endpoint
+- Owner: PSW (Hardware Engineer). Writers: NET (device addresses, multicast, internal-client flows), XPT (device endpoint
   flows in SHARED mode), MGT (policy, `L2_ADMIN` only: mode, `MAC_host`, allowance flags, ethertype deny list, promiscuous,
   weights, host port bindings from the host driver).
 - Binding: CSR (MAC 11 `MAC_STEER_*`, `MAC_PKT_*`, `MAC_DEV_IP4/IP6`) + FW_MSG.
@@ -907,7 +1027,7 @@ interface steer version 0.1 {
 ```
 - Errors: `ST_PERM` (writer outside its entries, or not `L2_ADMIN` for `policy_set`, or `L2_LOCK` set), `ST_LIMIT` (`N_STEER`
   full), `ST_INVAL` (weights giving the device stack < 25%, EN-SEC-220).
-- **EN-IFC-033** [MUST] PKT MUST tag each IF-31 entry with its writer and MUST refuse a write or clear of another writer's
+- **EN-IFC-033** [MUST] PSW MUST tag each IF-31 entry with its writer and MUST refuse a write or clear of another writer's
   entry, and `policy_set` from any writer except MGT acting for an `L2_ADMIN` command. *Ref:* SEC EN-SEC-217; ARCH EN-ARCH-033. *Verify:* T (negative tests, SEC EN-SEC-229).
 
 #### IF-32 key_lnk - link secret plane (reserved)
@@ -954,7 +1074,7 @@ TLS OI-TLS-10, SEC OI-SEC-09).
 
 | Role | Provides (owns) | Consumes |
 |---|---|---|
-| Hardware Engineer (PHY, MAC/link module, PKT, HIF, PBM, PLT) | IF-01, IF-02, IF-13, IF-16, IF-17, IF-18, IF-21, IF-23, IF-24, IF-25, IF-26, IF-27, IF-29, IF-30, IF-31 | IF-01 (MAC), IF-02 (link-management service), IF-25 (HIF), IF-28, IF-29 (PKT), IF-14 (HIF requests REG), IF-16 (MAC, HIF), IF-18, IF-19 (report), IF-20 (taps), IF-21, IF-22 (PLT) |
+| Hardware Engineer (PHY, MAC/link module, PSW, HIF, PBM, PLT) | IF-01, IF-02, IF-13, IF-16, IF-17, IF-18, IF-21, IF-23, IF-24, IF-25, IF-26, IF-27, IF-29, IF-30, IF-31 | IF-01 (MAC), IF-02 (link-management service), IF-25 (HIF), IF-28, IF-29 (PSW), IF-14 (HIF requests REG), IF-16 (MAC, HIF), IF-18, IF-19 (report), IF-20 (taps), IF-21, IF-22 (PLT) |
 | Protocol Stack Engineer (NET, XPT) | IF-04, IF-05, IF-06, IF-07 | IF-30, IF-31 (writer), IF-04 (XPT side), IF-07 (NET's DHCP/DNS clients), IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 |
 | Security Engineer (TLS, CRY, KEY, BOOT) | IF-08, IF-09, IF-10, IF-11, IF-12, IF-22, IF-28, (IF-32 reserved) | IF-07, IF-09, IF-10, IF-11, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21, IF-24 |
 | Host SW Interface Engineer (SCE, REG, MGT) | IF-14, IF-15, IF-19, IF-20 | IF-02, IF-05, IF-06, IF-07, IF-08, IF-09 (MGT), IF-10, IF-13, IF-16, IF-17, IF-18, IF-21, IF-22, IF-23, IF-24, IF-26, IF-27, IF-28, IF-29 (MGT control), IF-31 (MGT policy) |
@@ -975,7 +1095,7 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-IFC-04 | Architect default | IF-15 command encoding (REG) vs semantics (MGT) in one role. | REG owns encoding, MGT owns semantics. Rationale: both are the same role, which avoids a cross-role dependency. | Host SW Interface Engineer |
 | OI-IFC-05 | RESOLVED (Project Lead, 2026-12-04; accepted by Protocol Stack and Security Engineers, TCP 21 v0.4 and TLS 30 v0.2) | RX model at the TCP/TLS boundary. | Pull on IF-07 (event, `recv`, `recv_done`), push on IF-08 (`data_rx` with `rx_credit`). Residuals are OI-IFC-23 (LOWAT, partial send) and OI-IFC-24 (PBM re-charge). | none |
 | OI-IFC-06 | Architect default | Numeric limits (credits, `N_TXQ`, timer granularity, `N_DNS_OUTSTANDING`, `TX_HEADROOM`) are placeholders. | Values as stated in each entry; owning modules replace them in their files. Timers: capacity is the derived `TMR_CAP` (EN-IFC-030, ARCH EN-ARCH-023), not a fixed multiple of `N_SOCKETS`. `TX_HEADROOM` 128 B inside a 256 B cell. | Owning modules |
-| OI-IFC-07 | RESOLVED (Scott, PDL-3; overturns the 19:14 PT out-of-v1 ruling) | IF-25 raw L2 pass-through. | In v1: IF-25 `l2pt` active (PKT <-> HIF), with IF-29..IF-31 (ARCH OI-ARCH-09). | none |
+| OI-IFC-07 | RESOLVED (Scott, PDL-3; overturns the 19:14 PT out-of-v1 ruling) | IF-25 raw L2 pass-through. | In v1: IF-25 `l2pt` active (PSW <-> HIF), with IF-29..IF-31 (ARCH OI-ARCH-09). | none |
 | OI-IFC-08 | Architect default | CRY or KEY owns derived TLS traffic keys. | Derived keys live in KEY and move to CRY via IF-11 `key_store`; IF-09 `hkdf` returns a `KeyHandle`. Rationale: keeps all secrets under one policy and one zeroization path. | Security Engineer |
 | OI-IFC-09 | Architect default | MAC RX buffer start and checksum offload split (L3 OI-L3-04). | RX buffer starts at the L2 header as received (VLAN tag stripped into `vlan_tci`, FCS removed); `l3_offset` gives the L3 start. MAC reports IPv4 header and TCP/UDP checksum status (`l3_csum_status`, `l4_csum_status`: none/ok/bad) for unfragmented frames; NET MUST compute when status is `none`. On TX, MAC inserts the IPv4 header and L4 checksum when `csum_offload` is set. Rationale: MAC sees the whole frame, NET stays correct without offload. | Hardware Engineer, Protocol Stack Engineer |
 | OI-IFC-10 | RESOLVED (Project Lead, 2026-12-04) | Trusted wall-clock time. | Host-set via MGT (IF-17 `utc_set`); on-device SNTP is a MAY, default disabled. Same as OI-ARCH-15. | none |
@@ -993,7 +1113,12 @@ Status values: **RESOLVED** (ruled by Project Lead or Scott, dated), **Architect
 | OI-IFC-22 | Architect default | Migration from retired IF-03. | NET-facing IF-03 behavior is IF-30 (same descriptors plus `link_id`, `to_host`); link-facing behavior is IF-29. MAC 11, L3 20 and VER 50 rename in their next revision; Section 4.3 is authoritative until then. | Hardware, Protocol Stack, Verification Engineers |
 | OI-IFC-23 | Architect default (residual of OI-IFC-05) | LOWAT setopts and partial-send semantics on IF-07/IF-08. | `SO_SNDLOWAT` / `SO_RCVLOWAT` are IF-08 / IF-07 setopts (default 1 byte; `SEND_SPACE` and readable events fire at the low-water mark). `send` MAY accept fewer bytes than offered and returns the accepted count; the consumer resubmits the remainder after `SEND_SPACE`. Non-blocking host sockets see a short write; blocking sockets are completed by SCE. | Protocol Stack, Security, Host SW Interface Engineers |
 | OI-IFC-24 | Architect default (answers TLS OI-TLS-17) | PBM charge of cells moving between SOCK and TLS_REC. | IF-16 `recharge` moves the charge without a copy: ciphertext taken by TLS with IF-07 `recv` is re-charged SOCK -> TLS_REC; a sealed record accepted by XPT `send` is re-charged TLS_REC -> SOCK (TLS_REC TX is staging only; retransmission data is SOCK's). This removes the copy behind TLS's 66.6 Mb/s concern. | Hardware Engineer (PBM), Security, Protocol Stack Engineers |
-| OI-IFC-25 | Architect default (answers MAC OI-MAC-07, HIF OI-HIF-01) | IF-25 IDL and owner. | MAC 11 Section 12.2 adopted as IF-25 v0.2, owner block PKT (the MAC 11 Section 12 sub-block above IF-29; same Hardware Engineer); `link_id` added in reserved bytes; host copies use separate PKT_RX cells (ARCH D-15). Pools PKT_RX = 6, PKT_TX = 7 in the IF-16 enum (OI-MEM-18 adopted). | Hardware Engineer |
-| OI-IFC-26 | Architect default (answers MAC OI-MAC-06, MEM OI-MEM-04) | Device-wide drop-reason enumeration. | One 16-bit code space reported on IF-18 counters and IF-19: high byte = block (MAC/PKT 0x02 as MAC 11 Section 14; other blocks take their own high byte in their files and list it in REG 40), low byte = reason. MAC 11 codes adopted as written. | All block owners; REG lists the high bytes |
+| OI-IFC-25 | Architect default (answers MAC OI-MAC-07, HIF OI-HIF-01) | IF-25 IDL and owner. | MAC 11 Section 12.2 adopted as IF-25 v0.2, owner block PSW (the MAC 11 Section 12 sub-block above IF-29; same Hardware Engineer); `link_id` added in reserved bytes; host copies use separate PKT_RX cells (ARCH D-15). Pools PKT_RX = 6, PKT_TX = 7 in the IF-16 enum (OI-MEM-18 adopted). | Hardware Engineer |
+| OI-IFC-26 | Architect default (answers MAC OI-MAC-06, MEM OI-MEM-04, L3 OI-L3-05, TCP OI-TCP-18, REG OI-REG-18, VER OI-VER-05 / TF-MAC-03) | Device-wide drop-reason enumeration. | Defined in v0.11: Section 3.12 `DropCode` (MEM 13 format, block ranges, mapping of all local codes and of REG Table 4.7), EN-IFC-036; IF-19 `code` 0x0001-0x1FFF = drops, 0x2000+ = MGT event codes. PSW codes move from 0x02xx to 0x06xx. | MAC (move PSW codes), NET/XPT (adopt 0x10xx/0x11xx), TLS/SCE (adopt), REG (new summary rows 6, 26, 39, 51-55) |
 | OI-IFC-27 | Architect default | LAI capability set and link-type codes. | `LinkCaps` as in IF-29; link type 0 Ethernet, 1 IEEE 802.11; REG mirrors it per link (ARCH EN-ARCH-037). Wi-Fi-specific fields are added by the Wi-Fi spec within reserved bits. | Hardware Engineer, Host SW Interface Engineer |
 | OI-IFC-28 | Architect default (answers MAC OI-MAC-01) | PFC receive-only. | Accepted: v1 PFC honours received PFC frames per class and does not generate PFC (one RX pool); `FEAT_PFC` scope is RX-only. | Hardware Engineer, Verification Engineer |
+| OI-IFC-29 | Architect default (answers REG OI-REG-08, SCE OI-SCE-01, HIF OI-HIF-03) | IF-13 consumers and command references. | IF-13 v0.2: SCE 43 Section 2.3 fields adopted; instance 1 to REG/MGT for management opcodes, steered by opcode range in HIF; packet queues are not IF-13 (they use IF-25); EN-IFC-037. Alternative `hif_mgt` interface rejected: same channels, so one interface with two instances. | Hardware Engineer (HIF 12), Host SW Interface Engineer |
+| OI-IFC-30 | Architect default (answers SCE OI-SCE-11, REG OI-REG-11) | IF-05 NXDOMAIN vs NODATA. | IF-05 v0.3 returns `DnsOutcome` with `ST_NOT_FOUND`; values equal L3 `dns_answer.s`. | Protocol Stack Engineer (align L3 Section 3.3 names), Host SW Interface Engineer (API error mapping) |
+| OI-IFC-31 | Architect default (answers TLS OI-TLS-13; SCE OI-SCE-03 TCP options, 04, 06, 07) | IF-08 additions. | IF-08 v0.2 adopts `resume_ref`, `psk_id`, `tcp_opts`, `export_keying_material`, `peer_cert`, `sess_event.tls_code`/`alert`, and adds `abort` and `ticket_lifetime_s`, which closes the TLS gaps listed. | Security Engineer (TLS 30 marks adopted), Host SW Interface Engineer |
+| OI-IFC-32 | Architect default (answers SCE OI-SCE-03, multicast part) | UDP multicast membership. | IF-07 v0.3 `mcast` op (join, leave, source filter); XPT refcounts and drives NET through IF-04 `lif_mcast`; PSW device-path multicast membership follows through IF-30 `filter_set`. | Protocol Stack Engineer (TCP 21 / L3 20), Host SW Interface Engineer (API socket options) |
+| OI-IFC-33 | Architect default | Block rename PKT -> PSW (ARCH OI-ARCH-38). | IF-25, IF-30, IF-31 owner block PSW; PKT refers only to spec/44 (packet driver contract). | Hardware Engineer, Verification Engineer |
