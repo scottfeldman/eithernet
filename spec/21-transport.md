@@ -1,6 +1,6 @@
 # 21 - Transport (TCP/UDP engine, connection table, timers, congestion control)
 
-| Module | TCP | Version | 0.7.1 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
+| Module | TCP | Version | 0.7.2 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, L3, MEM, SEC, TLS, SCE, API, MGT |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | XPT |
 | Requirement / open-issue IDs | `EN-TCP-NNN` (TCP **and** UDP) / `OI-TCP-NN` |
 | Interfaces | Provides IF-07 `xpt_svc`; consumes IF-04, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21 (§3) |
-| Aligned with | PROJECT.md; ARCH 00 v0.12.1; IFC 01 v0.12.1; SEC 31 / TLS 30 v0.3.3; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7.1 |
-| Last updated | 2026-12-04 (v0.7.1: `FEAT_SHARED_MAC` bit 25 / EN-SEC-242 fail-closed claims; IF-31 commit; OI-TCP-21 residual removed) |
+| Aligned with | PROJECT.md; ARCH 00 v0.12.2; IFC 01 v0.12.2; SEC 31 / TLS 30 v0.3.3; REG 40 v0.4; MGT 42 v0.2; L3 20 v0.7.2 |
+| Last updated | 2026-12-04 (v0.7.2: SHARED miss is DROP, no miss-to-host; IF-30 `to_host` carries original fragments copied into PKT_RX) |
 
 ## 0. Conventions used in this document
 
@@ -1491,7 +1491,7 @@ EN-TCP-001 (with the deviation table).
 | OI-TCP-18 | CLOSED (Systems Architect, IFC 01 v0.11 §3.12). XPT-local codes `n` are `DropCode` 0x1100 + n (0x1101-0x1114 assigned). REG summary mapping follows IFC (r = 32-39). IF-19 drop reports carry the `DropCode`; event codes stay 0x21xx. | Closed. | — |
 | OI-TCP-19 | CLOSED (Systems Architect, ARCH/IFC v0.9). `FEAT_CUBIC` is in ARCH 00 §2, default off. CUBIC requirements are tagged (EN-TCP-346, 347, 357); `open`/`setopt` requesting CUBIC returns `ST_UNSUPP` when the build excludes the tag (EN-TCP-348). | Closed. | — |
 | OI-TCP-20 | CLOSED (Systems Architect, ARCH/IFC v0.9). `N_SOCKETS` default 8, range 4-1024; `N_TLS_SESSIONS` default 4; required SOCK 878.7 KiB with margin; `PKT_MEM_SIZE` 2 MiB; default SOCK quota 1620 KiB; 8 KiB guaranteed / 64 KiB cap kept. §8.1 follows ARCH §7.6 exactly. | Closed. | — |
-| OI-TCP-21 | CLOSED (Systems Architect, IFC 01 v0.11). Port claim/release and identity publication use IF-31; the NOT_OURS verdict still returns a frame to NET for IF-30 `to_host` copy. No new interface was needed. | Closed. | — |
+| OI-TCP-21 | CLOSED (Systems Architect, IFC 01 v0.11). Port claim/release and identity publication use IF-31; the NOT_OURS verdict still returns a frame to NET for an IF-30 `to_host` copy of the original fragments into `PKT_RX`. No new interface was needed. | Closed. | — |
 | OI-TCP-22 | Host Software Interface Engineer / Project Lead: (1) the default device ephemeral range 49152-65535 overlaps stock OS defaults (Linux 32768-60999, BSD/Windows 49152-65535); with a shared IP the host driver must set the OS range disjoint (EN-TCP-585). (2) Two TCP stacks behind one IP have unrelated timestamp clocks; peers that keep per-host timestamp state could reject SYNs. Accepted risk; mitigation if observed is to disable timestamps in shared-IP builds (loses PAWS/RTTM). | As stated. | Host Software Interface Engineer; Project Lead |
 | OI-TCP-23 | CLOSED (Verification Engineer, v0.6). TF-TCP-09: EN-TCP-426 reworded onto ARCH test mode (IF-17 `tm_scale`/`tm_warp`/`tm_freeze`, EN-ARCH-020, EN-IFC-029). TF-TCP-11: EN-TCP-392 now states the MUST NOT-unless conditions and the optional reopening is the new MAY EN-TCP-398. VER Verify refinements adopted (see report). | Closed. | - |
 | OI-TCP-24 | Host-visible `XPT_CONNS` layout (MGT 42 Table 5.4 id 4, §18.4, EN-TCP-592) is pending Host Software Interface Engineer confirmation (version, offsets, kind codes). Mirror of OI-L3-28. | Layouts as tabled, `rec_ver` = 1. | Host Software Interface Engineer |

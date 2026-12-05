@@ -1,6 +1,6 @@
 # 20 - Network Layer (L3): IPv4/IPv6, ARP/ND, ICMP, DHCP, DNS resolver
 
-| Module | L3 | Version | 0.7.1 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
+| Module | L3 | Version | 0.7.2 | Status | Draft | Owner | Protocol Stack Engineer | Depends on | ARCH, IFC, MAC, MEM, SEC, MGT, SCE, TCP |
 |---|---|---|---|---|---|---|---|---|---|
 
 | Item | Value |
@@ -9,8 +9,8 @@
 | ARCH block | NET |
 | Requirement / open-issue IDs | `EN-L3-NNN` / `OI-L3-NN` |
 | Interfaces | Provides IF-04 `net_xpt`, IF-05 `net_dns`, IF-06 `net_cfg`; consumes IF-30 `pkt_net`, IF-31 `steer` (writer), IF-07, IF-12, IF-16, IF-17, IF-18, IF-19, IF-20, IF-21; link events and capabilities arrive on IF-30 forwarded from IF-29 `lai` (§3) |
-| Aligned with | PROJECT.md; ARCH 00 v0.12.1; IFC 01 v0.12.1 (IF-30/IF-31, `FEAT_SHARED_MAC` bit 25, EN-IFC-033); SEC 31 v0.3.3 (EN-SEC-238..244, EN-SEC-239); REG 40 v0.4; MGT 42 v0.2; MAC/PSW 11 §12; TLS 30 v0.3.3 |
-| Last updated | 2026-12-04 (v0.7.1: ARCH/IFC v0.12 `FEAT_SHARED_MAC` CAP_FEAT bit 25, OI-L3-29 closed; SEC 238-244 refs; fail-closed swap, ownership-authenticated lock, IF-32 GTK/PTK confinement) |
+| Aligned with | PROJECT.md; ARCH 00 v0.12.2; IFC 01 v0.12.2 (IF-30 `to_host` original fragments, DropCode 0x1017-0x1019); SEC 31 v0.3.3; REG 40 v0.4; MGT 42 v0.2; MAC/PSW 11 §12 (next-rev HW answers); TLS 30 v0.3.3 |
+| Last updated | 2026-12-04 (v0.7.2: HW ARP/ND target and DHCPv4 identity match; DHCPv6 slow-path only; SHARED miss = DROP; IF-30 `to_host` original fragments into PKT_RX; IFC 0x1017-0x1019 mappings; OI-L3-05/23 closed) |
 
 ## 0. Conventions used in this document
 
@@ -100,7 +100,7 @@ not repeated. Earlier provisional names map as in IFC 01 §4.3.
 
 ### 3.1 IF-30 `pkt_net` (consumed; owner PSW)
 
-IF-03 `mac_net` is retired (IFC 01 v0.11). NET sits on IF-30, which keeps the retired IF-03 descriptor shape and adds `link_id` and `to_host`. Link events and `link_info` capabilities are forwarded from IF-29 (LAI) onto IF-30. The v0.12 external-PHY change (PDL-10, EN-ARCH-044) does not affect NET: the LAI remains IF-29 and the device-stack frame service remains IF-30. NET programs device identity and flow ownership through IF-31 `steer`. SHARED-mode IF-31 flow entries, SHARED ARP/ND ownership rules (EN-ARCH-033) and SHARED-mode use of IF-30 `to_host` are accepted only when `FEAT_SHARED_MAC` is built and enabled (CAP_FEAT bit 25, EN-IFC-033); otherwise those operations are not used (`ST_UNSUPP`). Shared-IP under separate MACs (EN-SEC-239) still uses IF-31 ownership entries and `to_host` for host-owned fragment copies, independently of the tag.
+IF-03 `mac_net` is retired (IFC 01 v0.11). NET sits on IF-30, which keeps the retired IF-03 descriptor shape and adds `link_id` and `to_host`. Link events and `link_info` capabilities are forwarded from IF-29 (LAI) onto IF-30. The v0.12 external-PHY change (PDL-10, EN-ARCH-044) does not affect NET: the LAI remains IF-29 and the device-stack frame service remains IF-30. NET programs device identity and flow ownership through IF-31 `steer`. SHARED-mode IF-31 flow entries, SHARED ARP/ND ownership rules (EN-ARCH-033) and SHARED-mode use of IF-30 `to_host` are accepted only when `FEAT_SHARED_MAC` is built and enabled (CAP_FEAT bit 25, EN-IFC-033); otherwise those operations are not used (`ST_UNSUPP`). Shared-IP under separate MACs (EN-SEC-239) still uses IF-31 ownership entries and `to_host` for host-owned fragment copies, independently of the tag. IF-30 `to_host` carries physical copies of the original fragments into `PKT_RX` cells, never a reassembled datagram (EN-SEC-236, ARCH 00 §5.6 v0.12.2, EN-L3-624, EN-L3-645).
 
 NET's obligations as consumer:
 
@@ -1043,7 +1043,7 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
   conflicts; DHCP state transitions; DNS queries/timeouts/cache hits; and one counter per drop reason below. CSR
   encoding is owned by REG/MGT. *Ref:* RFC 4293 §5; ARCH 00 EN-ARCH-018; IFC 01 EN-IFC-023. *Verify:* T: each drop reason is provoked by a VER fuzz/negative case and its counter increments by exactly the number of dropped datagrams.
 - **EN-L3-562** [MUST] Every datagram/frame dropped by NET MUST be attributed to exactly one drop-reason code from the
-  table below (values are NET-local; the device-wide enumeration is OI-L3-05), counted, and emitted on IF-20 trace
+  table below (values are the device-wide `DropCode`s of IFC 01 §3.12, 0x1001-0x1019), counted, and emitted on IF-20 trace
   when tracing is enabled. *Ref:* ARCH 00 §7.4, EN-ARCH-018; VER DFT-08 (OI-VER-05). *Verify:* T (fuzz triage: every injected malformed packet maps to its expected code).
 
 | Code | Name | Where |
@@ -1070,11 +1070,11 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
 | 0x1014 | `TABLE_FULL` | neighbor/route/destination/prefix table full (EN-L3-181, 229, 340, 350) |
 | 0x1015 | `EH_LIMIT` | extension-header chain limits (EN-L3-135) |
 | 0x1016 | `DHCP_DNS_INVALID` | DHCP/DNS response failing validation (EN-L3-382, 390, 452) |
-| 0x1017 | `FRAG_ORPHAN` | orphan fragment dropped at timeout or eviction, shared IP (EN-L3-625) |
-| 0x1018 | `HOSTFWD_FAIL` | hand-off to the host path failed, host ring or pool full (EN-L3-620) |
-| 0x1019 | `L2_MISROUTE` | frame delivered to NET against the steering contract (EN-L3-606) |
+| 0x1017 | `FRAG_ORPHAN` | orphan fragment dropped at timeout or eviction, or whose flow could not be decided (EN-L3-625); REG `NET_REASM_LIMIT` (21) |
+| 0x1018 | `HOSTFWD_FAIL` | host copy could not be queued on IF-30 `to_host` (host ring full, `PKT_RX` exhausted, or `to_host` credits exhausted) (EN-L3-620); REG `NET_NOBUF` (26) |
+| 0x1019 | `L2_MISROUTE` | frame delivered to NET against the steering contract (EN-L3-606); REG `NET_POLICY` (25) |
 
-### 16.2 IF-19 event codes (proposed; code space owned by MGT, OI-L3-05)
+### 16.2 IF-19 event codes (NET 0x20xx; IFC 01 §3.12)
 
 | Code | Severity | Event |
 |---|---|---|
@@ -1101,13 +1101,23 @@ Residual risks (no requirement; for SEC threat model): ARP/ND spoofing on-link (
 - **EN-L3-565** [MUST] Pool occupancy attributable to NET (REASM cells held, CTRL cells held, hold-queue cells) MUST be
   readable through IF-18 as current value and high-water mark, for end-of-test leak checks. *Ref:* VER DFT-07 / OI-VER-10; ARCH 00 EN-ARCH-017. *Verify:* T: after each test, current occupancy returns to its idle value.
 
-### 16.4 Mapping to the device-wide `DropCode` (IFC 01 §3.12; OI-L3-05 closed)
+### 16.4 Mapping to the device-wide `DropCode` (IFC 01 §3.12 v0.12.2; OI-L3-05 closed)
 
-NET-local codes `n` are the device-wide `DropCode` 0x1000 + `n` (EN-IFC-036). IFC v0.11 assigns 0x1001-0x1016; 0x1017
-`FRAG_ORPHAN`, 0x1018 `HOSTFWD_FAIL` and 0x1019 `L2_MISROUTE` are requested from the Systems Architect as an IFC
-addition and are used here. REG Table 4.7 summary counters follow the IFC mapping (r = 16-25 as in IFC, plus r = 26
-NET_NOBUF = 0x1013+0x1014). NET keeps per-`DropCode` counters on IF-18. IF-19 drop reports use the `DropCode` in
-`evt.code` (0x1001-0x1019); NET event codes remain 0x2001-0x200A.
+NET-local codes `n` are the device-wide `DropCode` 0x1000 + `n` (EN-IFC-036). IFC 01 v0.12.2 assigns 0x1001-0x1019,
+including 0x1017 `FRAG_ORPHAN`, 0x1018 `HOSTFWD_FAIL` and 0x1019 `L2_MISROUTE`. REG Table 4.7 summary counters follow
+the IFC mapping:
+
+| `DropCode` | Name | REG `r` (Table 4.7) |
+|---|---|---|
+| 0x1017 | `FRAG_ORPHAN` | 21 `NET_REASM_LIMIT` (with 0x1009, 0x100B, 0x100C) |
+| 0x1018 | `HOSTFWD_FAIL` | 26 `NET_NOBUF` (with 0x1013, 0x1014; `r` = 26 is requested of REG) |
+| 0x1019 | `L2_MISROUTE` | 25 `NET_POLICY` (with 0x1004, 0x1008, 0x100D, 0x1012, 0x1016) |
+
+`FRAG_ORPHAN` and `L2_MISROUTE` fit those buckets. `HOSTFWD_FAIL` is mapped to `NET_NOBUF` as assigned, but the
+failure is "the host copy could not be queued on IF-30 `to_host`": that includes `PKT_RX` exhaustion (a buffer
+shortage) and also a full host ring or exhausted `to_host` credits (`MAC_TOHOST_MAX`), which are not a NET buffer
+shortage. The fine-grained IF-18 counter remains `HOSTFWD_FAIL`. NET keeps per-`DropCode` counters on IF-18. IF-19
+drop reports use the `DropCode` in `evt.code` (0x1001-0x1019); NET event codes remain 0x2001-0x200A.
 
 ## 17. L2 host-path coexistence (v0.7)
 
@@ -1147,7 +1157,7 @@ MGT 42 v0.2, EN-SEC-211, EN-SEC-240). The withdrawn MGT keys `l2.enable`, `l2.ma
 
 | Source | Treatment here |
 |---|---|
-| ARCH 00 / IFC 01 v0.12.1 | IF-03 retired; IF-29/30/31 and `FEAT_L2PT` active; `DropCode` 0x10xx; EN-ARCH-038 neighbor floor. `FEAT_SHARED_MAC` is CAP_FEAT bit 25, default off, admin-enabled (EN-ARCH-032, EN-ARCH-033, EN-IFC-033, OI-ARCH-43). SHARED-mode IF-31 entries, SHARED ARP/ND ownership and SHARED-mode IF-30 `to_host` apply only when the tag is built and enabled. External PHY (PDL-10) does not change IF-29/IF-30 for NET. |
+| ARCH 00 / IFC 01 v0.12.2 | As v0.12.1, plus: IF-30 `to_host` carries physical copies of the original fragments into `PKT_RX`, never a reassembled datagram (ARCH §5.6, EN-SEC-236); 0x1017-0x1019 assigned in IFC §3.12; in SHARED mode the miss action is forced to DROP and TO_HOST misses are refused (EN-SEC-240). |
 | SEC 31 v0.3.3 EN-SEC-238..244, EN-SEC-239 | Adopted. OI-L3-24 and OI-L3-29 resolved. EN-SEC-235 is deleted. ARP/ND for a device-stack target is DEVICE only; ownership is (proto, dest IP, dest L4 port); unmatched unicast DROP; host copies only (`PKT_RX`); fragments of a shared address may go to NET with an *additional* orphan quota; the host never sees a device DHCP message; fail-closed bank swap (EN-SEC-242); sticky shared-MAC-off lock until an ownership-authenticated change (EN-SEC-243); IF-32 PTK/GTK isolation (EN-SEC-244, NET role only). Shared-IP under separate MACs is EN-SEC-239 |
 | REG 40 v0.4, MGT 42 v0.2 | `L2_ADMIN` parameters, `MAC_HOST` != `MAC_dev`, `L2_LOCK`. New keys for `L3.SHARED_IP`, `FEAT_SHARED_MAC` enable, master/echo and host-port reservations are requested in OI-L3-25. REG `NUM_RULES` is still >= 8 (HW raising it to report `N_STEER`, floor 32) |
 | MAC/PSW 11 §12 and HW corrections | Physical copies (EN-MAC-290); `N_STEER` min/default 32, 64 recommended for multi-LIF; LIF and `link_id` on entries; `IS_FRAG` / `FIRST_FRAG` / `L4_UNPARSED`; independent DUP_BOTH copies; bank swap within 5 ms, `ACTIVE_BANK`, IF-26; multicast in per-path tables not `N_STEER`. ARP/ND classified by target address |
@@ -1191,8 +1201,11 @@ MGT 42 v0.2, EN-SEC-211, EN-SEC-240). The withdrawn MGT keys `l2.enable`, `l2.ma
 - **EN-L3-601** [MUST] NET MUST derive the steering rule set of §17.8 for the active mode from its own tables and MUST
   install it in PSW through IF-31 (`entry_set` / `dev_addr_set` / `commit`) as one atomic bank swap before the LIF is
   declared up and before any frame can reach the device path (fail-closed: until the first `commit` is acknowledged
-  the device path receives no frames). Unmatched unicast MUST DROP in every mode (EN-L3-660); NET MUST NOT program a
-  miss action that delivers unknown unicast to the device or, except for a programmed `MAC_host` match, to the host.
+  the device path receives no frames). Unmatched unicast MUST DROP in every mode (EN-L3-660). While `FEAT_SHARED_MAC`
+  is on, the miss action is forced to DROP and a request to program TO_HOST as the miss action MUST be refused
+  (ARCH 00 v0.12.1, EN-SEC-240). In separate-MAC modes a programmed `MAC_host` match (S2) is a hit, not a miss, and is
+  the only way unknown unicast reaches the host; NET MUST NOT program a miss action that delivers unknown unicast to
+  the device or the host.
   SHARED-mode IF-31 flow entries and the SHARED ARP/ND and identity rules of EN-ARCH-033 MUST be programmed only when
   `FEAT_SHARED_MAC` is built and SHARED mode is enabled; otherwise NET MUST NOT issue those operations (PSW would
   return `ST_UNSUPP`, EN-IFC-033). Shared-IP under separate MACs still programs IF-31 ownership entries (EN-SEC-239,
@@ -1242,7 +1255,7 @@ steered by destination MAC. Each stack answers for its own addresses only and ne
 - **EN-L3-606** [MUST] In SEPARATE-MAC mode the rule set MUST send unicast frames with destination `link.mac` to the
   device path and with destination `l2.mac` to the host path (§17.8 S1, S2); NET MUST NOT receive a frame whose
   destination MAC is `l2.mac`, and if one is delivered NET MUST drop it with drop reason `L2_MISROUTE` and count it.
-  *Ref:* HW 11 draft (miss action by destination MAC); REG 40 §4.6; SEC 31 EN-SEC-211. *Verify:* T (DEV, TOPO-9):
+  *Ref:* Hardware Engineer (next 11 §12 revision; SEPARATE-MAC delivery is by destination MAC, S1/S2); REG 40 §4.6; SEC 31 EN-SEC-211, EN-SEC-240. *Verify:* T (DEV, TOPO-9):
   unicast frames to each MAC with both paths active are delivered to exactly one path (EN-VER-086); a forced
   mis-delivery increments `L2_MISROUTE`; VT-DEV-L3-0606.
 - **EN-L3-607** [MUST] In every coexistence mode: (a) ARP or ND whose target (ARP target protocol address, ND target
@@ -1416,11 +1429,15 @@ ephemeral range and its connections; unmatched unicast DROPs; host-owned ports a
   into host-path cells (`PKT_RX` / `L2_HOST` alias) of at most the frame length, with no other device-pool bytes and
   no cell sharing with the device path (EN-SEC-210, EN-L3-645); it MUST NOT use the CTRL or TX pools. If the host path
   cannot accept the copy NET MUST drop it with `HOSTFWD_FAIL` (0x1018) rather than wait, and MUST NOT stall device RX.
-  This path is only for frames attributed to the host as specified in this section, not a general device-stack-to-host
-  channel. SHARED-mode use of IF-30 `to_host` (one-MAC fragment and host-port replay) is issued only when
-  `FEAT_SHARED_MAC` is built and enabled (EN-IFC-033, IF-30). Shared-IP under separate MACs (EN-SEC-239) also uses
-  `to_host` for host-owned fragment copies when `L3.SHARED_IP` is on, independently of the tag. *Ref:* RFC 1122 §3.3.4;
-  SEC 31 EN-SEC-210, EN-SEC-236, EN-SEC-239, EN-SEC-240; IFC 01 v0.12 IF-30 `to_host`, EN-IFC-033; EN-MAC-290; design.
+  `HOSTFWD_FAIL` covers a full host ring, an exhausted `PKT_RX` pool, or exhausted IF-30 `to_host` credits
+  (`MAC_TOHOST_MAX`); it is mapped to REG `NET_NOBUF` (26) as assigned in IFC 01 §3.12, though not every cause is a
+  NET buffer shortage (§16.4). This path is only for frames attributed to the host as specified in this section, not
+  a general device-stack-to-host channel. For host-owned fragments, IF-30 `to_host` carries physical copies of the
+  original fragments into `PKT_RX` cells, never a reassembled datagram (EN-SEC-236, ARCH 00 §5.6 v0.12.2). SHARED-mode
+  use of `to_host` is issued only when `FEAT_SHARED_MAC` is built and enabled (EN-IFC-033). Shared-IP under separate
+  MACs (EN-SEC-239) also uses `to_host` for those original-fragment copies when `L3.SHARED_IP` is on, independently of
+  the tag. *Ref:* RFC 1122 §3.3.4; SEC 31 EN-SEC-210, EN-SEC-236, EN-SEC-239, EN-SEC-240; IFC 01 v0.12.2 IF-30
+  `to_host`, EN-IFC-033, §3.12; ARCH 00 §5.6 v0.12.2; EN-MAC-290; design.
   *Verify:* T (DEV, TOPO-9) + BLK (IF-16 monitor): handed-off frames are byte-identical copies in host-path cells
   only; the device cells are freed or retained as specified and never appear on a host ring; a full host ring
   increments `HOSTFWD_FAIL` and never stalls NET RX; VT-DEV-L3-0620.
@@ -1441,9 +1458,9 @@ ephemeral range and its connections; unmatched unicast DROPs; host-owned ports a
 
 PSW (IF-31) cannot classify a non-first fragment (no ports), and reassembly before steering is not done (HW 11
 draft). In shared-IP mode every fragment therefore goes to NET, which attributes the datagram by its first fragment. Host-owned
-datagrams are passed to the host path as the original fragments (a reassembled datagram can exceed the MTU and the host
-stack would reassemble it anyway), so the host's own reassembly policy applies. The memory impact on REASM is bounded by
-the orphan quota (EN-L3-626): 40 KiB instead of 32 KiB in this mode.
+datagrams are returned on IF-30 `to_host` as physical copies of the original fragments in `PKT_RX` cells, never as a
+reassembled datagram (EN-SEC-236, ARCH 00 §5.6 v0.12.2, EN-L3-624); the host stack applies its own reassembly policy.
+The memory impact on REASM is bounded by the orphan quota (EN-L3-626): 40 KiB instead of 32 KiB in this mode.
 
 - **EN-L3-623** [MUST] With `L3.SHARED_IP` = ON, every IPv4 fragment (MF = 1 or offset != 0) and every IPv6 packet
   with a Fragment header addressed to a shared address MAY (and in this specification MUST) be steered to the device
@@ -1460,8 +1477,10 @@ the orphan quota (EN-L3-626): 40 KiB instead of 32 KiB in this mode.
   fragments that arrive before the first are buffered as orphans (EN-L3-625). A first fragment too short to contain
   the transport ports is handled by EN-L3-103 and EN-L3-108 (incomplete or tiny first fragment: dropped, for both paths). Host-owned datagrams are not
   subject to `L3.REASM_MAX`, to overlap checks or to `REASM_TOO_BIG`: the host stack applies its own policy to the
-  replayed original fragments. The replay to the host path is a physical copy into host-path cells (EN-L3-645), not a PBM ownership transfer and not a reassembled datagram. *Ref:* HW 11 draft (L3 reassembles, demuxes by port ownership, forwards host-owned
-  datagrams); RFC 8200 §4.5; RFC 5722; RFC 1858 §3; RFC 3128 §3. *Verify:* T (CONF, TOPO-9, CS-IPV4/CS-IPV6): a
+  replayed original fragments. The replay to the host path is a physical copy of those original fragments into
+  `PKT_RX` cells on IF-30 `to_host` (EN-L3-645, EN-SEC-236, ARCH 00 §5.6 v0.12.2), not a PBM ownership transfer and
+  not a reassembled datagram. *Ref:* IFC 01 v0.12.2 IF-30 `to_host`; ARCH 00 §5.6 v0.12.2; SEC 31 EN-SEC-236;
+  EN-MAC-290; RFC 8200 §4.5; RFC 5722; RFC 1858 §3; RFC 3128 §3. *Verify:* T (CONF, TOPO-9, CS-IPV4/CS-IPV6): a
   3-fragment datagram to a host port, delivered in all 6 orders, arrives at the host path as the 3 original fragments;
   to a device port it is reassembled; a 60 KB host-owned datagram passes while `REASM_TOO_BIG` stays 0;
   VT-CONF-L3-0624.
@@ -1540,15 +1559,18 @@ atomically. When `N_STEER` runs out, new device claims fail and host reservation
   failure or dropped acknowledgement leaves the previous map active and delivers no frame of the new identity to
   either path; a later successful `commit` then admits it; VT-DEV-L3-0661.
 - **EN-L3-631** [MUST] NET MUST compute the number of rule entries required, R = F + P + D + H (§17.8), at every
-  change. If R exceeds `N_STEER`, NET MUST shed in this order: (1) omit the explicit TO_HOST entries of host
-  reservations (the miss action sends them to the host path in SHARED-MAC; counted `STEER_SHED_HOST`); (2) merge
-  adjacent device ports into a range only if the range contains no host-reserved port; (3) otherwise reject the new
-  device claim with `ST_LIMIT` (counted `STEER_FULL`, IF-19 0x2009). NET MUST NOT remove a device-owned entry or a
-  fixed rule to make room and host reservations MUST NOT fail because of `N_STEER`. If the fixed rules F do not fit in
-  `N_STEER` NET MUST refuse to bring the LIF up in that mode (`CFG_INVALID_VALUE` to MGT). *Ref:* HW 11 draft
-  (`N_STEER` default 32); design. *Verify:* T (FI, TOPO-9): fill the device-port budget: the next listener fails with
-  `ST_LIMIT`, existing device ports keep working, host reservations still succeed; a build with `N_STEER` < F refuses
-  the mode; VT-FI-L3-0631.
+  change. If R exceeds `N_STEER`, NET MUST shed in this order: (1) in separate-MAC modes only, omit the explicit
+  TO_HOST entries of host reservations when a programmed `MAC_host` match (S2) still delivers that unicast to the
+  host (counted `STEER_SHED_HOST`); this is not a miss-to-host action; (2) merge adjacent device ports into a range
+  only if the range contains no host-reserved port; (3) otherwise reject the new device claim with `ST_LIMIT`
+  (counted `STEER_FULL`, IF-19 0x2009). While `FEAT_SHARED_MAC` is on, the miss action is DROP (EN-SEC-240), so NET
+  MUST NOT shed TO_HOST host-reservation entries (doing so would drop host-owned traffic). NET MUST NOT remove a
+  device-owned entry or a fixed rule to make room and host reservations MUST NOT fail because of `N_STEER`. If the
+  fixed rules F do not fit in `N_STEER` NET MUST refuse to bring the LIF up in that mode (`CFG_INVALID_VALUE` to MGT).
+  *Ref:* HW 11 next §12 revision (`N_STEER` default 32); ARCH 00 v0.12.1; SEC 31 EN-SEC-240; design. *Verify:* T (FI,
+  TOPO-9): fill the device-port budget: the next listener fails with `ST_LIMIT`, existing device ports keep working,
+  host reservations still succeed; in `FEAT_SHARED_MAC` mode host-reservation TO_HOST entries are retained; a build
+  with `N_STEER` < F refuses the mode; VT-FI-L3-0631.
 
 ### 17.8 Steering rule set and management authority
 
@@ -1561,12 +1583,12 @@ SM = `FEAT_SHARED_MAC`.
 |---|---|---|---|---|
 | S1 | SEP, SIP | dst MAC = `MAC_dev` | TO_DEVICE | 1 |
 | S2 | SEP, SIP | dst MAC = `MAC_host` | TO_HOST | 1 |
-| T1 | all | ARP or ND whose target is a device-stack address (IF-31 `dev_addr_set`) | TO_DEVICE | 1 (or slow-path, EN-L3-646) |
+| T1 | all | ARP or ND (ICMPv6 135/136) whose target is a device-stack address (HW match, IF-31 `dev_addr_set`) | TO_DEVICE | 1 (EN-L3-646) |
 | T2 | all | ARP/ND request whose target is not a device-stack address | DUP_BOTH (MAY) | 1-3 |
 | S5 | all | IGMP (IPv4 protocol 2); ICMPv6 type 130 | DUP_BOTH | 2 |
-| D1 | all | broadcast UDP/68 and UDP/546, classified by client identity (or slow-path, EN-L3-658) | TO_DEVICE if device; else MAY TO_HOST | 0-2 programmed, else slow-path |
+| D1 | all | UDP/67-68 classified by `xid`/`chaddr` (HW); UDP/546-547 TO_DEVICE (firmware slow-path) | TO_DEVICE if device; host-owned DHCPv6 copied by firmware (EN-L3-658) | 0-2 programmed plus slow-path |
 | S7 | all | dst MAC broadcast (other) | TO_HOST | 1 |
-| U1 | all | `L4_UNPARSED` | TO_DEVICE | 1 |
+| U1 | all | `L4_UNPARSED` (including ND whose target is beyond the 128 B window or behind unparsed EH) | TO_DEVICE; never copied to the host (EN-L3-646) | 1 |
 | A6 | SEP | dst IP = each device address | TO_DEVICE | <= `L3.IPV4_ADDR_MAX` + `L3.IPV6_ADDR_MAX` (10) |
 | B1 | SIP, SM+shared IP | `IS_FRAG` (and `FIRST_FRAG` as needed) to a shared address, above port rules | TO_DEVICE | 2 |
 | B8 | SIP, SM | dst IP = non-shared device address | TO_DEVICE | 1 |
@@ -1673,11 +1695,12 @@ split) and EN-VER-088 (fairness).
   counters, and the neighbor table, through IF-18; they contain no secret and reading them MUST NOT change behavior.
   *Ref:* VER DFT-07; EN-L3-563. *Verify:* T (DEV, TOPO-9): snapshot fields match the scripted history; reads leave
   counters and timers unchanged; VT-DEV-L3-0642.
-- **EN-L3-643** [SHOULD] Each NET-local drop-reason code of §16.1 SHOULD map to exactly one device-wide code of REG 40
-  Table 4.7 as in §16.4 (proposal pending OI-L3-05), and NET SHOULD report to REG the per-code counters aggregated by
-  that mapping while keeping the fine-grained local counters on IF-18. *Ref:* REG 40 Table 4.7 (EN-REG-119); ARCH 00
-  EN-ARCH-018; VER DFT-08. *Verify:* T (DEV + HDRV): each local code provoked; `DROP_CNT[r]` equals the sum of the
-  local counters mapped to r; VT-DEV-L3-0643.
+- **EN-L3-643** [SHOULD] Each NET `DropCode` of §16.1 SHOULD map to exactly one REG 40 Table 4.7 summary counter as in
+  §16.4 and IFC 01 v0.12.2 §3.12 (0x1017 `FRAG_ORPHAN` -> `NET_REASM_LIMIT` (21); 0x1018 `HOSTFWD_FAIL` -> `NET_NOBUF`
+  (26); 0x1019 `L2_MISROUTE` -> `NET_POLICY` (25)), and NET SHOULD report to REG the per-code counters aggregated by
+  that mapping while keeping the fine-grained local counters on IF-18. *Ref:* IFC 01 v0.12.2 §3.12; REG 40 Table 4.7
+  (EN-REG-119); ARCH 00 EN-ARCH-018; VER DFT-08. *Verify:* T (DEV + HDRV): each local code provoked; `DROP_CNT[r]`
+  equals the sum of the local counters mapped to r; VT-DEV-L3-0643.
 - **EN-L3-644** [MUST] [FEAT_SHARED_MAC] When `FEAT_SHARED_MAC` is built (ARCH 00 v0.12, CAP_FEAT bit 25, default off),
   NET MUST implement the shared-MAC mode of §17.5: off by default, enableable only through `L2_ADMIN` with the LIF
   down, blockable by `L2_LOCK`, and lockable off by the sticky lock of EN-L3-662. In this mode both paths use the
@@ -1718,37 +1741,43 @@ split) and EN-VER-088 (fairness).
   per-copy, and a full host ring or pool MUST drop only the host copy, never the device copy. REASM-to-host replay of
   host-owned fragments (EN-L3-624) is also a copy into host-path cells, not a PBM ownership transfer; copy latency is
   bounded by a 1518-byte (or jumbo, `FEAT_JUMBO`) cell copy on the REASM path and MUST NOT stall device reassembly of
-  other datagrams. *Ref:* EN-MAC-290; ARCH 00 D-15; SEC 31 EN-SEC-210, EN-SEC-236, EN-SEC-240; IFC 01 IF-25 (host copies use
-  separate PKT_RX cells). *Verify:* BLK (IF-16 census, TOPO-9): after DUP_BOTH, two distinct cells exist; poisoning or
+  other datagrams. IF-30 `to_host` delivers those fragment copies in `PKT_RX` cells, never a reassembled datagram
+  (ARCH 00 §5.6 v0.12.2). *Ref:* EN-MAC-290; ARCH 00 D-15, §5.6 v0.12.2; SEC 31 EN-SEC-210, EN-SEC-236, EN-SEC-240;
+  IFC 01 v0.12.2 IF-30 `to_host`, IF-25. *Verify:* BLK (IF-16 census, TOPO-9): after DUP_BOTH, two distinct cells exist; poisoning or
   freeing the host copy does not affect the device copy; fragment replay allocates host-path cells and leaves REASM
   cells to be freed; VT-BLK-L3-0645.
-- **EN-L3-646** [MUST] PSW classification of ARP and ND MUST be by target address (IF-31 `dev_addr_set` plus a match
-  on ARP target protocol address / ND target). A frame whose target is a device-stack address is TO_DEVICE and is not
-  copied to the host; a request whose target is not a device-stack address MAY be DUP_BOTH. If a build of PSW cannot
-  match the ARP target protocol address or the ND target, NET MUST raise OI-L3-23 to Hardware and MUST treat
-  unclassified broadcast ARP/ND as a fail-closed slow-path exception for those ethertypes only: the frame is delivered
-  to NET, NET inspects the target, copies to the host path only if the target is not device-owned, and never delivers
-  a device-target frame to the host. Target classification applies in every coexistence mode (EN-SEC-233). SHARED-mode
-  ARP/ND ownership (which side answers for the shared station address, EN-ARCH-033) applies only when
-  `FEAT_SHARED_MAC` is built and enabled. *Ref:* SEC 31 v0.3.3 EN-SEC-233, EN-SEC-240; IFC 01 v0.12 IF-31
-  `dev_addr_set`, EN-IFC-033; ARCH 00 v0.12 EN-ARCH-033; spec/11-mac.md §12.
-  *Verify:* T (CONF, TOPO-9, CS-ARP + CS-ND/MLD) + I (PSW match fields): device-target ARP/NS absent from the host
-  path in both the hardware-match and slow-path arrangements; VT-CONF-L3-0646.
+- **EN-L3-646** [MUST] PSW classification of ARP and ND is by target address in hardware as the primary path: PSW
+  matches the ARP target protocol address and the ND target (ICMPv6 types 135 and 136), using the addresses published
+  through IF-31 `dev_addr_set`. A frame whose target is a device-stack address is TO_DEVICE and is not copied to the
+  host; a request whose target is not a device-stack address MAY be DUP_BOTH. The fail-closed path applies only when
+  `L4_UNPARSED` is set (an ND target beyond the 128 B parse window, or behind unparsed extension headers): that frame
+  is TO_DEVICE and MUST NEVER be copied to the host, even if the target might be host-owned. Target classification
+  applies in every coexistence mode (EN-SEC-233). SHARED-mode ARP/ND ownership (which side answers for the shared
+  station address, EN-ARCH-033) applies only when `FEAT_SHARED_MAC` is built and enabled. *Ref:* SEC 31 v0.3.3
+  EN-SEC-233, EN-SEC-240; IFC 01 v0.12 IF-31 `dev_addr_set`, EN-IFC-033; ARCH 00 v0.12 EN-ARCH-033; Hardware Engineer
+  (next 11 §12 revision). *Verify:* T (CONF, TOPO-9, CS-ARP + CS-ND/MLD) + I (PSW match fields): device-target ARP/NS
+  is absent from the host path; an `L4_UNPARSED` ND is delivered only to the device path and is not copied to the
+  host; VT-CONF-L3-0646.
 - **EN-L3-658** [MUST] The host path MUST NEVER be delivered a DHCPv4 or DHCPv6 message of a device-stack client
-  (matching the device's `xid`, `chaddr`, DUID or other client identity) (EN-SEC-237). Unicast replies to `MAC_dev`
-  are TO_DEVICE only. Broadcast UDP/68 and DHCPv6 UDP/546 MUST be classified by client identity, fail-closed: a
-  device-stack message is TO_DEVICE only; any other such broadcast may go to the host path; a frame is not delivered
-  to the host path until it is known not to be the device's. If PSW can match `xid`/`chaddr`/DUID, NET programs that
-  match; otherwise NET MUST implement a firmware slow-path exception for those UDP ports only, inspect the message,
-  and copy non-device replies to the host path (EN-L3-645). Either a hardware or a slow-path implementation conforms.
-  NET still discards, counting `DHCP_FOREIGN`, any DHCP message delivered to it that is not its own (EN-L3-382).
-  *Ref:* SEC 31 v0.3.3 EN-SEC-237, EN-SEC-241; RFC 2131 §4.1, §4.4.1; RFC 8415 §11; RFC 4361. *Verify:* T (CONF, TOPO-9, CS-DHCPv4 /
-  CS-DHCPv6): a device exchange never appears on the host path; a concurrent host DHCP exchange completes; a foreign
-  broadcast DHCP arriving at NET is counted `DHCP_FOREIGN` and, if not the device's, is copied to the host;
-  VT-CONF-L3-0658.
+  (matching the device's `xid`, `chaddr`, DUID or other client identity) (EN-SEC-237). Classification is fail-closed:
+  a frame is not delivered to the host path until it is known not to be the device's. DHCPv4 `xid` and `chaddr` are
+  matched in hardware on UDP/67-68: NET programs that identity match; a device-stack message is TO_DEVICE only; any
+  other such message may go to the host once the hardware match has classified it as not the device's. DHCPv6 DUID is
+  not matched in hardware, so UDP/546-547 is a firmware slow-path exception: PSW steers those ports TO_DEVICE, NET
+  inspects the message, and firmware copies it to the host path (EN-L3-645) only if it is host-owned. The slow path
+  covers UDP/546-547 only, not UDP/68. Unicast replies to `MAC_dev` remain TO_DEVICE only. NET still discards,
+  counting `DHCP_FOREIGN`, any DHCP message delivered to it that is not its own (EN-L3-382). *Ref:* SEC 31 v0.3.3
+  EN-SEC-237, EN-SEC-241; RFC 2131 §4.1, §4.4.1; RFC 8415 §11; RFC 4361; Hardware Engineer (next 11 §12 revision).
+  *Verify:* T (CONF, TOPO-9, CS-DHCPv4 / CS-DHCPv6): a device DHCPv4 or DHCPv6 exchange never appears on the host
+  path; a concurrent host DHCPv4 exchange is classified by hardware and completes; a host-owned DHCPv6 message is
+  copied to the host by the UDP/546-547 slow path; VT-CONF-L3-0658.
 - **EN-L3-660** [MUST] Unmatched unicast MUST be dropped and counted in every coexistence mode (REG 40 v0.4, MGT 42
-  v0.2, EN-SEC-211). Promiscuous mode of the host path MUST NOT deliver device-stack frames or frames with destination
-  `MAC_dev` (EN-SEC-218). *Ref:* SEC 31 v0.3.3 EN-SEC-211, EN-SEC-218, EN-SEC-240; REG 40 v0.4. *Verify:* T (DEV,
+  v0.2, EN-SEC-211, EN-SEC-240). While `FEAT_SHARED_MAC` is on, the miss action is forced to DROP and TO_HOST as the
+  miss action is refused (ARCH 00 v0.12.1, EN-SEC-240); unmatched traffic in shared mode therefore never takes a
+  miss-to-host path. In separate-MAC modes, delivery of unicast to the host is only by a programmed `MAC_host` match
+  (S2), which is a hit, not a miss. Promiscuous mode of the host path MUST NOT deliver device-stack frames or frames
+  with destination `MAC_dev` (EN-SEC-218). *Ref:* SEC 31 v0.3.3 EN-SEC-211, EN-SEC-218, EN-SEC-240; ARCH 00 v0.12.1
+  §5.6; REG 40 v0.4. *Verify:* T (DEV,
   TOPO-9): unknown
   unicast is absent from both paths and is counted; promiscuous mode does not expose device-stack frames;
   VT-DEV-L3-0660.
@@ -1756,11 +1785,12 @@ split) and EN-VER-088 (fairness).
   `L3.LIF_MAX` > 1 or `N_LINKS` > 1), reported as REG `NUM_RULES`; a LIF ID and `link_id` on each entry (match and
   action target); VLAN ID per entry, with tag strip/insert as configured per LIF/path; `IS_FRAG` and `FIRST_FRAG`
   priority-ranked above port rules; IPv6 L4 parsing of at most two extension headers in the first 128 B, with
-  `L4_UNPARSED` matchable and defaulted TO_DEVICE (NET then demuxes or hands off). Multicast membership MUST use the
-  separate per-path tables, not `N_STEER` entries. Bank swap is IF-31 `commit` as in EN-L3-630. The exhaustion policy
-  of EN-L3-631 remains firmware behavior. SHARED-mode flow entries are programmed only when `FEAT_SHARED_MAC` is
-  built and enabled (EN-IFC-033, EN-ARCH-033). *Ref:* spec/11-mac.md §12 (HW answers to OI-L3-23, as corrected); IFC
-  01 v0.12 IF-31, EN-IFC-033; ARCH 00 v0.12 EN-ARCH-033. *Verify:* I + T (DEV, TOPO-9): programmed entries carry
+  `L4_UNPARSED` matchable and defaulted TO_DEVICE (an `L4_UNPARSED` ND is never copied to the host, EN-L3-646).
+  Multicast membership MUST use the separate per-path tables, not `N_STEER` entries. Bank swap is IF-31 `commit` as
+  in EN-L3-630. The exhaustion policy of EN-L3-631 remains firmware behavior. SHARED-mode flow entries are programmed
+  only when `FEAT_SHARED_MAC` is built and enabled (EN-IFC-033, EN-ARCH-033). While SHARED mode is on, the miss action
+  is DROP (EN-L3-660). *Ref:* Hardware Engineer (next 11 §12 revision); IFC 01 v0.12.2 IF-31, EN-IFC-033; ARCH 00
+  v0.12.2 EN-ARCH-033, §5.6. *Verify:* I + T (DEV, TOPO-9): programmed entries carry
   `link_id` and LIF; `IS_FRAG` is above
   port rules; an IPv6 packet with three extension headers is TO_DEVICE (`L4_UNPARSED`); multicast does not consume
   `N_STEER`; VT-DEV-L3-0647.
@@ -1937,7 +1967,7 @@ prose (not in a *Ref:*) are not listed.
 | IF-17 | 027 |
 | IF-19 | 501 |
 | IF-25 | 645 |
-| IF-30 | 010, 012, 013, 620 |
+| IF-30 | 010, 012, 013, 620, 624, 645 |
 | IF-31 | 601, 607, 612, 661, 636, 646, 647 |
 | IF-32 | 663 |
 
@@ -1949,7 +1979,7 @@ prose (not in a *Ref:*) are not listed.
 | OI-L3-02 | CLOSED (Systems Architect, ARCH/IFC v0.9). IF-04 v0.2 adopted (`NetStatus` 128-131, `TxStatus`, `IcmpInd`, `ctrl_class`, `lif_mcast`). IF-05 v0.2 adopted: literals, RFC 6724 ordering, requester-supplied `JobTag` (EN-L3-025). IF-06 stays functional; `L3.*` parameters are IF-18 CSRs. ARCH §5.4 uses `udp_sendto`/`udp_recvfrom`. | Closed. | — |
 | OI-L3-03 | CSR/mailbox encoding of `L3.*` parameters, counters, snapshots (EN-L3-560, 563, 565) and IF-06 payloads. | REG/MGT encode; NET defines semantics. | Host Software Interface Engineer (REG 40, MGT 42) |
 | OI-L3-04 | Checksum offload split MAC vs NET. | Adopt IFC OI-IFC-09 default: RX buffer starts at L2 header (`l3_offset`); MAC reports IPv4/L4 checksum status; NET/XPT compute when status is "none"; MAC inserts checksums on TX when `csum_offload` set. | Hardware Engineer (MAC 11) confirm |
-| OI-L3-05 | CLOSED (Systems Architect, IFC 01 v0.11 §3.12). Device-wide drop reasons are `DropCode` = (block << 8) \| local; NET is 0x1000 + n (0x1001-0x1016 assigned). This file uses 0x1017-0x1019 (`FRAG_ORPHAN`, `HOSTFWD_FAIL`, `L2_MISROUTE`) and asks the Architect to add them to the IFC table. REG summary mapping follows IFC (r = 16-26). IF-19 drop reports carry the `DropCode`; event codes stay 0x20xx. | Closed, with 0x1017-0x1019 pending IFC addition. | Systems Architect (add 0x1017-0x1019) |
+| OI-L3-05 | CLOSED (Systems Architect, IFC 01 v0.12.2 §3.12). Device-wide drop reasons are `DropCode` = (block << 8) \| local; NET is 0x1000 + n, now including 0x1017 `FRAG_ORPHAN` -> REG `NET_REASM_LIMIT` (21), 0x1018 `HOSTFWD_FAIL` -> `NET_NOBUF` (26), and 0x1019 `L2_MISROUTE` -> `NET_POLICY` (25). Adopted in §16.1/§16.4 and EN-L3-643. Residual closed. Note: `HOSTFWD_FAIL` is not always a NET buffer shortage (see §16.4). | Closed. | — |
 | OI-L3-06 | CLOSED (Project Lead, 2026-12-04): DNS-over-TLS (RFC 7858) and DNSSEC validation are out of v1 and reserved for future work. v1 stays plain DNS with RFC 5452 hardening (EN-L3-460). | Closed; reserved for a future version. | — |
 | OI-L3-07 | Residual network-layer threats (on-link ARP/ND spoofing, rogue RA/DHCP, DNS spoofing) need T-IDs in the SEC threat model (VER OI-VER-15). | Listed in §15. | Security Engineer |
 | OI-L3-08 | Persistence of DHCP lease (INIT-REBOOT), DUID and RFC 7217 secret across reboot; NET has no NVM access (ARCH §9 item 4). | Volatile unless MGT persists via IF-24 and restores via IF-06. | Host Software Interface Engineer (MGT); Security Engineer (secret storage) |
@@ -1966,9 +1996,9 @@ prose (not in a *Ref:*) are not listed.
 | OI-L3-19 | Trusted wall-clock time: on-device SNTP/NTS client in NET (IFC OI-IFC-10 resolved as MAY, default disabled; `FEAT_SNTP`). | Not specified here; NET can host an SNTP client over IF-07 (internal connection) if `FEAT_SNTP` is on. | Project Lead / Scott |
 | OI-L3-20 | IF-04 `route_query` latency target (<= 1 us) and RTL neighbor/destination lookup structure (EN-L3-021). | Target as stated. | Hardware Engineer |
 | OI-L3-21 | CLOSED (Systems Architect, ARCH/IFC v0.9). Defaults and ranges aligned with ARCH §7.5/§7.6: `N_SOCKETS` 8 (range 4-1024), `PKT_MEM_SIZE` 2 MiB, CTRL 64 KiB, REASM 32 KiB. | Closed. | — |
-| OI-L3-22 | CLOSED (Systems Architect, IFC 01 / ARCH 00 v0.11). IF-03 is retired and replaced by IF-30 `pkt_net` (plus `link_id`, `to_host`) and IF-29 `lai`; steering is IF-31; `FEAT_L2PT` is a v1 tag (on with `FEAT_PCIE`). All IF-03 citations in this file were re-pointed to IF-30. Residual: IF-30 `to_host` comment still says "reassembled datagrams"; this spec and SEC/HW require a physical copy of the original fragments (EN-L3-624, 645). | Closed. Residual noted for Architect / Hardware. | — |
-| OI-L3-23 | Hardware Engineer, PSW (spec/11-mac.md v0.5 §12, plus the next-revision answers and the ARCH v0.11 copy correction). **Settled and adopted:** `N_STEER` floor/default 32, 64 recommended for multi-LIF (REG `NUM_RULES` must report `N_STEER`; REG v0.4 still says >= 8); LIF id and VLAN per entry, tag strip/insert per LIF/path; `IS_FRAG`/`FIRST_FRAG` above port rules, IPv6 two extension headers / 128 B, `L4_UNPARSED` default TO_DEVICE; DUP_BOTH physical copies, independent, per-copy counters, full host ring drops only the host copy, device cells in RX_INGRESS, host copy in PKT_RX/`L2_HOST`; multicast in per-path tables not `N_STEER`; bank swap at the next frame boundary within 5 ms, status bit + IF-26, `ACTIVE_BANK` readable; exhaustion policy of EN-L3-631 accepted as firmware; REASM-to-host is a physical copy (supersedes the earlier no-copy / ownership-transfer note). **Still open:** (1) confirm PSW can match ARP target protocol address and ND target (EN-L3-646; IF-31 `dev_addr_set` is the IFC hook; 11-mac.md v0.5 entry format does not yet list those fields). (2) confirm PSW can match DHCP `xid`/`chaddr`/DUID; if not, the slow-path exception of EN-L3-658 applies. (3) REG `NUM_RULES` still >= 8 (HW raising it with Host SW). (4) 11-mac.md v0.5 §12.5 still says reassembled datagrams on `to_host`; this spec copies original fragments. | As EN-L3-645, 646, 647, 658. | Hardware Engineer; Host Software Interface Engineer (NUM_RULES) |
-| OI-L3-24 | RESOLVED (Security Engineer, SEC 31 v0.3.2 EN-SEC-233..237, and Project Lead on shared-MAC). Policy vs mechanism, adopted: (a) EN-L3-607/635/646 — device-target ARP/ND is DEVICE only; non-device requests MAY be replicated; no unconditional broadcast-ARP DUP_BOTH. (b) EN-L3-612 — match is (proto, dest IP, dest L4 port); TCP/UDP namespaces; owned set as specified; published before first packet. (c) Shared-MAC is optional `FEAT_SHARED_MAC` (PL ruling, EN-L3-644), not the default; shared-IP under separate MACs is EN-L3-600/§17.4; egress is IP+source-port, `ALLOW_DEV_IP` does not waive (EN-L3-636). (d) Unmatched unicast DROP (EN-L3-660). (e) Fragments of a shared address may go to NET; orphan quota is in addition to 32 KiB/8 (EN-L3-623, 626); host-owned fragments are physical copies of the original fragments (EN-L3-645). (f) The host never sees a device DHCP message; classify UDP/68 and UDP/546 by identity, fail-closed, hardware or slow-path (EN-L3-658). | Resolved as specified. | — |
+| OI-L3-22 | CLOSED (Systems Architect, IFC 01 / ARCH 00 v0.12.2). IF-03 is retired and replaced by IF-30 `pkt_net` (plus `link_id`, `to_host`) and IF-29 `lai`; steering is IF-31; `FEAT_L2PT` is a v1 tag (on with `FEAT_PCIE`). The v0.12.2 residual is closed: IF-30 `to_host` carries physical copies of the original fragments into `PKT_RX`, never a reassembled datagram (ARCH §5.6, EN-SEC-236, EN-L3-624, 645). | Closed. | — |
+| OI-L3-23 | CLOSED (Hardware Engineer, next 11 §12 revision, and ARCH/IFC v0.12.2). All HW items are settled and adopted: `N_STEER` floor/default 32 (64 recommended multi-LIF); LIF id, `link_id` and VLAN per entry; `IS_FRAG`/`FIRST_FRAG`/`L4_UNPARSED`; DUP_BOTH and REASM-to-host as physical copies into `PKT_RX`; multicast in per-path tables; 5 ms bank swap; PSW matches the ARP target protocol address and the ND target (ICMPv6 135/136) (EN-L3-646); DHCPv4 `xid`/`chaddr` matched in hardware on UDP/67-68, DHCPv6 DUID not matched so UDP/546-547 is a firmware slow-path (EN-L3-658); IF-30 `to_host` carries original fragments. REG `NUM_RULES` still reporting >= 8 (should report `N_STEER`) remains with Host SW under OI-L3-25, not this OI. | Closed. | — |
+| OI-L3-24 | RESOLVED (Security Engineer, SEC 31 v0.3.2 EN-SEC-233..237, and Project Lead on shared-MAC). Policy vs mechanism, adopted: (a) EN-L3-607/635/646 — device-target ARP/ND is DEVICE only; non-device requests MAY be replicated; no unconditional broadcast-ARP DUP_BOTH. (b) EN-L3-612 — match is (proto, dest IP, dest L4 port); TCP/UDP namespaces; owned set as specified; published before first packet. (c) Shared-MAC is optional `FEAT_SHARED_MAC` (PL ruling, EN-L3-644), not the default; shared-IP under separate MACs is EN-L3-600/§17.4; egress is IP+source-port, `ALLOW_DEV_IP` does not waive (EN-L3-636). (d) Unmatched unicast DROP (EN-L3-660). (e) Fragments of a shared address may go to NET; orphan quota is in addition to 32 KiB/8 (EN-L3-623, 626); host-owned fragments are physical copies of the original fragments (EN-L3-645). (f) The host never sees a device DHCP message; UDP/67-68 classified by hardware `xid`/`chaddr`, UDP/546-547 by a firmware slow-path, fail-closed (EN-L3-658). | Resolved as specified. | — |
 | OI-L3-25 | Host Software Interface Engineer (MGT 42 v0.2, REG 40 v0.4, PKT 44): L2 path keys `l2.*` 0x0B01-0x0B07 were withdrawn; configuration is `L2_ADMIN`. This file still needs host-visible knobs, listed for 42/40/44 in the v0.7 report (SHARED_IP, SHARED_MAC enable if `FEAT_SHARED_MAC`, SHARED_ADDR_MASTER, SHARED_ECHO, host-port reservation, ephemeral range already present as 0x0605/0x0606). Also: REG rule TYPE 4 is proto+port without dest IP — SEC requires dest IP in the match (EN-L3-612); `NUM_RULES` should report `N_STEER` (floor 32). Host-driver duties are in the same report list. | As §17.2 and EN-L3-600, 612, 628, 644. | Host Software Interface Engineer |
 | OI-L3-26 | CLOSED (Project Lead, 2026-12-04). Defaults confirmed: `L3.SHARED_IP` off, address master HOST, echo owner HOST; no device-to-host hairpin in v1 (documented as a v1 limitation in §15, §17.12 and EN-L3-621, with consequences); device UDP gets no broadcast except DHCP replies; no IPv4 fragmentation by NET in shared-IP mode (EN-L3-622). | Closed. | — |
 | OI-L3-27 | Verification Engineer (OI-VER-30): unmatched unicast is now DROP (EN-L3-660), closer to the EN-VER-086 proposed default. ARP/ND split and no cross-path learning remain EN-L3-638/639, restricted by EN-SEC-233. Fairness figures (40%/10 ms/50%) are still VER-proposed (EN-VER-088). Snapshot layouts (TF-MGT-03) and `IPV6_V6ONLY` default 1 (TF-API-08) are published. | As stated. | Verification Engineer |

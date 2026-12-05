@@ -36,6 +36,8 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
   `| Module | <ID> | Version | 0.x | Status | Draft/Review/Stable | Owner | <role> | Depends on | <module IDs> |`
 - **Requirement markup (one format only):** each requirement is a single list item:
   `- **EN-<MODULE>-<NNN>** [MUST|SHOULD|MAY] <requirement text>. *Ref:* <RFC/IF/other ID, optional>. *Verify:* <test method hint, optional>`
+  Feature-gated requirements add the tag right after the level, without backticks: `- **EN-X-NNN** [MUST] [FEAT_X] <text>`.
+  Versions may be two- or three-part (0.x or 0.x.y). One header table is required; an additional metadata table directly after it is allowed.
   The bracketed keyword is the normative strength; do not tag a mandatory behavior MAY.
 - **Requirement IDs are never reused or renumbered.** A deleted requirement stays as
   `- **EN-X-NNN** [DELETED] <reason>`. Do not cite an ID until it exists.
@@ -62,7 +64,7 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | MGT | Configuration, management, telemetry, error handling | spec/42-management.md | Host Software Interface Engineer |
 | SCE | Socket Command Engine (device side of socket API) | spec/43-socket-engine.md | Host Software Interface Engineer |
 | PKT | L2 packet path: host netdev driver contract and coexistence (registers in REG; switch in MAC 11 §12; queues in HIF 12) | spec/44-packet-driver.md | Host Software Interface Engineer (HW parts: Hardware Engineer) |
-| WIFI | Wi-Fi link module behind the LAI (post-v1; placeholder only in v1) | spec/15-wifi-link.md | Hardware Engineer (post-v1) |
+| WIFI | Wi-Fi link module behind the LAI (post-v1; no file in v1, ARCH §13 is the LAI hook) | spec/15-wifi-link.md | Hardware Engineer (post-v1) |
 | VER | Verification plan, test harness architecture, conformance matrix | spec/50-verification.md | Verification Engineer |
 | DS | Data sheet (living summary: features, block diagram, interfaces, capacity, performance, register summary; pinout/electrical/timing/power/package supplied by Hardware Engineer) | spec/60-datasheet.md | Systems Architect |
 
@@ -90,6 +92,9 @@ The spec must be good enough that, from it alone, a team (or a generator) can pr
 | 2026-12-04 | Ethernet PHY: external PHY chip (RGMII/SGMII and the like) in v1; no integrated PHY (closes OI-PHY-01). |
 | 2026-12-04 | No IEEE 1588 PTP in v1; keep the timestamp hooks (closes OI-PHY-06, OI-MAC-05). |
 | 2026-12-04 | Support a 1.2 V MDIO IO option for 10G PHYs (closes OI-PHY-08). |
+| 2026-12-04 | Field ownership transfer is allowed and always wipes all device secrets (no KEEP_DATA). |
+| 2026-12-04 | Firmware signing is hybrid ECDSA P-384 + ML-DSA-65 at every boot stage in v1 (MUST; LMS not in v1). |
+| 2026-12-04 | Future FIPS 140-3 boundary is the whole chip (level target provisional, Security proposes Level 2). |
 | 2026-12-04 | Spec license: CC BY-SA 4.0 (LICENSE file). Future code/HDL licensing decided when such content exists. |
 
 ## License
